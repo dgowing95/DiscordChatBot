@@ -61,7 +61,7 @@ from agents import (
     set_tracing_disabled,
 )
 
-from classes import brain_policy, brain_result, context_trim, llm_lanes, token_usage
+from classes import blocklist, brain_policy, brain_result, context_trim, llm_lanes, token_usage
 from classes.brain_result import BrainReport
 from classes.laned_model import LanedModel
 from classes.llm_roles import BRAIN, SUBAGENT, role_config
@@ -1151,6 +1151,9 @@ async def chat_input_files(ctx: dict, requested) -> tuple[list, list, list]:
     from classes import card, workspace_inputs as wi
 
     def _candidates(message):
+        # A blocked user's files are never read (classes/blocklist.py).
+        if message is not None and blocklist.author_blocked(message):
+            return []
         # card.files_of: a file the bot posted is inside its card, in no attachments.
         return [wi.Candidate(a.filename, a.size, a) for a in card.files_of(message)]
 

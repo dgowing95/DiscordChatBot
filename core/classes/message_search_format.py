@@ -35,6 +35,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+from classes import blocklist
+
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 25
 # One message's text is cut at this: enough to recognise it, and 25 of them
@@ -123,7 +125,9 @@ def not_indexed(body) -> bool:
 
 
 def flatten(body: dict) -> list:
-    """One message dict per hit, in Discord's order."""
+    """One message dict per hit, in Discord's order, a blocked user's
+    included: paging counts Discord's results (the search offset), so what
+    is shown or saved is filtered later (visible, _Export.add)."""
     hits = []
     for group in body.get("messages") or []:
         if isinstance(group, list):
@@ -134,6 +138,12 @@ def flatten(body: dict) -> list:
         if chosen:
             hits.append(chosen)
     return hits
+
+
+def visible(messages) -> list:
+    """The messages the bot may read: a blocked user's are left out
+    (classes/blocklist.py)."""
+    return [m for m in messages if not blocklist.raw_author_blocked(m)]
 
 
 def _author(message: dict) -> str:
@@ -247,12 +257,15 @@ def format_results(body: dict, guild_id, channel_names: dict, query: str = "",
     """The results as the model reads them: one line per message with who,
     when (a Discord timestamp, so each reader sees their own time zone),
     where, a jump link and the text."""
-    hits = flatten(body)
+    raw = flatten(body)
+    hits = visible(raw)
     names = dict(channel_names)
     for thread in body.get("threads") or []:
         if thread.get("id") and thread.get("name"):
             names.setdefault(str(thread["id"]), thread["name"])
-    total = body.get("total_results", len(hits))
+    # Discord's total counts a blocked user's messages; those on this page
+    # are taken off, so the count never hints at them.
+    total = max(int(body.get("total_results", len(raw)) or 0) - (len(raw) - len(hits)), len(hits))
     if not hits:
         lines = [f"No messages found in {where}" + (f" for \"{query}\"." if query else ".")]
     else:
@@ -312,8 +325,11 @@ def format_context(anchor: dict, older, newer, guild_id, channel_id, channel_nam
     forward (call again from the oldest or newest message), or that there is
     nothing more that way: the model only pages if the result tells it how."""
     anchor_id = str(anchor.get("id"))
-    older = [m for m in _sorted(older) if int(m["id"]) < int(anchor_id)]
-    newer = [m for m in _sorted(newer) if int(m["id"]) > int(anchor_id)]
+    # Whether there is more either way is judged on what Discord returned;
+    # only what is shown leaves out a blocked user's (classes/blocklist.py).
+    older_found = [m for m in _sorted(older) if int(m["id"]) < int(anchor_id)]
+    newer_found = [m for m in _sorted(newer) if int(m["id"]) > int(anchor_id)]
+    older, newer = visible(older_found), visible(newer_found)
     shown = older + [anchor] + newer
     lines = [f"Messages in #{channel_name} around the one asked for, oldest first "
              f"(► marks it):"]
@@ -325,12 +341,12 @@ def format_context(anchor: dict, older, newer, guild_id, channel_id, channel_nam
             lines.append(f"  {message_link(guild_id, channel_id, anchor_id)}")
     first = message_link(guild_id, channel_id, shown[0].get("id"))
     last = message_link(guild_id, channel_id, shown[-1].get("id"))
-    if wanted_before and len(older) < wanted_before:
+    if wanted_before and len(older_found) < wanted_before:
         lines.append("Nothing earlier: this is the start of the channel.")
     else:
         lines.append(f"Earlier messages: call read_messages_around with message={first}, "
                      f"before={CONTEXT_MAX_SIDE}, after=0.")
-    if wanted_after and len(newer) < wanted_after:
+    if wanted_after and len(newer_found) < wanted_after:
         lines.append("Nothing later: these are the channel's newest messages.")
     else:
         lines.append(f"Later messages: call read_messages_around with message={last}, "

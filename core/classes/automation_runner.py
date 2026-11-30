@@ -15,7 +15,7 @@ from classes.message_queue import get_channel_lock
 from classes.response_filter import filter_response as clean_response, chunk_for_discord, format_thinking_for_discord
 from classes.text_llm_handler import TextLLMHandler
 from classes.metrics import inc_automation, observe_automation_wait, observe_automation_execution
-from classes import voice_gate
+from classes import blocklist, voice_gate
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,10 @@ async def match_message(message, queue):
     try:
         store = AutomationStore()
         rows = await store.list(message.guild.id, "rule")
+        # A rule a blocked user last edited never runs on their behalf; it
+        # stays enabled for whoever edits it next (classes/blocklist.py).
         rows = [r for r in rows if r["status"] == "enabled" and r["channel_id"] == message.channel.id
+                and not blocklist.is_blocked(r.get("editor_id"))
                 and matches(r["pattern"], message.content, r["match_mode"])]
         if not rows:
             return False
@@ -103,6 +106,15 @@ async def poll_schedules(queue):
         row = await store.get(guild, ident)
         if not row or row["status"] != "enabled":
             await store.redis.zrem(f"{PREFIX}:due", member)
+            continue
+        if (blocklist.is_blocked(row.get("editor_id"))
+                or (row.get("followup") and blocklist.is_blocked(row.get("creator_id")))):
+            # Suspended quietly, with no card: it would run (and a follow-up
+            # would mention) a blocked user. Anyone else can resume it.
+            await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
+            # A neutral detail: /schedule shows it to the whole channel.
+            await store.finish(row, "suspended", "It can no longer run as configured")
+            inc_automation("schedule", "suspended")
             continue
         if row["timing"]["type"] != "once":
             try:

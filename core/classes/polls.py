@@ -8,6 +8,8 @@ import time
 
 import discord
 
+from classes import blocklist
+
 from classes.poll_format import VOTER_NAMES_PER_ANSWER, format_poll, format_poll_result
 
 logger = logging.getLogger(__name__)
@@ -58,7 +60,9 @@ async def poll_voters(message) -> dict:
 
     async def _one(answer):
         try:
-            return [u.name async for u in answer.voters(limit=VOTER_NAMES_PER_ANSWER)]
+            # A blocked user's vote is not named (classes/blocklist.py).
+            return [u.name async for u in answer.voters(limit=VOTER_NAMES_PER_ANSWER)
+                    if not blocklist.is_blocked(getattr(u, "id", None))]
         except Exception as e:
             logger.warning(f"Could not read the voters of poll {message.id}: {e}")
             return None

@@ -11,7 +11,7 @@ from PIL import Image
 # further down (Ollama cannot decode HEIF), so format detection just needs to work.
 pillow_heif.register_heif_opener()
 from classes.text_llm_handler import TextLLMHandler, slot_context_tokens
-from classes import attachment_cache, history_policy, reply_policy
+from classes import attachment_cache, blocklist, history_policy, reply_policy
 from classes.card import files_of, kind_of, text_of, texts_of
 from classes import card_kit
 from classes.workspace_inputs import attachment_note
@@ -62,6 +62,10 @@ logger = logging.getLogger(__name__)
 
 # Max image attachments forwarded to the LLM per message (keeps prompts a sane size).
 MAX_IMAGES_PER_MESSAGE = 3
+# How many more messages a history read may skip when they are a blocked
+# user's (classes/blocklist.py): one Discord page, so a flood of them costs
+# at most one more request and still leaves everyone else's history.
+BLOCKED_SCAN_EXTRA = 100
 # Image downloads running at once, across every build in the process.
 DOWNLOAD_CONCURRENCY = 4
 DOWNLOAD_TIMEOUT_SECONDS = 30
@@ -321,10 +325,16 @@ class MessageHandler:
         groups = None
         if decision is None:
             fetched = await self._fetch_after(state.after_id, max_window(limit, refresh_every) + 1)
+            # The policy sees the whole fetch, a blocked user's messages
+            # included, so a burst of them still overflows and refreshes
+            # (filtered first, the window never moved again); their reset
+            # counts for nothing. Only the kept window leaves them out.
             decision = window_decision(
-                state, trigger_id, [(m.id, is_reset(m)) for m in fetched], limit, refresh_every)
+                state, trigger_id,
+                [(m.id, is_reset(m) and not blocklist.author_blocked(m)) for m in fetched],
+                limit, refresh_every)
             if decision.kind == KEEP:
-                groups = [(m, self._estimate(m)) for m in fetched]
+                groups = [(m, self._estimate(m)) for m in fetched if not blocklist.author_blocked(m)]
                 tokens = fixed + sum(t for _, t in groups)
                 if budget is not None and tokens > budget:
                     decision = Decision(REFRESH, REASON_TOKEN_BUDGET)
@@ -351,13 +361,20 @@ class MessageHandler:
 
     async def _fetch_recent(self, count):
         """The newest `count` messages before the trigger, oldest first,
-        stopping at (and leaving out) a `!reset_history`."""
+        stopping at (and leaving out) a `!reset_history`. A blocked user's
+        messages are left out (and their reset ignored): the bot never reads
+        them (classes/blocklist.py)."""
         if count <= 0:
             return []
         started = time.monotonic()
         found = []
-        async for m in self.message.channel.history(limit=count, before=self.message, oldest_first=False):
-            if is_reset(m):
+        # With anyone blocked, read further back so their messages do not
+        # use up the window, but never more than BLOCKED_SCAN_EXTRA more.
+        scan = count + BLOCKED_SCAN_EXTRA if blocklist.blocked_ids() else count
+        async for m in self.message.channel.history(limit=scan, before=self.message, oldest_first=False):
+            if blocklist.author_blocked(m):
+                continue
+            if is_reset(m) or len(found) >= count:
                 break
             found.append(m)
         self._observe_stage("history_fetch", started)
@@ -366,7 +383,8 @@ class MessageHandler:
 
     async def _fetch_after(self, after_id, cap):
         """Up to `cap` messages after `after_id` (exclusive) and before the
-        trigger, oldest first. Resets are kept: the policy acts on them."""
+        trigger, oldest first. Resets are kept: the policy acts on them.
+        A blocked user's messages are kept too (see _anchored_groups)."""
         started = time.monotonic()
         found = [m async for m in self.message.channel.history(
             limit=cap, after=discord.Object(id=after_id), before=self.message, oldest_first=True)]

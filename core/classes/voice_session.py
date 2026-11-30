@@ -40,7 +40,7 @@ import uuid
 
 import discord
 
-from classes import brain_inbox, voice_gate, voice_policy
+from classes import blocklist, brain_inbox, voice_gate, voice_policy
 from classes.config_manager import configManager
 from classes import llm_lanes
 from classes.llm_roles import PERSONA, role_config
@@ -268,7 +268,7 @@ class VoiceSession:
         await self._speak_line(f"Say {self.wake_phrase} when you need me.")
 
     async def _greeting_line(self) -> str:
-        people = [m.display_name for m in self.voice_channel.members if not m.bot]
+        people = [m.display_name for m in self._listeners()]
         try:
             persona = await configManager().get_setting("system", self.guild.id) or "An AI Story Teller"
             line = await _greeting_llm.complete(greeting_messages(persona, self.bot_name, people),
@@ -292,9 +292,12 @@ class VoiceSession:
         await self._configure_sidecar()
 
     async def _configure_sidecar(self) -> None:
-        bots = [str(m.id) for m in self.voice_channel.members if m.bot]
+        # Bots, and every blocked user (whether here yet or not): the sidecar
+        # never transcribes them (classes/blocklist.py).
+        ignored = {str(m.id) for m in self.voice_channel.members if m.bot}
+        ignored |= {str(user_id) for user_id in blocklist.blocked_ids()}
         await self.bridge.send({"type": "config", "guild_id": self.guild_key,
-                                "ignore_user_ids": bots})
+                                "ignore_user_ids": sorted(ignored)})
 
     async def end(self, note: str | None = None) -> None:
         """Leave the call. Safe to call more than once and from anywhere.
@@ -333,11 +336,17 @@ class VoiceSession:
             self._config_task = asyncio.create_task(self._configure_sidecar())
         self.members_changed()
 
+    def _listeners(self) -> list:
+        return [m for m in self.voice_channel.members
+                if not m.bot and not blocklist.is_blocked(m.id)]
+
     def members_changed(self) -> None:
-        """Someone joined or left the call: leave once nobody is left."""
+        """Someone joined or left the call: leave once nobody is left. A
+        blocked user does not count, or they could keep the bot (and with it
+        the server's text replies) in a call alone."""
         if self.ending:
             return
-        humans = [m for m in self.voice_channel.members if not m.bot]
+        humans = self._listeners()
         if humans:
             if self._idle_task is not None:
                 self._idle_task.cancel()
@@ -347,7 +356,7 @@ class VoiceSession:
 
     async def _leave_when_alone(self) -> None:
         await asyncio.sleep(self.settings["idle_leave_seconds"])
-        if not [m for m in self.voice_channel.members if not m.bot]:
+        if not self._listeners():
             await self.end("Everyone left the call, so I left too.")
 
     # -- hearing ----------------------------------------------------------------
@@ -365,7 +374,9 @@ class VoiceSession:
     async def heard(self, user_id: int, name: str, text: str) -> None:
         """One transcribed utterance (also the dev-inject entry point)."""
         text = (text or "").strip()
-        if not text or self.ending:
+        # A blocked user is not heard at all: not answered, not in the
+        # call's history (classes/blocklist.py).
+        if not text or self.ending or blocklist.is_blocked(user_id):
             return
         self.history.add(utterance_message(name, text))
         # DEBUG, not INFO: this is everything anyone in the call says.
