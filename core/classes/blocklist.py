@@ -37,7 +37,9 @@ def parse(raw: str | None) -> frozenset[int]:
     a skipped entry would leave someone meant to be blocked unblocked."""
     ids = set()
     for part in (raw or "").replace(",", " ").split():
-        if not (part.isascii() and part.isdigit()):
+        # The shape the voice sidecar accepts (5-25 digits), with no leading
+        # zero, which int() would drop and leave too short for it.
+        if not (part.isascii() and part.isdigit() and 5 <= len(part) <= 25 and part[0] != "0"):
             raise InvalidBlocklist(f"BLOCKED_USER_IDS: {part!r} is not a Discord user id")
         ids.add(int(part))
     return frozenset(ids)

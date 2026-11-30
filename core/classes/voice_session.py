@@ -268,7 +268,7 @@ class VoiceSession:
         await self._speak_line(f"Say {self.wake_phrase} when you need me.")
 
     async def _greeting_line(self) -> str:
-        people = [m.display_name for m in self.voice_channel.members if not m.bot]
+        people = [m.display_name for m in self._listeners()]
         try:
             persona = await configManager().get_setting("system", self.guild.id) or "An AI Story Teller"
             line = await _greeting_llm.complete(greeting_messages(persona, self.bot_name, people),

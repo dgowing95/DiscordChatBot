@@ -112,7 +112,9 @@ async def poll_schedules(queue):
             # Suspended quietly, with no card: it would run (and a follow-up
             # would mention) a blocked user. Anyone else can resume it.
             await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
-            await store.finish(row, "suspended", "The last editor is blocked")
+            # A neutral detail: /schedule shows it to the whole channel.
+            await store.finish(row, "suspended", "It can no longer run as configured")
+            inc_automation("schedule", "suspended")
             continue
         if row["timing"]["type"] != "once":
             try:

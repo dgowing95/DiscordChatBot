@@ -45,7 +45,7 @@ from classes.message_search_format import (
     EXPORT_DEFAULT, EXPORT_MAX, EXPORT_MAX_BYTES, EXPORT_MAX_OFFSET, EXPORT_MIN_SECONDS,
     HISTORY_PAGE_SIZE, MAX_LIMIT, NOT_INDEXED_TEXT, NO_TIME_TEXT, SEARCH_PAGE_SECONDS,
     carry_on_text, clamp_export, clamp_side, export_filename, export_record, export_seconds,
-    export_summary, flatten, format_context, format_results, minutes_text, not_indexed,
+    export_summary, flatten, format_context, format_results, minutes_text, not_indexed, visible,
     parse_before, parse_message_link, search_params, search_seconds, time_stop_text,
 )
 
@@ -130,7 +130,9 @@ async def search_messages(wrapper: RunContextWrapper[dict], query: str, channel:
                           scope.where)
     # In a brain call (it has a workspace) a big result can go to a file for
     # code to read with save_messages_to_file.
-    shown, total = len(flatten(body)), int(body.get("total_results") or 0)
+    raw = flatten(body)
+    hidden = len(raw) - len(visible(raw))
+    shown, total = len(raw) - hidden, int(body.get("total_results") or 0) - hidden
     if context.get("session") is not None and total > shown:
         text += (f"\nTo work with all {total} of them (counting, adding up, charting), "
                  f"save_messages_to_file writes them to a file in your workspace")

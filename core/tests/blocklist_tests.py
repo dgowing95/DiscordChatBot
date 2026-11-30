@@ -31,7 +31,7 @@ def _blocked(monkeypatch):
 
 
 def test_parse_accepts_commas_and_spaces():
-    assert blocklist.parse(f" {BLOCKED}, {OTHER}\n1 ") == {BLOCKED, OTHER, 1}
+    assert blocklist.parse(f" {BLOCKED}, {OTHER}\n12345 ") == {BLOCKED, OTHER, 12345}
 
 
 def test_parse_empty_is_nobody():
@@ -39,7 +39,10 @@ def test_parse_empty_is_nobody():
     assert blocklist.parse(" , ") == frozenset()
 
 
-@pytest.mark.parametrize("raw", ["abc", "1.23e+17", "-5", "<@123>"])
+# The voice sidecar refuses a whole config frame with an id outside 5-25
+# digits, so core must refuse it first ("00123" would also become "123").
+@pytest.mark.parametrize("raw", ["abc", "1.23e+17", "-5", "<@123>", "123", "00123", "1" * 26,
+                                 "１２３４５"])
 def test_parse_refuses_anything_that_is_not_an_id(raw):
     with pytest.raises(blocklist.InvalidBlocklist):
         blocklist.parse(raw)
@@ -47,7 +50,7 @@ def test_parse_refuses_anything_that_is_not_an_id(raw):
 
 def test_startup_check(monkeypatch):
     assert blocklist.check() is None
-    monkeypatch.setenv("BLOCKED_USER_IDS", "123,oops")
+    monkeypatch.setenv("BLOCKED_USER_IDS", "12345,oops")
     assert "oops" in blocklist.check()
 
 
@@ -219,7 +222,7 @@ async def test_a_rule_a_blocked_user_last_edited_does_not_run(monkeypatch):
 async def test_a_blocked_users_schedule_is_suspended_quietly(monkeypatch, row):
     row = dict(row, id="s1", guild_id=1, status="enabled", revision=3, timing={"type": "once"},
                timezone="UTC", next_run=1)
-    calls = []
+    calls, details = [], []
 
     class Store:
         redis = MagicMock()
@@ -230,12 +233,15 @@ async def test_a_blocked_users_schedule_is_suspended_quietly(monkeypatch, row):
             calls.append(("update", changes))
         async def finish(self, record, outcome, detail="", started_at=None):
             calls.append(("finish", outcome))
+            details.append(detail)
         async def claim(self, row, occurrence): raise AssertionError("must not run")
 
     monkeypatch.setattr(automation_runner, "AutomationStore", Store)
     queue = asyncio.Queue(maxsize=2)
     await automation_runner.poll_schedules(queue)
     assert calls == [("update", {"status": "suspended"}), ("finish", "suspended")]
+    # /schedule shows the detail to the channel: it must not say who is blocked.
+    assert "block" not in details[0].lower()
     assert queue.empty()
 
 
@@ -361,8 +367,13 @@ def _raw(ident, author_id, content="hi"):
 
 def test_search_results_and_context_leave_out_blocked_users():
     from classes import message_search_format as msf
-    body = {"messages": [[_raw(1, OTHER)], [_raw(2, BLOCKED, "secret")], [_raw(3, OTHER)]]}
-    assert [m["id"] for m in msf.flatten(body)] == ["1", "3"]
+    body = {"total_results": 3,
+            "messages": [[_raw(1, OTHER)], [_raw(2, BLOCKED, "secret")], [_raw(3, OTHER)]]}
+    # flatten keeps every hit: paging (the search offset) counts Discord's results.
+    assert [m["id"] for m in msf.flatten(body)] == ["1", "2", "3"]
+    assert [m["id"] for m in msf.visible(msf.flatten(body))] == ["1", "3"]
+    results = msf.format_results(body, 1, {})
+    assert "secret" not in results and results.startswith("2 messages found")
     text = msf.format_context(_raw(5, OTHER, "anchor"), [_raw(4, BLOCKED, "secret")],
                               [_raw(6, BLOCKED, "secret")], 1, 2, "general", 1, 1)
     assert "secret" not in text and "anchor" in text
@@ -457,3 +468,33 @@ async def test_a_blocked_users_files_are_not_given_to_the_brain():
         inputs, problems, names = await brain.chat_input_files(
             {"channel": MagicMock(), "original_message": blocked_msg}, [])
     assert inputs == [] and names == []
+
+
+def test_only_blocked_messages_earlier_is_not_the_start_of_the_channel():
+    from classes import message_search_format as msf
+    text = msf.format_context(_raw(5, OTHER, "anchor"), [_raw(4, BLOCKED), _raw(3, BLOCKED)], [],
+                              1, 2, "general", 2, 0)
+    assert "start of the channel" not in text and "Earlier messages:" in text
+
+
+@pytest.mark.asyncio
+async def test_the_greeting_does_not_name_a_blocked_user(monkeypatch):
+    from voice_session_tests import _session, _member
+    from classes import voice_gate, voice_session
+    voice_gate.reset()
+    session, bridge = _session(monkeypatch, members=[_member(OTHER, "Alice"),
+                                                     _member(BLOCKED, "Mallory")])
+    seen = []
+
+    async def complete(messages, **kwargs):
+        seen.append(str(messages))
+        return "Hello Alice!"
+
+    try:
+        with patch.object(voice_session._greeting_llm, "complete", complete), \
+                patch.object(voice_session, "configManager") as config:
+            config.return_value.get_setting = AsyncMock(return_value="A persona")
+            await session._greeting_line()
+        assert seen and "Alice" in seen[0] and "Mallory" not in seen[0]
+    finally:
+        voice_gate.reset()
