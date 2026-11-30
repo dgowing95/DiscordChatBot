@@ -33,7 +33,7 @@ import discord
 from agents import RunContextWrapper, function_tool
 from discord.http import Route
 
-from classes import card, card_kit as K
+from classes import blocklist, card, card_kit as K
 from classes.tool_cards import (
     READING_MESSAGES,
     SAVING_MESSAGES,
@@ -81,7 +81,8 @@ async def _find_author(guild, text: str):
     raw = text.strip()
     match = _ID.match(raw)
     if match:
-        return int(match.group(1))
+        # A blocked user is no one the bot can find (classes/blocklist.py).
+        return None if blocklist.is_blocked(match.group(1)) else int(match.group(1))
     wanted = raw.lstrip("@").casefold()
     member = guild.get_member_named(raw.lstrip("@"))
     if member is None:
@@ -95,7 +96,7 @@ async def _find_author(guild, text: str):
         # Only an exact name: Discord's lookup matches prefixes, and searching
         # "Samuel" when asked for "Sam" would report the wrong person's words.
         member = exact[0] if exact else None
-    return member.id if member is not None else None
+    return member.id if member is not None and not blocklist.is_blocked(member.id) else None
 
 
 @function_tool
@@ -350,7 +351,7 @@ class _Export:
             message_id = str(message.get("id"))
             # New messages arriving while it pages shift the pages, so a
             # message can come round twice.
-            if message_id in self.seen or self.full:
+            if message_id in self.seen or self.full or blocklist.raw_author_blocked(message):
                 continue
             self.seen.add(message_id)
             record = export_record(message, self.guild_id, self.names)
@@ -515,6 +516,8 @@ async def _channel_in_guild(guild, channel_id: int):
     return place
 
 
+_GONE_TEXT = ("That message doesn't exist any more (it may have been deleted), or the link "
+              "is wrong. Tell the user.")
 _NO_HISTORY_TEXT = "I don't have permission to read that channel's history. Tell the user."
 
 
@@ -576,8 +579,7 @@ async def read_messages_around(wrapper: RunContextWrapper[dict], message: str,
             else asyncio.sleep(0, []))
     except discord.NotFound:
         _failed(live, spec)
-        return ("That message doesn't exist any more (it may have been deleted), or the link "
-                "is wrong. Tell the user.")
+        return _GONE_TEXT
     except discord.Forbidden:
         _failed(live, spec)
         return _NO_HISTORY_TEXT
@@ -585,6 +587,10 @@ async def read_messages_around(wrapper: RunContextWrapper[dict], message: str,
         logger.warning(f"reading messages around {message_id} failed: {e}")
         _failed(live, spec)
         return "Discord didn't return the messages. Tell the user to try again later."
+    if blocklist.raw_author_blocked(anchor):
+        # Read like a missing message: a blocked user's are never read.
+        _failed(live, spec)
+        return _GONE_TEXT
     return format_context(anchor, older, newer, guild.id, place.id, place.name, before, after)
 
 

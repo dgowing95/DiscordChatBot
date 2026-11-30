@@ -8,6 +8,18 @@ metadata:
 data:
   # Credentials are NOT here - see secret.yaml (same values.yaml keys).
   REDIS_HOST: {{ .Values.redisHost | toString | quote }}
+  # Users the bot ignores (classes/blocklist.py). Ids must be quoted strings:
+  # YAML reads an unquoted 18-digit id as a float and loses digits.
+  {{- $blocked := .Values.blockedUserIds | default list }}
+  {{- if not (kindIs "slice" $blocked) }}
+  {{- fail "blockedUserIds must be a list of quoted ids, e.g. [\"123456789012345678\"]" }}
+  {{- end }}
+  {{- range $blocked }}
+  {{- if not (kindIs "string" .) }}
+  {{- fail (printf "blockedUserIds: quote every id, e.g. \"123456789012345678\" (with --set, use --set-string or --set-json; got %v)" .) }}
+  {{- end }}
+  {{- end }}
+  BLOCKED_USER_IDS: {{ join "," $blocked | quote }}
   # llm.host, else the selected engine's in-cluster service (see _helpers.tpl).
   # The key is in secret.yaml (llm.apiKey), or the Strata secret (core.yaml).
   LLM_HOST: {{ include "dcb.llmHost" . }}

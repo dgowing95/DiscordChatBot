@@ -108,6 +108,7 @@ core/                    # the bot (what runs in production)
     automation_runner.py   # rule admission, schedule poll, automatic runs
     automation_commands.py # /schedule and /rule
     automation_tools.py    # the matching brain tools, schedule_followup
+    blocklist.py           # P BLOCKED_USER_IDS: users the bot ignores completely, never told
     voice_policy.py        # P voice settings, wake phrase, commands, sentences, voice prompts
     voice_gate.py          # P which guilds are in a call
     voice_bridge.py        # WebSocket client to the voice sidecar, discord.py's voice handshake
@@ -146,7 +147,10 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    LLM and tool phase runs unlocked, so channels run side by side and a new message can be answered
    while an earlier one in the same channel waits on the brain. **Never hold the lock across an LLM or
    tool await.** A brain call that has run 10 s shows in that channel's newer prompts as a one-line hint;
-   finished calls are never listed (the persona read them as "done").
+   finished calls are never listed (the persona read them as "done"). A blocked user
+   (`BLOCKED_USER_IDS`, `blocklist.py`) is dropped on the **first line** of `on_message`: anything after
+   it can react or reply (the workflow inbox's 🚫, the voice notice, the busy card), and a blocked user
+   is never told. Their interactions are dropped by the parser gate `Bot.setup_hook` installs.
 2. **The prompt** (`MessageHandler`, `history_policy.py`, `attachment_cache.py`). History is the
    messages before the trigger's id (a queued trigger has newer messages above it), up to
    `MSG_HISTORY_LIMIT`, each formatted by the one `_format_group`, so a trigger reads the same later as
@@ -655,6 +659,7 @@ reads has a row here and a line in `.env.example`, that every row is read by som
 | `PERSONA_CALL_TIMEOUT_SECONDS` | wall-clock seconds per persona model call, client retries included [600], applied after the lane wait; also the per-read timeout. A per-read timeout alone never trips on a server that pads its responses (OpenRouter). Chart: `persona.callTimeout` |
 | `WHATS_NEW_ENABLED` | `0` stops the automatic What's New card; `/whats_new` still works [on]. Chart: `whatsNew.enabled` |
 | `APP_VERSION` | the release tag, baked into the core image by `release.yaml`; unset = no announcement |
+| `BLOCKED_USER_IDS` | comma-separated Discord user ids the bot ignores completely, in every server (none): their messages, interactions (dropped before discord.py, `blocklist.gate_interactions`) and speech get nothing (the voice sidecar is told to ignore them, and they do not keep the bot in a call), schedules/rules they last edited are suspended quietly, and their messages, files and poll votes are left out of what the bot reads, the message search tools included. An entry that is not an id exits at startup. Chart: `blockedUserIds`, a list of QUOTED ids (the render fails on a number, which YAML would round); the core pod has no config checksum, so a change needs a rollout restart |
 | `SHOW_THINKING` | `1` sends the model's reasoning as spoiler-hidden follow-ups [off]. Chart: `showThinking` |
 | `DOUBLE_REPLY_CHANCE` | chance of offering two short messages from one generation [0.08; 0 = off]. Chart: `doubleReply.chance` |
 | `DOUBLE_REPLY_COOLDOWN_REPLIES` | replies per channel needed after a pair [10]; in-process only. Chart: `doubleReply.cooldownReplies` |

@@ -18,7 +18,7 @@ from classes.image_generation import (
     create_image,
     image_generation_enabled,
 )
-from classes import attachment_cache, brain_inbox, help_catalog, thread_inbox, settings_check, whats_new
+from classes import attachment_cache, blocklist, brain_inbox, help_catalog, thread_inbox, settings_check, whats_new
 from classes import card, card_kit as K, tool_cards
 from classes.redis_client import text_client
 from classes import automation_runner, skill_format, voice_gate
@@ -70,6 +70,9 @@ intents.message_content = True
 class Bot(discord.Client):
     async def setup_hook(self):
         install_sigterm_handler(self, asyncio.get_running_loop())
+        # A blocked user's slash commands, buttons and modals are dropped
+        # before discord.py sees them (classes/blocklist.py).
+        blocklist.gate_interactions(self._connection.parsers)
 
     async def close(self):
         # super().close() always runs: if our own shutdown raised, the gateway
@@ -377,6 +380,10 @@ async def on_raw_message_edit(payload):
 
 @client.event
 async def on_message(message):
+    # A blocked user gets nothing at all, so this comes before anything
+    # that could react, reply or record (classes/blocklist.py).
+    if blocklist.author_blocked(message):
+        return
     # Every poll, the bot's own included, is recorded so check_polls can
     # find it after it scrolls out of the history window (no-op otherwise).
     await remember_poll(message)
@@ -793,6 +800,10 @@ if __name__ == "__main__":
     settings_error = settings_check.check()
     if settings_error:
         logger.error(settings_error)
+        sys.exit(1)
+    blocklist_error = blocklist.check()
+    if blocklist_error:
+        logger.error(blocklist_error)
         sys.exit(1)
     for warning in role_warnings():
         logger.warning(warning)

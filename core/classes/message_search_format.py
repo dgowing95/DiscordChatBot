@@ -35,6 +35,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+from classes import blocklist
+
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 25
 # One message's text is cut at this: enough to recognise it, and 25 of them
@@ -123,7 +125,8 @@ def not_indexed(body) -> bool:
 
 
 def flatten(body: dict) -> list:
-    """One message dict per hit, in Discord's order."""
+    """One message dict per hit, in Discord's order. A blocked user's are
+    left out: the bot never reads them (classes/blocklist.py)."""
     hits = []
     for group in body.get("messages") or []:
         if isinstance(group, list):
@@ -131,7 +134,7 @@ def flatten(body: dict) -> list:
             chosen = chosen or next((m for m in group if isinstance(m, dict)), None)
         else:
             chosen = group if isinstance(group, dict) else None
-        if chosen:
+        if chosen and not blocklist.raw_author_blocked(chosen):
             hits.append(chosen)
     return hits
 
@@ -300,7 +303,8 @@ def clamp_side(value) -> int:
 def _sorted(messages) -> list:
     unique = {}
     for message in messages or []:
-        if isinstance(message, dict) and str(message.get("id", "")).isdigit():
+        if (isinstance(message, dict) and str(message.get("id", "")).isdigit()
+                and not blocklist.raw_author_blocked(message)):
             unique[str(message["id"])] = message
     return sorted(unique.values(), key=lambda m: int(m["id"]))
 
