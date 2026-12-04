@@ -37,7 +37,7 @@ jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 jusText==3.0.2
 lxml==6.1.3
-lxml_html_clean==0.4.6
+lxml_html_clean==0.4.7
 # mcp pins mcp-types exactly, so mcp-types is deliberately not listed: a
 # separate pin only lets Dependabot bump it out of step (see pydantic below).
 mcp==2.3.0
