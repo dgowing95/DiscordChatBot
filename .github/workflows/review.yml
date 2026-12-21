@@ -33,7 +33,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Run OpenCodeReview
-        uses: alibaba/open-code-review@0e9060da66af36a96a15516e76a001953095318b # v1.13.9
+        uses: alibaba/open-code-review@90457245bcd4a0af3ad32856c8a4f03051c43e5f # v1.14.9
         with:
           llm_url: https://opencode.ai/zen/go/v1/chat/completions
           llm_auth_token: ${{ secrets.OPENCODE_API_KEY }}
