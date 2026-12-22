@@ -10,7 +10,7 @@ uvicorn[standard]==0.54.0
 # E2E (e2e.yaml) now loads an SDXL-family pipeline on CPU with a tiny model,
 # which catches import-level skew, but not the single-file or CUDA paths.
 diffusers==0.40.0
-transformers==5.17.0
+transformers==5.25.0
 # Encodes prompts past CLIP's 77-token window (see _build_compel in main.py).
 # Compel 2.4 supports Transformers 5 and preserves chunked long prompts. It
 # brings the Jupyter/notebook stack transitively; that trade-off is deliberate.
