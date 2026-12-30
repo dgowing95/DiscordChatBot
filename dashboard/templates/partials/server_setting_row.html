@@ -12,7 +12,7 @@
 <div class="setting" id="{{ name }}">
   <div class="setting-label">
     <label class="setting-name" for="value-{{ name }}">{{ setting.label }}</label>
-    <span class="setting-env"><span class="mono">{{ name }}</span> &middot; {{ item.applies }}</span>
+    <span class="setting-env"><span class="mono">{{ name }}</span><span>{{ item.applies }}</span></span>
     {% if setting.help %}<span class="setting-help">{{ setting.help }}</span>{% endif %}
   </div>
 

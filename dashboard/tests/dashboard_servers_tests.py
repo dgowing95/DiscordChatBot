@@ -98,7 +98,7 @@ def test_the_list(client, started):
     assert 'aria-current="page">Servers</a>' in page
     links = re.findall(r'<a href="/servers/(\d+)">', page)
     assert links == ["444444444444444444", "555555555555555555", OTHER, GUILD]
-    assert "1 override" in page and "0 overrides" in page and "12 members" in page and "1 member " in page
+    assert "1 override" in page and "0 overrides" in page and "12 members" in page and "1 member<" in page
     assert page.count(">left</span>") == 2
     assert 'src="https://cdn.discordapp.com/icons/1/a.png"' in page
 

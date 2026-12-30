@@ -443,6 +443,7 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 
 /* Servers */
 .server-who { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.server-counts { display: flex; gap: 1rem; white-space: nowrap; }
 .page-title .avatar { vertical-align: middle; margin-right: 0.25rem; }
 .setting-long { grid-template-columns: minmax(0, 1fr); }
 .setting-long .setting-control { align-items: flex-start; justify-content: flex-start; }

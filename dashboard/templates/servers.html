@@ -17,9 +17,9 @@
         <a href="/servers/{{ server.id }}">{{ server.name }}</a>
         {% if server.left %}<span class="badge state-over">left</span>{% endif %}
       </span>
-      <span class="muted">
-        {% if server.members is not none %}{{ server.members }} member{{ "" if server.members == 1 else "s" }} &middot; {% endif %}
-        {{ server.overrides }} override{{ "" if server.overrides == 1 else "s" }}
+      <span class="server-counts muted">
+        {% if server.members is not none %}<span>{{ server.members }} member{{ "" if server.members == 1 else "s" }}</span>{% endif %}
+        <span>{{ server.overrides }} override{{ "" if server.overrides == 1 else "s" }}</span>
       </span>
     </li>
     {% endfor %}
