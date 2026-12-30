@@ -10,13 +10,12 @@ module does the Docker and Redis work they call for.
 Getting a workspace (acquire), in order:
 
   1. warm in this process: use it ("cached");
-  2. a record in Redis (dcb:workspace:v1:guild:{id}) with the SDK's
-     serialised session state: DockerSandboxClient.resume() re-attaches to
-     the container if this daemon still has it ("resumed"; a stopped one is
-     started again), else makes a new one;
+  2. a record in Redis (dcb:workspace:v1:guild:{id}) naming a container
+     this daemon still has: DockerSandboxClient.resume() re-attaches to it
+     ("resumed"; a stopped one is started again);
   3. otherwise a new container.
 
-A NEW container (2's fallback, or 3) is filled from the guild's snapshot when
+A NEW container (3, or a failed 2) is filled from the guild's snapshot when
 there is one ("snapshot"), else starts empty ("fresh"). A re-attached one never
 is: its files are newer than any snapshot. That is why the session has no SDK
 RemoteSnapshot (see workspace_snapshot_store.py for what one does on resume).
@@ -36,15 +35,18 @@ Labels on every container: dcb.role=workspace, dcb.guild, dcb.instance
 (WORKSPACE_INSTANCE), so the reaper only ever removes its own containers and
 two bots on one daemon never remove each other's.
 
-A container id read from Redis is not trusted: whoever can write there could
-name ANY container on the node. Before the id reaches the daemon or the SDK,
-_recorded_container checks those three labels against this server and this
-instance; a container that fails is never resumed, removed or looked at again,
-and the server is treated as having none. A record naming a container the
-daemon no longer has is not resumed either: the SDK would make a new one from
-the stored state (its image, network mode, manifest), so core makes its own
-(_create). A new path that takes an id from a record must go through the check. Ids from the reaper's label filter, or of a
-container this process made, are already known to be ours.
+Nothing in a record is trusted: whoever can write to Redis could name ANY
+container on the node, or put in the stored session state what the SDK acts
+on (a manifest that copies files from core's disk into the container, a
+snapshot path, an image). So only the container id is taken from a record.
+_recorded_container checks its three labels against this server and this
+instance, and _resume_recorded builds the session state from core's own
+values (_resume_state); the stored state is written but never read. A
+container that fails the check is never resumed, removed or looked at again,
+and the server is treated as having none. One the daemon no longer has is not
+resumed either (the SDK would make another). A new path that takes an id from
+a record must go through the check. Ids from the reaper's label filter, or of
+a container this process made, are already known to be ours.
 """
 import asyncio
 import contextlib
@@ -52,6 +54,7 @@ import json
 import logging
 import posixpath
 import time
+import uuid
 from dataclasses import dataclass, field
 
 from classes import metrics
@@ -352,16 +355,33 @@ class Workspaces:
             raise _ForeignContainer(container_id)
         return container
 
+    def _resume_state(self, guild: str, container_id: str):
+        """The session state to re-attach with: what _create's session holds
+        once started (no manifest entries, no snapshot), from core's own
+        settings. The image only matters if the SDK creates a container, which
+        _resume_recorded undoes, so the current one does for _retire too."""
+        from agents.sandbox import Manifest
+        from agents.sandbox.sandboxes.docker import DockerSandboxSessionState
+        from agents.sandbox.snapshot import NoopSnapshot
+
+        session_id = uuid.uuid4()
+        return DockerSandboxSessionState(
+            session_id=session_id, container_id=container_id,
+            image=wl.workspace_image(self._env), labels=wl.labels(guild, self._instance()),
+            manifest=Manifest(), snapshot=NoopSnapshot(id=str(session_id)),
+            workspace_root_ready=True)
+
     async def _resume_recorded(self, guild: str, record: dict):
         """A started session on the record's container; None when the daemon no
-        longer has it, since resume() would then build one from the stored
-        state. The id checked is the one in the session state, which is the one
-        the SDK attaches to."""
-        client = self.sandbox_client
-        state = client.deserialize_session_state(record["state"])
-        if await self._recorded_container(guild, state.container_id) is None:
+        longer has it. Only the id is taken from the record."""
+        container = await self._recorded_container(guild, record.get("container_id"))
+        if container is None:
             return None
-        session = await client.resume(state)
+        session = await self.sandbox_client.resume(self._resume_state(guild, container.id))
+        if session.state.container_id != container.id:
+            # It went after the check, and the SDK made another one.
+            await self._delete_container(session)
+            return None
         await session.start()
         return session
 
@@ -528,11 +548,11 @@ class Workspaces:
         image = wl.workspace_image(self._env)
         record = await self._load_record(guild)
         session, kind = None, None
-        if record and record.get("instance") == self._instance() and record.get("state"):
+        if record and record.get("instance") == self._instance() and record.get("container_id"):
             if record.get("image") == image:
                 try:
                     session = await self._resume_recorded(guild, record)
-                    if session and session.state.container_id == record.get("container_id"):
+                    if session:
                         kind = "resumed"
                 except _ForeignContainer:
                     pass  # already logged: as if the record had no container
@@ -766,11 +786,6 @@ class Workspaces:
             if session is None:  # gone: nothing to save or remove
                 await self._save_record(guild, container_id=None, state=None)
                 return False
-            if session.state.container_id != record.get("container_id"):
-                # Not the one the record names (it went after the check, say). Nothing to save.
-                await self._delete_container(session)
-                await self._save_record(guild, container_id=None, state=None)
-                return True
             workspace = GuildWorkspace(guild, session, self.sandbox_client,
                                        await self._root(session))
             async with workspace.ops:
