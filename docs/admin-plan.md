@@ -256,8 +256,9 @@ The readers that use `os.environ` directly get the same `env` argument: `automat
 `message_queue`, `content_guard`, `workspace_inputs`, `text_llm_handler.persona_max_turns`, and both readers of `SHOW_THINKING` (`message_handler` and
 `automation_runner`, which parsed it differently and now share one parser,
 `response_filter.show_thinking`: on for `1`, `true`, `yes` and `on`, off for anything else. This
-is the one place where the bot differs with the dashboard off: a blank value, `no` or `off` used to
-mean on in chat, and `yes` or `on` used to mean off in automatic runs). Keep the argument
+changes the bot with the dashboard off too: a blank value, `no` or `off` used to mean on in chat,
+and `yes` or `on` used to mean off in automatic runs. `admin-progress.md` lists the other two
+changes that do, the workspace check and a voice call's context). Keep the argument
 named `env`: the AST walk in `settings_docs_tests.py` finds setting names through it.
 
 **Which server.** Many readers have no server id to hand: `get_current_datetime()` (the timezone),

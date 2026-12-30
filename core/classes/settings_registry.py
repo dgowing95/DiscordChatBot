@@ -80,7 +80,7 @@ def parse_id_list(raw: str | None) -> frozenset[int]:
         # The shape the voice sidecar accepts (5-25 digits), with no leading
         # zero, which int() would drop and leave too short for it.
         if not (part.isascii() and part.isdigit() and 5 <= len(part) <= 25 and part[0] != "0"):
-            raise Invalid(f"{part!r} is not a Discord user id")
+            raise Invalid(f"{_shown(part)} is not a Discord user id")
         ids.add(int(part))
     return frozenset(ids)
 
@@ -90,15 +90,28 @@ def _parse_timezone(text: str) -> str:
     # Windows and a few files that automation_policy.resolve_timezone refuses.
     from zoneinfo import available_timezones
     if text not in available_timezones():
-        raise Invalid(f"{text!r} is not an IANA timezone")
+        raise Invalid(f"{_shown(text)} is not an IANA timezone")
     return text
 
 
+# No stored number is larger than this, whatever the setting: a typo of many
+# digits must never reach arithmetic that overflows (a date, a timedelta) or a
+# loop that runs that many times. Settings that count hours or days have a
+# smaller maximum of their own.
+MAX_NUMBER = 1_000_000_000
+
+
+def _shown(text: str) -> str:
+    """A refused value for a log line or a page, cut so it stays one line."""
+    return repr(text if len(text) <= 60 else text[:60] + "...")
+
+
 def _in_bounds(setting: Setting, value):
+    highest = MAX_NUMBER if setting.max is None else setting.max
     if setting.min is not None and value < setting.min:
-        raise Invalid(f"{setting.name}: {value} is below {setting.min:g}")
-    if setting.max is not None and value > setting.max:
-        raise Invalid(f"{setting.name}: {value} is above {setting.max:g}")
+        raise Invalid(f"{setting.name}: {value:g} is below {setting.min:g}")
+    if value > highest:
+        raise Invalid(f"{setting.name}: {value:g} is above {highest:g}")
     return value
 
 
@@ -126,23 +139,23 @@ def parse(name: str, text) -> object:
             return True
         if low in _FALSE:
             return False
-        raise Invalid(f"{name}: {text!r} is not 1/true or 0/false")
+        raise Invalid(f"{name}: {_shown(text)} is not 1/true or 0/false")
     if setting.kind == INT:
         if not _INT_RE.match(text):
-            raise Invalid(f"{name}: {text!r} is not a whole number")
+            raise Invalid(f"{name}: {_shown(text)} is not a whole number")
         return _in_bounds(setting, int(text))
     if setting.kind == FLOAT:
         try:
             value = float(text)
         except ValueError:
-            raise Invalid(f"{name}: {text!r} is not a number") from None
+            raise Invalid(f"{name}: {_shown(text)} is not a number") from None
         if not math.isfinite(value):
-            raise Invalid(f"{name}: {text!r} is not a number")
+            raise Invalid(f"{name}: {_shown(text)} is not a number")
         return _in_bounds(setting, value)
     if setting.kind == CHOICE:
         low = text.lower()
         if low not in setting.choices:
-            raise Invalid(f"{name}: {text!r} is not one of {', '.join(setting.choices)}")
+            raise Invalid(f"{name}: {_shown(text)} is not one of {', '.join(setting.choices)}")
         return low
     if setting.kind == TIMEZONE:
         try:
@@ -273,7 +286,7 @@ SETTINGS: tuple[Setting, ...] = (
             help="An IANA name such as Europe/London, used for schedules, events and the time the bot is told."),
     Setting("SCHEDULE_MIN_INTERVAL_HOURS", INT, SERVER, LIVE, "Schedules, rules and events",
             "Hours between runs", "schedules.minIntervalHours",
-            help="The shortest gap a repeating schedule may have.", min=1),
+            help="The shortest gap a repeating schedule may have.", min=1, max=8760),
     Setting("SCHEDULE_MAX_PER_GUILD", INT, SERVER, LIVE, "Schedules, rules and events",
             "Schedules per server", "schedules.maxPerGuild", help="0 blocks new ones.", min=0),
     Setting("RULE_MAX_PER_GUILD", INT, SERVER, LIVE, "Schedules, rules and events", "Rules per server",
@@ -306,11 +319,11 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("SKILLS_CURATOR_ENABLED", BOOL, SERVER, LIVE, "Skills", "Daily tidy-up", "skills.curator.enabled",
             help="Merges, retires and describes saved skills."),
     Setting("SKILLS_CURATOR_INTERVAL_HOURS", INT, GLOBAL, LIVE, "Skills", "Hours between tidy-ups",
-            "skills.curator.intervalHours", min=1),
+            "skills.curator.intervalHours", min=1, max=8760),
     Setting("SKILLS_CURATOR_MIN_SKILLS", INT, GLOBAL, LIVE, "Skills", "Skills needed for a tidy-up",
             "skills.curator.minSkills", min=2),
     Setting("SKILLS_RETIRE_DAYS", INT, GLOBAL, LIVE, "Skills", "Days unused before retiring",
-            "skills.curator.retireDays", min=1),
+            "skills.curator.retireDays", min=1, max=3650),
     # Pictures
     Setting("IMAGE_GEN_ENABLED", BOOL, SERVER, LIVE, "Pictures", "Pictures on", "diffusion.enabled",
             help="Lets the bot draw pictures, when the chart installed the image service.", needs_chart=True,
@@ -379,7 +392,7 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("WORKSPACE_MAX_WARM", INT, GLOBAL, RESTART, "Capacity", "Workspaces running at once",
             "brain.workspace.maxWarm", min=1),
     Setting("WORKSPACE_JOB_RETENTION_HOURS", INT, GLOBAL, LIVE, "Capacity", "Hours a job folder is kept",
-            "brain.workspace.jobRetentionHours", min=1),
+            "brain.workspace.jobRetentionHours", min=1, max=87600),
     Setting("WORKSPACE_PREWARM", BOOL, GLOBAL, LIVE, "Capacity", "Start a workspace early",
             "brain.workspace.prewarm",
             help="Starts a server's workspace as soon as the bot is about to answer there."),

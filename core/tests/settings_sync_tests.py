@@ -440,3 +440,39 @@ async def test_the_poll_loads_values_that_come_back_with_the_same_rev():
     redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}    # no INCR, no PUBLISH
     await until(lambda: rs.env()["BRAIN_MAX_TURNS"] == "60")
     await stop(task)
+
+
+@pytest.mark.asyncio
+async def test_a_hook_cancelled_from_elsewhere_does_not_end_the_loop(caplog):
+    """A hook that awaits a task something else cancelled raises
+    CancelledError, which `except Exception` does not catch: the loop that
+    keeps the block list current must outlive it, and the next hook still runs."""
+    ran = []
+
+    async def cancelled_inside():
+        task = asyncio.get_running_loop().create_task(asyncio.sleep(60))
+        task.cancel()
+        await task
+
+    settings_sync.on_change(registry.HOOK_BLOCKLIST, cancelled_inside)
+    settings_sync.on_change(registry.HOOK_QUEUE_WORKERS, lambda: ran.append("workers"))
+    with caplog.at_level("ERROR"):
+        await settings_sync._run_hooks({"BLOCKED_USER_IDS", "QUEUE_WORKERS"}, 5.0)
+    assert ran == ["workers"]
+    assert "was cancelled" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_core_shutting_down_still_cancels_through_a_hook():
+    started = asyncio.Event()
+
+    async def slow():
+        started.set()
+        await asyncio.sleep(60)
+
+    settings_sync.on_change(registry.HOOK_BLOCKLIST, slow)
+    task = asyncio.get_running_loop().create_task(settings_sync._run_hooks({"BLOCKED_USER_IDS"}, 30.0))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

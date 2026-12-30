@@ -590,8 +590,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       is used.
     - **On-change hooks** (a setting names its hook in the registry; `main.register_settings_hooks`
       says what each does): a changed block list is sent to the voice sidecar for calls in progress,
-      the lanes are resized, the worker pool is topped up. A hook that fails or takes over 30 seconds
-      is logged and not retried.
+      the lanes are resized, the worker pool is topped up. A hook that fails is logged and not
+      retried, and one the loop awaits is stopped after 30 seconds; the two slow ones run in a task
+      of their own (`main._in_background`), so they never hold the loop up.
     - **Loops**: with it on, the schedule poll and the skills tidy-up always run and check their
       switch on each tick; with it off they start only when enabled, as before. The voice bridge
       follows the chart's `VOICE_ENABLED`, never the stored switch. Slash commands are still registered
@@ -875,7 +876,7 @@ with the reason. Defaults are in brackets.
 - **Prereq:** a Python 3.14 venv (what CI, the release gate and the core image use) with `pip install -r core/requirements-dev.txt`.
 - **Run** from the repo root, no arguments and no `PYTHONPATH`: `pytest`. This is exactly what CI runs
   (`tests.yaml`, and again as `release.yaml`'s gate), so a new test file is picked up with no list to
-  update. ~1500 tests, roughly 25 seconds. A new setting fails it until it has an env-table row, an
+  update. ~2500 tests, roughly 45 seconds. A new setting fails it until it has an env-table row, an
   `.env.example` line and a place in `settings_registry.py`.
 - The voice sidecar has its own `node:test` suite: `cd voicesidecar && npm ci && npm test` (a separate
   CI job).

@@ -244,3 +244,23 @@ def test_the_chart_switch_is_read_as_the_parser_reads_it(name, module, function,
     env = {} if raw is None else {name: raw}
     read = reader(env=env)
     assert (read[key] if key else read) == runtime_settings._chart_on(registry.MANAGED[name], env)
+
+
+@pytest.mark.parametrize("name", ["SCHEDULE_MIN_INTERVAL_HOURS", "SKILLS_CURATOR_INTERVAL_HOURS",
+                                  "SKILLS_RETIRE_DAYS", "WORKSPACE_JOB_RETENTION_HOURS",
+                                  "BRAIN_TIMEOUT", "WORKFLOW_MAX_TOKENS", "WORKFLOW_MAX_COST"])
+def test_no_stored_number_is_large_enough_to_overflow_a_date(name):
+    """999999999999 hours in a server's override once made every schedule
+    poll raise OverflowError, for every server."""
+    from datetime import datetime, timedelta, timezone
+    with pytest.raises(registry.Invalid):
+        registry.parse(name, "999999999999")
+    highest = registry.get(name).max or registry.MAX_NUMBER
+    unit = "days" if name.endswith("_DAYS") else "hours" if name.endswith("_HOURS") else "seconds"
+    datetime.now(timezone.utc) + timedelta(**{unit: highest})    # does not raise
+
+
+def test_a_refused_value_is_cut_in_the_message():
+    with pytest.raises(registry.Invalid) as error:
+        registry.parse("BRAIN_MAX_TURNS", "x" * 5000)
+    assert len(str(error.value)) < 200

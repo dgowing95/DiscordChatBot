@@ -79,8 +79,12 @@ Differences from the plan (the plan is updated where it said otherwise):
   `on_message`'s server, and the schedule poll leaves a due schedule alone (still due) in a server
   that is switched off. A server switched on while the global switch is off does not run yet (see
   the notes).
-- **A stored `QUEUE_WORKERS` is at most 100.** The env var has no maximum, but a typo in Redis
-  would start workers until memory ran out, on every restart.
+- **Stored numbers have a ceiling the env vars do not.** A typo in Redis must not start workers
+  until memory runs out or overflow a date: `QUEUE_WORKERS` is at most 100,
+  `SCHEDULE_MIN_INTERVAL_HOURS` and `SKILLS_CURATOR_INTERVAL_HOURS` 8760 (a year),
+  `SKILLS_RETIRE_DAYS` 3650, `WORKSPACE_JOB_RETENTION_HOURS` 87600, and every other number a
+  billion (`settings_registry.MAX_NUMBER`). A larger env value is not imported and is still read
+  from the env var.
 - **The skills tidy-up skips a server with skills off** on each tick, so that server is also left
   out of the live-skills gauge until skills are on again.
 - **84 settings are managed and 66 are chart-only.** `DASHBOARD_ENABLED` is chart-only and is read
@@ -109,6 +113,11 @@ Notes for later phases:
   parser).
 - **Hooks** run only on a reload, never on the first load, and a synchronous hook cannot be
   time-limited: keep new ones async.
+- **Not covered by "one bad value never stops a load"**: a settings key of the wrong Redis type
+  (`SET` where a hash is expected) fails the whole read, and at startup core exits. The dashboard
+  only ever writes hashes; `docs/admin.md` should say so for people using `redis-cli`.
+- **The import's script uses two keys with no shared hash tag**, so it needs a single-node Redis,
+  which is what the chart runs. It would fail on Redis Cluster.
 - **Redis is still the trust boundary** (5.4): someone who can write to it can replace a server's
   saved workspace snapshot (unpacked only into that server's own container) or delete its record.
   The password and NetworkPolicy of phase 2 are what close that.

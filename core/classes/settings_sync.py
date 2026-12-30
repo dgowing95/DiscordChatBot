@@ -24,6 +24,9 @@ only in Redis. It is logged as an error once, and the poll then reads at every
 tick until the values are back. To really clear everything, restart core: the
 first load of a process takes an empty hash as a fresh install, and the import
 has already filled it from the chart. (This includes an HDEL of the last field.)
+The guard ends with the first field written back: that hash is loaded as it is,
+and everything not in it falls to the chart's value. So values are put back by
+hand in ONE HSET, the block list included, then a PUBLISH.
 
 **Hooks.** A few settings need more than a new value. The registry names a hook,
 `on_change` registers what it does, and a reload that changed such a setting
@@ -126,6 +129,13 @@ async def _run_hooks(changed, timeout: float) -> None:
             except asyncio.TimeoutError:
                 logger.error(f"The {hook!r} settings hook took over {timeout:g}s and was stopped; "
                              "it is not run again")
+            except asyncio.CancelledError:
+                # Ours (core is shutting down) goes on up. A hook that awaited
+                # something cancelled elsewhere only failed: the loop that
+                # keeps the settings current must not end with it.
+                if asyncio.current_task().cancelling():
+                    raise
+                logger.error(f"The {hook!r} settings hook was cancelled")
             except Exception:
                 logger.exception(f"The {hook!r} settings hook failed")
 
@@ -197,7 +207,9 @@ class SettingsSync:
             if not first and self._had_global and not global_values:
                 if not self._gone:
                     logger.error("The stored settings are gone from Redis. Keeping the last ones loaded; "
-                                 "restarting core imports the chart's values again")
+                                 "restarting core imports the chart's values again. To put them back by "
+                                 "hand, write every value in one HSET, the block list included: the first "
+                                 "value written back is loaded as the whole list")
                     self._gone = True
                 return runtime_settings.Report()
             report = runtime_settings.load(
