@@ -484,10 +484,11 @@ class BadKeyRedis(FakeRedis):
     def __init__(self):
         super().__init__()
         self.bad = set()
+        self.error = "WRONGTYPE Operation against a key holding the wrong kind of value"
 
     async def hgetall(self, name):
         if name in self.bad:
-            raise ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
+            raise ResponseError(self.error)
         return await super().hgetall(name)
 
 
@@ -508,6 +509,41 @@ async def test_one_servers_bad_key_does_not_stop_the_reload(caplog):
     redis.bad.clear()
     await sync.reload()
     assert rs.env(333)["BRAIN_MAX_TURNS"] == "80"
+
+
+@pytest.mark.asyncio
+async def test_a_server_key_that_turns_bad_keeps_the_overrides_last_loaded():
+    """A switch a server had off must not come back on because its key broke."""
+    redis, sync = make(BadKeyRedis())
+    key = rs.guild_key(INSTANCE, 333)
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}
+    redis.hashes[key] = {"SKILLS_ENABLED": "0"}
+    await sync.start(attempts=1)
+    assert rs.env(333)["SKILLS_ENABLED"] == "0"
+    redis.bad.add(key)
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "61"}
+    await sync.reload()
+    await sync.reload()
+    assert rs.env(333)["SKILLS_ENABLED"] == "0" and rs.env(333)["BRAIN_MAX_TURNS"] == "61"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["NOPERM this user has no permissions to run the 'hgetall' command",
+                                   "BUSY Redis is busy running a script", "MASTERDOWN Link with MASTER is down"])
+async def test_any_other_refusal_of_a_server_key_fails_the_load(error):
+    """Only "not a hash" is skipped: a Redis that refuses the read for another
+    reason must not read as a server with no overrides."""
+    redis, sync = make(BadKeyRedis())
+    key = rs.guild_key(INSTANCE, 333)
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}
+    redis.hashes[key] = {"SKILLS_ENABLED": "0"}
+    await sync.start(attempts=1)
+    redis.bad.add(key)
+    redis.error = error
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "61"}
+    with pytest.raises(ResponseError):
+        await sync.reload()
+    assert rs.env(333)["SKILLS_ENABLED"] == "0" and rs.env(333)["BRAIN_MAX_TURNS"] == "60"
 
 
 @pytest.mark.asyncio

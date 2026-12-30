@@ -297,7 +297,7 @@ restart it.
 | "The bot is not reporting" | Core is down, was not restarted after the switch, or cannot reach Redis |
 | Saved, but the bot did not change | Look at when the setting applies; a restart one waits for core's next start |
 | Core exits at startup after a change made with `redis-cli` | A settings key must stay a hash: `HSET`, never `SET`. Delete the key you made and restart core |
-| One server has lost its own settings, and core's log says it is ignoring a key | That server's key is not a hash. Only its overrides are lost. Delete the key and set them again |
+| One server has lost its own settings, and core's log says it is ignoring a key | That server's key is not a hash. The bot keeps the server's own values it last loaded until it restarts, then the server has none. Delete the key and set them again |
 | A slash command is still listed after you switched its feature off | Discord has not caught up yet. Using it answers that it is switched off |
 | `/voice` is still listed with voice calls off | It stays while the chart has voice, so a running call can be left. Only `/voice leave` works |
 | Everything was reset to the chart's values | Redis lost its data. The dashboard refuses to save into an emptied store: restart core, which copies the chart's values in again |

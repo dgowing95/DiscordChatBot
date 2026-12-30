@@ -74,6 +74,37 @@ async def test_what_discord_is_told_about_each_command(monkeypatch):
     assert all(c.to_dict(tree)["contexts"] == [0] for c in commands)
 
 
+@pytest.mark.asyncio
+async def test_a_first_sync_that_failed_is_tried_again_when_the_gateway_comes_back(monkeypatch):
+    """Discord down at startup must not leave the bot without commands until
+    its next restart, and a later on_ready never registers them twice."""
+    monkeypatch.delenv("DASHBOARD_ENABLED", raising=False)
+    client = m.discord.Client(intents=m.discord.Intents.none())
+    client.command_sync = None
+    monkeypatch.setattr(m, "client", client)
+    tree = m.make_command_tree()
+    monkeypatch.setattr(m, "make_command_tree", lambda: tree)
+    calls = []
+
+    async def sync():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("Discord is down")
+        return []
+
+    tree.sync = sync
+    with pytest.raises(RuntimeError):
+        await m._commands_on_ready()
+    sync_task = client.command_sync
+    monkeypatch.setattr(sync_task, "_last", None)     # no minute to wait in a test
+    await m._commands_on_ready()
+    assert client.command_sync is sync_task
+    await sync_task.task
+    assert len(calls) == 2
+    await m._commands_on_ready()
+    assert sync_task.task.done() and len(calls) == 2
+
+
 async def _registered(monkeypatch):
     monkeypatch.setattr(m.discord.app_commands, "CommandTree", Tree)
     await m.register_commands()

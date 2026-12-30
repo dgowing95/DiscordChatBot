@@ -471,6 +471,17 @@ async def register_commands():
     for synced_command in synced_commands:
         logger.info(f"Command '{synced_command.name}' synced")
 
+async def _commands_on_ready() -> None:
+    """Once per process: a client has one command tree, and a later on_ready is
+    only the gateway coming back. That is also when a first sync that failed
+    (Discord down at startup) is tried again: request() does nothing when
+    Discord already has the commands."""
+    if client.command_sync is None:
+        await register_commands()
+    else:
+        client.command_sync.request()
+
+
 @client.event
 async def on_ready():
     logger.info(f'Logged in as {client.user}')
@@ -543,10 +554,7 @@ async def on_ready():
     except Exception as e:
         logger.warning(f"Failed to check model: {e}")
         return
-    # Once per process: a client has one command tree, and a later on_ready is
-    # only the gateway coming back.
-    if client.command_sync is None:
-        await register_commands()
+    await _commands_on_ready()
     
 
 
@@ -565,6 +573,14 @@ async def on_guild_join(guild):
     if client.admin_status is not None:
         await client.admin_status.set_guild(guild)
     await _servers_changed()
+
+
+@client.event
+async def on_guild_available(guild):
+    # A server Discord had down when the bot became ready is in the
+    # dashboard's list only from here.
+    if client.admin_status is not None:
+        await client.admin_status.set_guild(guild)
 
 
 @client.event

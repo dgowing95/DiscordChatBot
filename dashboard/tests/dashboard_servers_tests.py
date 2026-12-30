@@ -418,9 +418,27 @@ def test_the_overrides_of_a_server_the_bot_left_can_still_be_changed(client, sta
     assert overrides(started, OTHER) == {"SKILLS_ENABLED": "0"}
 
 
-def test_before_the_bot_reports_its_servers_the_chat_is_shown(client, started):
+@pytest.mark.parametrize("guilds", ["missing", "wrong type"])
+@pytest.mark.parametrize("headers", [HX, {}])
+def test_before_the_bot_reports_its_servers_no_chat_is_shown_or_saved(client, started, guilds, headers,
+                                                                      monkeypatch):
+    """Without the bot's word that it is in a server, that server's chat keys
+    may be another bot's: the tab fails closed, and does not even read them."""
+    async def read(*args, **kwargs):
+        raise AssertionError("read another bot's chat key")
+
+    monkeypatch.setattr(chat_store, "read", read)
     run(started.delete("dcb:admin:v1:test:guilds"))
-    assert f"/servers/{OTHER}/chat/system" in client.get(f"/servers/{OTHER}/chat").text
+    if guilds == "wrong type":
+        run(started.set("dcb:admin:v1:test:guilds", "not a hash"))
+    run(started.set(f"dcb:{OTHER}:system", "another bot's words"))
+    page = client.get(f"/servers/{OTHER}/chat").text
+    assert "has not reported its servers yet" in page and "another bot's words" not in page
+    assert f"/servers/{OTHER}/chat/system" not in page
+    reply = client.post(f"/servers/{OTHER}/chat/system",
+                        data={"value": "mine", "drawn": drawn("another bot's words")}, headers=headers)
+    assert reply.status_code == 409 and "has not reported its servers yet" in reply.text
+    assert run(started.get(f"dcb:{OTHER}:system")) == "another bot's words" and not audit_log(started)
 
 
 # --- what a save records, and a save that lost ----------------------------------------------

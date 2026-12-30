@@ -4,7 +4,7 @@
 {% set tab = "chat" %}
 {% set lead = "What the server's own slash commands change. Nothing is posted in the server when you save." %}
 {% include "partials/server_header.html" %}
-{% if server.gone %}
+{% if not_shown %}
 <p class="empty">{{ not_shown }}</p>
 {% else %}
 <div class="card settings">

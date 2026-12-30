@@ -610,8 +610,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       starting value (once per setting, never over a stored one) and records what the chart has now.
       If Redis cannot be read, or the stored block list is invalid, core logs why and exits 1. After
       that it reloads on a pub/sub message and checks a counter every 15 seconds. One server's key
-      that is not a hash is skipped with a warning, so that server has no overrides and the rest
-      loads. A Redis that drops,
+      that is not a hash is skipped with a warning and the rest loads: that server keeps the
+      overrides this process last read, and has none after a restart. Any other refusal of a
+      read fails the reload. A Redis that drops,
       or whose stored settings vanish, leaves the last loaded values in place (restart core to import
       the chart's again). The queue is built again after the first load, so a stored `QUEUE_MAX_SIZE`
       is used.

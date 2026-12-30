@@ -103,8 +103,12 @@ async def _server(guild_id: str) -> dict:
     """What the two tabs' headers show."""
     known = await _known()
     entry = known.get(guild_id, {})
+    # `chat` fails closed: the chat keys are not per instance, so without the
+    # bot's word that it is in this server (nothing reported yet, or the list
+    # unreadable) they may be another bot's.
     return {"id": guild_id, "name": entry.get("name", guild_id), "icon": entry.get("icon", ""),
-            "gone": bool(known) and guild_id not in known}
+            "gone": bool(known) and guild_id not in known, "chat": guild_id in known,
+            "reported": bool(known)}
 
 
 # --- the Settings tab ------------------------------------------------------------------
@@ -230,6 +234,15 @@ async def use_global(guild_id: str, name: str, request: Request,
 
 # --- Personality and chat ---------------------------------------------------------------
 CHAT_NOT_SHOWN = "The bot is not in this server, so its chat settings are not shown."
+CHAT_NOT_REPORTED = ("The bot has not reported its servers yet, so chat settings are not shown. "
+                     "They appear once it is running.")
+
+
+def _chat_closed(server: dict) -> str:
+    """Why this server's chat values are not shown or saved; "" when they are."""
+    if server["chat"]:
+        return ""
+    return CHAT_NOT_SHOWN if server["reported"] else CHAT_NOT_REPORTED
 
 
 async def _chat_item(guild_id: int, name: str, error: str = "", typed: str | None = None) -> dict:
@@ -253,11 +266,12 @@ async def _chat_page(request: Request, guild_id: str, *, errors: dict | None = N
     server = await _server(guild_id)
     # The chat keys are not per instance: for a server this bot is not in they
     # may be another bot's, so they are not even read.
-    items = [] if server["gone"] else [
+    closed = _chat_closed(server)
+    items = [] if closed else [
         await _chat_item(int(guild_id), field.name, errors.get(field.name, ""), typed.get(field.name))
         for field in chat_store.FIELDS]
     return render(request, "server_chat.html", status_code=status_code, title="Personality and chat",
-                  server=server, items=items, not_shown=CHAT_NOT_SHOWN)
+                  server=server, items=items, not_shown=closed)
 
 
 @router.get("/servers/{guild_id}/chat")
@@ -273,11 +287,11 @@ async def save_chat(guild_id: str, name: str, request: Request,
     server = _guild_id(guild_id)
     if name not in chat_store.BY_NAME:
         raise HTTPException(404)
-    if (await _server(guild_id))["gone"]:
+    closed = _chat_closed(await _server(guild_id))
+    if closed:
         if not request.headers.get("hx-request"):
             return await _chat_page(request, guild_id, status_code=409)
-        return render(request, "partials/chat_gone.html", status_code=409, name=name,
-                      not_shown=CHAT_NOT_SHOWN)
+        return render(request, "partials/chat_gone.html", status_code=409, name=name, not_shown=closed)
     form = await request.form()
     value = form.get("value")
     if not isinstance(value, str):

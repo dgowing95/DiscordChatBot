@@ -153,6 +153,7 @@ class SettingsSync:
         self._warned = {}             # (guild id or None, name) -> the refused text
         self._unknown = set()
         self._unreadable = set()      # server keys already warned about: not a hash
+        self._read_guilds = {}        # each server's hash as the last read found it
         self.hook_timeout = hook_timeout
         self._had_global = False      # the last load found a non-empty global hash
         self._gone = False            # it is empty now, and that has been logged
@@ -205,10 +206,21 @@ class SettingsSync:
                 guilds[guild_id] = await self.redis.hgetall(redis_key)
             except ResponseError as exc:
                 # Not a hash: one server's bad key must not stop every setting.
+                # Only that: any other refusal (no permission, a busy or
+                # read-only Redis) may pass, and counting it as "no overrides"
+                # would switch a server's features back on.
+                if not str(exc).startswith("WRONGTYPE"):
+                    raise
                 unreadable.add(redis_key)
+                # The overrides this process last read stay, as the global
+                # values do when they vanish; after a restart there are none.
+                if guild_id in self._read_guilds:
+                    guilds[guild_id] = self._read_guilds[guild_id]
                 if redis_key not in self._unreadable:
-                    logger.warning(f"Ignoring {redis_key}, so that server has no overrides: {exc}")
+                    logger.warning(f"Ignoring {redis_key}, which is not a hash: that server keeps the "
+                                   f"overrides last loaded, and has none after a restart ({exc})")
         self._unreadable = unreadable
+        self._read_guilds = guilds
         return rev, global_values, guilds
 
     async def reload(self, *, timeout: float = REDIS_TIMEOUT_SECONDS) -> runtime_settings.Report:

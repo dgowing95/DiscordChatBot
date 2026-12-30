@@ -308,6 +308,7 @@ async def test_with_the_dashboard_off_ready_and_server_events_tell_it_nothing(mo
     guild = MagicMock()
     await m.on_guild_join(guild)
     await m.on_guild_update(guild, guild)
+    await m.on_guild_available(guild)
     await m.on_guild_remove(guild)
     assert not guild.mock_calls
 
@@ -331,8 +332,9 @@ async def test_server_events_update_the_dashboards_list(monkeypatch):
     joined, renamed = SimpleNamespace(id=GUILD), SimpleNamespace(id=OTHER_GUILD)
     await m.on_guild_join(joined)
     await m.on_guild_update(joined, renamed)
+    await m.on_guild_available(joined)     # Discord had it down when the bot became ready
     await m.on_guild_remove(renamed)
-    assert [c.args for c in status.set_guild.await_args_list] == [(joined,), (renamed,)]
+    assert [c.args for c in status.set_guild.await_args_list] == [(joined,), (renamed,), (joined,)]
     status.remove_guild.assert_awaited_once_with(OTHER_GUILD)
 
 
