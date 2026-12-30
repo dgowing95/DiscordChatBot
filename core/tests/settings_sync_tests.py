@@ -53,8 +53,14 @@ class FakeRedis:
         self.down = False
         self.pubsub_down = False
         self.failures = 0     # calls still to fail
+        self.drop_after = None  # calls that succeed before one of them fails
 
     def _check(self):
+        if self.drop_after is not None:
+            self.drop_after -= 1
+            if self.drop_after < 0:
+                self.drop_after = None
+                raise RedisConnectionError("dropped")
         if self.failures > 0:
             self.failures -= 1
             raise RedisConnectionError("away")
@@ -93,7 +99,18 @@ class FakeRedis:
         for field in fields:
             self.hashes.get(name, {}).pop(field, None)
 
-    async def scan_iter(self, match=None):
+    async def eval(self, script, numkeys, global_key, origin_key, name, value, origin):
+        # The import's script, run in one step as Redis runs a script.
+        assert script == settings_sync._COPY_SCRIPT and numkeys == 2
+        self._check()
+        target = self.hashes.setdefault(global_key, {})
+        if name in target:
+            return 0
+        target[name] = value
+        self.hashes.setdefault(origin_key, {})[name] = origin
+        return 1
+
+    async def scan_iter(self, match=None, count=None):
         self._check()
         for name in list(self.hashes):
             if self.hashes[name] and fnmatch.fnmatchcase(name, match):
@@ -328,5 +345,98 @@ async def test_a_redis_error_keeps_the_last_values_and_the_loop_goes_on(caplog):
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
     redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}
     redis.down = False
+    await until(lambda: rs.env()["BRAIN_MAX_TURNS"] == "60")
+    await stop(task)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_hook_is_stopped_alone_and_does_not_fail_the_reload(caplog):
+    calls = []
+
+    async def slow():
+        await asyncio.sleep(10)
+
+    async def takes_longer_than_the_redis_limit():
+        await asyncio.sleep(0.1)
+        calls.append("lanes")
+
+    settings_sync.on_change(registry.HOOK_BLOCKLIST, slow)
+    settings_sync.on_change(registry.HOOK_BLOCKLIST, lambda: calls.append("blocklist"))
+    settings_sync.on_change(registry.HOOK_LANES, takes_longer_than_the_redis_limit)
+    redis = FakeRedis()
+    sync = SettingsSync(redis, instance=INSTANCE, environ={}, hook_timeout=0.3)
+    await sync.reload()
+    redis.hashes[GLOBAL] = {"BLOCKED_USER_IDS": "123456", "LLM_CHAT_RESERVED": "2"}
+    report = await sync.reload(timeout=0.02)
+    assert report.changed == {"BLOCKED_USER_IDS", "LLM_CHAT_RESERVED"}
+    assert calls == ["blocklist", "lanes"]
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1 and "'blocklist' settings hook" in errors[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("calls_before_the_drop", range(8))
+async def test_a_dropped_connection_never_leaves_a_copy_without_its_origin(calls_before_the_drop):
+    redis, sync = make(environ={"BRAIN_MAX_TURNS": "60", "SHOW_THINKING": "1"})
+    redis.drop_after = calls_before_the_drop
+    await sync.start(attempts=2, delay=0)
+    assert set(redis.hashes[ORIGIN]) == set(redis.hashes[GLOBAL]) == {"BRAIN_MAX_TURNS", "SHOW_THINKING"}
+
+
+@pytest.mark.asyncio
+async def test_a_value_set_by_hand_gets_no_origin():
+    redis, sync = make(environ={"BRAIN_MAX_TURNS": "60"})
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}
+    await sync.import_from_chart()
+    assert redis.hashes.get(ORIGIN, {}) == {}
+
+
+def errors_in(caplog):
+    return [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_emptied_stored_settings_keep_the_last_values(caplog):
+    calls = []
+    settings_sync.on_change(registry.HOOK_BLOCKLIST, lambda: calls.append("blocklist"))
+    redis, sync = make(environ={"BLOCKED_USER_IDS": ""})
+    redis.hashes[GLOBAL] = {"BLOCKED_USER_IDS": "123456"}
+    await sync.reload()
+    redis.hashes.clear()
+    for _ in range(3):
+        await sync.reload()
+    assert rs.env()["BLOCKED_USER_IDS"] == "123456"
+    assert calls == [] and len(errors_in(caplog)) == 1
+
+    redis.hashes[GLOBAL] = {"BLOCKED_USER_IDS": "654321"}
+    await sync.reload()
+    assert rs.env()["BLOCKED_USER_IDS"] == "654321"
+    assert calls == ["blocklist"] and "back in Redis" not in "".join(r.getMessage() for r in errors_in(caplog))
+
+    redis.hashes.clear()      # a second time is logged again
+    await sync.reload()
+    assert len(errors_in(caplog)) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_empty_hash_at_the_first_load_is_a_fresh_install(caplog):
+    redis, sync = make()
+    await sync.start(delay=0)
+    await sync.reload()
+    assert rs.active() and errors_in(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_the_poll_loads_values_that_come_back_with_the_same_rev():
+    redis, sync = make()
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "20"}
+    await sync.reload()
+    task = await running(sync)
+    await until(lambda: redis.subscribers)
+    redis.hashes.clear()
+    await redis.publish(CHANGED, "x")
+    await until(lambda: sync._gone)
+    assert rs.env()["BRAIN_MAX_TURNS"] == "20"
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}    # no INCR, no PUBLISH
     await until(lambda: rs.env()["BRAIN_MAX_TURNS"] == "60")
     await stop(task)

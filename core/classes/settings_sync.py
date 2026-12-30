@@ -14,12 +14,23 @@ not start with the wrong block list or limits.
 
 **While running** (`run_forever`) it reloads on a message on the `changed`
 channel, and every 15 seconds when the `rev` counter moved, because pub/sub
-messages are lost while a connection is down. A Redis error is logged and core
-keeps the last values it loaded.
+messages are lost while a connection is down.
+
+**Failure rules.** A Redis error is logged and core keeps the last values it
+loaded. So it does when the `global` hash was not empty at the last load and is
+completely empty now (a flush, or a Redis restarted without its data): loading
+that would put the chart's block list and limits back and unblock anyone blocked
+only in Redis. It is logged as an error once, and the poll then reads at every
+tick until the values are back. To really clear everything, restart core: the
+first load of a process takes an empty hash as a fresh install, and the import
+has already filled it from the chart. (This includes an HDEL of the last field.)
 
 **Hooks.** A few settings need more than a new value. The registry names a hook,
 `on_change` registers what it does, and a reload that changed such a setting
-runs it (never the first load: startup reads the values anyway).
+runs it (never the first load: startup reads the values anyway). Each callback
+has its own time limit, apart from the Redis one, and one that fails or takes
+too long is logged and does not stop the others. It is NOT retried: the new
+values are already loaded, so the next reload sees no change.
 
 **Changing a setting by hand**, while there is no dashboard:
 
@@ -47,7 +58,19 @@ POLL_SECONDS = 15.0
 RETRY_SECONDS = 5.0
 START_ATTEMPTS = 5
 START_DELAY_SECONDS = 1.0    # doubled after each failed attempt
-REDIS_TIMEOUT_SECONDS = 10.0  # for one whole load: a silent network must not hang core
+REDIS_TIMEOUT_SECONDS = 10.0  # for one whole read: a silent network must not hang core
+HOOK_TIMEOUT_SECONDS = 30.0   # for each hook callback
+
+# The value and its origin in one step: a connection dropped between two writes
+# would leave a copied value that no retry ever gives an origin (it is there, so
+# HSETNX skips it). A value set by hand keeps no origin.
+_COPY_SCRIPT = """
+if redis.call('HSETNX', KEYS[1], ARGV[1], ARGV[2]) == 1 then
+    redis.call('HSET', KEYS[2], ARGV[1], ARGV[3])
+    return 1
+end
+return 0
+"""
 
 
 class StartupFailed(RuntimeError):
@@ -92,26 +115,32 @@ def _number(raw) -> int:
         return 0
 
 
-async def _run_hooks(changed) -> None:
+async def _run_hooks(changed, timeout: float) -> None:
     hooks = {setting.hook for setting in map(registry.get, changed) if setting is not None and setting.hook}
     for hook in sorted(hooks):
         for callback in list(_hooks.get(hook, ())):
             try:
                 result = callback()
                 if inspect.isawaitable(result):
-                    await result
+                    await asyncio.wait_for(result, timeout)
+            except asyncio.TimeoutError:
+                logger.error(f"The {hook!r} settings hook took over {timeout:g}s and was stopped; "
+                             "it is not run again")
             except Exception:
                 logger.exception(f"The {hook!r} settings hook failed")
 
 
 class SettingsSync:
-    def __init__(self, redis=None, *, instance=None, environ=None):
+    def __init__(self, redis=None, *, instance=None, environ=None, hook_timeout=HOOK_TIMEOUT_SECONDS):
         self.redis = redis or text_client()
         self.environ = os.environ if environ is None else environ
         self.instance = instance or workspace_lifecycle.instance(self.environ)
         self._lock = asyncio.Lock()   # an older read must never be loaded over a newer one
         self._warned = {}             # (guild id or None, name) -> the refused text
         self._unknown = set()
+        self.hook_timeout = hook_timeout
+        self._had_global = False      # the last load found a non-empty global hash
+        self._gone = False            # it is empty now, and that has been logged
 
     def _key(self, part: str) -> str:
         return runtime_settings.key(self.instance, part)
@@ -138,36 +167,52 @@ class SettingsSync:
                 log = logger.warning if text else logger.debug
                 log(f"Not copying {name} from the environment into the stored settings: {exc}")
                 continue
-            if await self.redis.hsetnx(self._key(runtime_settings.GLOBAL), name, text):
-                origin = {"source": "chart", "by": "", "at": now, "chart": text}
-                await self.redis.hset(self._key(runtime_settings.ORIGIN), name, json.dumps(origin))
-                imported += 1
+            origin = {"source": "chart", "by": "", "at": now, "chart": text}
+            imported += await self.redis.eval(
+                _COPY_SCRIPT, 2, self._key(runtime_settings.GLOBAL), self._key(runtime_settings.ORIGIN),
+                name, text, json.dumps(origin))
         if imported:
             logger.info(f"Copied {imported} setting(s) from the environment into the stored settings")
 
-    async def reload(self) -> runtime_settings.Report:
-        """Reads everything stored and makes it what core runs with. Raises
-        runtime_settings.Unsafe at the first load only."""
+    async def _read(self):
+        # Read before the hashes: a change made meanwhile is then seen as a
+        # newer rev and read again.
+        rev = _number(await self.redis.get(self._key(runtime_settings.REV)))
+        global_values = await self.redis.hgetall(self._key(runtime_settings.GLOBAL))
+        guilds = {}
+        pattern = runtime_settings.guild_key_pattern(self.instance)
+        async for redis_key in self.redis.scan_iter(match=pattern, count=1000):
+            guild_id = runtime_settings.guild_of_key(redis_key)
+            if guild_id is not None:
+                guilds[guild_id] = await self.redis.hgetall(redis_key)
+        return rev, global_values, guilds
+
+    async def reload(self, *, timeout: float = REDIS_TIMEOUT_SECONDS) -> runtime_settings.Report:
+        """Reads everything stored and makes it what core runs with. `timeout`
+        bounds the Redis reads, not the hooks. Raises runtime_settings.Unsafe at
+        the first load only."""
         async with self._lock:
-            # Read before the hashes: a change made meanwhile is then seen as
-            # a newer rev and read again.
-            rev = _number(await self.redis.get(self._key(runtime_settings.REV)))
-            global_values = await self.redis.hgetall(self._key(runtime_settings.GLOBAL))
-            guilds = {}
-            async for redis_key in self.redis.scan_iter(match=runtime_settings.guild_key_pattern(self.instance)):
-                guild_id = runtime_settings.guild_of_key(redis_key)
-                if guild_id is not None:
-                    guilds[guild_id] = await self.redis.hgetall(redis_key)
+            rev, global_values, guilds = await asyncio.wait_for(self._read(), timeout)
             first = not runtime_settings.active()
+            if not first and self._had_global and not global_values:
+                if not self._gone:
+                    logger.error("The stored settings are gone from Redis. Keeping the last ones loaded; "
+                                 "restarting core imports the chart's values again")
+                    self._gone = True
+                return runtime_settings.Report()
             report = runtime_settings.load(
                 global_values, guilds, rev=rev,
                 base=None if self.environ is os.environ else self.environ,
             )
+            if self._gone:
+                logger.info("The stored settings are back in Redis and loaded")
+                self._gone = False
+            self._had_global = bool(global_values)
             self._warn(report, global_values, guilds)
         if not first:
             if report.changed:
                 logger.info(f"Settings changed: {', '.join(sorted(report.changed))}")
-            await _run_hooks(report.changed)
+            await _run_hooks(report.changed, self.hook_timeout)
         return report
 
     def _warn(self, report, global_values, guilds) -> None:
@@ -191,7 +236,7 @@ class SettingsSync:
         for attempt in range(1, attempts + 1):
             try:
                 await asyncio.wait_for(self.import_from_chart(), timeout)
-                await asyncio.wait_for(self.reload(), timeout)
+                await self.reload(timeout=timeout)
                 return
             except runtime_settings.Unsafe as exc:
                 raise StartupFailed(str(exc)) from exc    # retrying cannot fix a stored value
@@ -224,8 +269,9 @@ class SettingsSync:
                     if loop.time() >= next_check:
                         next_check = loop.time() + poll
                         raw = await asyncio.wait_for(self.redis.get(self._key(runtime_settings.REV)), timeout)
-                        if _number(raw) != runtime_settings.rev():
-                            await asyncio.wait_for(self.reload(), timeout)
+                        # Values that were gone may come back with the same rev.
+                        if self._gone or _number(raw) != runtime_settings.rev():
+                            await self.reload(timeout=timeout)
                         if failing:
                             logger.info("Reading the stored settings again")
                             failing = False
@@ -233,10 +279,10 @@ class SettingsSync:
                         pubsub = self.redis.pubsub()
                         await asyncio.wait_for(pubsub.subscribe(self._key(runtime_settings.CHANGED)), timeout)
                         # Whatever was published while not subscribed is lost.
-                        await asyncio.wait_for(self.reload(), timeout)
+                        await self.reload(timeout=timeout)
                     wait = max(0.0, next_check - loop.time())
                     if await pubsub.get_message(ignore_subscribe_messages=True, timeout=wait):
-                        await asyncio.wait_for(self.reload(), timeout)
+                        await self.reload(timeout=timeout)
                 except Exception as exc:
                     failed(exc)
                     pubsub = await _close(pubsub)
