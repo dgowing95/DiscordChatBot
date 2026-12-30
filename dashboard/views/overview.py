@@ -91,7 +91,8 @@ def _tiles(core: dict) -> list:
         text = str(_number(value))
         if _number(of) is not None:
             text += f" of {_number(of)}"
-        tiles.append({"value": text, "label": label})
+        # `used` and `of` draw the bar under a "2 of 10"; no bar without a capacity.
+        tiles.append({"value": text, "label": label, "used": _number(value), "of": _number(of) or 0})
 
     queue = core.get("queue") if isinstance(core.get("queue"), dict) else {}
     brain = core.get("brain") if isinstance(core.get("brain"), dict) else {}

@@ -45,7 +45,8 @@
     <h2 class="card-title">Right now</h2>
     <div class="stats">
       {% for tile in live.tiles %}
-      <div class="stat"><span class="stat-value">{{ tile.value }}</span><span class="stat-label">{{ tile.label }}</span></div>
+      <div class="stat"><span class="stat-value">{{ tile.value }}</span><span class="stat-label">{{ tile.label }}</span>
+        {%- if tile.of %}<progress class="meter{% if tile.used >= tile.of %} meter-full{% endif %}" value="{{ tile.used }}" max="{{ tile.of }}" aria-label="{{ tile.label }}: {{ tile.value }}"></progress>{% endif %}</div>
       {% endfor %}
     </div>
   </section>

@@ -3,7 +3,8 @@
   <span class="badge state-over">Bot state unknown</span>
   {% elif bot.online %}
   <span class="badge state-done">Online</span>
-  <span class="muted">{{ bot.version }} &middot; last heard from {{ bot.ago }}s ago</span>
+  <span class="muted">{{ bot.version }}</span>
+  <span class="muted">last heard from {{ bot.ago }}s ago</span>
   {% else %}
   <span class="badge state-headsup">Not reporting</span>
   <span>{{ bot.text }}</span>

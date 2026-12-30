@@ -18,7 +18,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
 <div class="setting" id="{{ name }}">
   <div class="setting-label">
     <label class="setting-name"{% if name != "BLOCKED_USER_IDS" %} for="value-{{ name }}"{% endif %}>{{ setting.label }}</label>
-    <span class="setting-env"><span class="mono">{{ name }}</span> &middot; {{ item.applies }}</span>
+    <span class="setting-env"><span class="mono">{{ name }}</span><span>{{ item.applies }}</span></span>
     {% if setting.help %}<span class="setting-help">{{ setting.help }}</span>{% endif %}
   </div>
 
@@ -83,7 +83,19 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
   {% endif %}
 
   <div class="setting-origin">
-    <span>{{ item.origin }}</span>
+    {# The places a value can come from, each winning over the one before it;
+       the lit one is in force. The words after it say the same and more. #}
+    {% set from_chart = (item.row.origin or {}).get("source") == "chart" %}
+    {% set step = "default" if item.row.stored is none and item.row.chart is none
+                  else ("chart" if item.row.stored is none or from_chart else "saved") %}
+    {% set plain = item.origin in ("Default", "From the chart") %}
+    <span class="source" aria-hidden="true">
+      {% for key, text in (("default", "Default"), ("chart", "Chart"), ("saved", "Saved here")) %}
+      <span class="source-step{% if key == step %} source-on{% endif %}">{{ text }}</span>
+      {% endfor %}
+    </span>
+    {# Words that only repeat the lit step are for a screen reader alone. #}
+    <span{% if plain %} class="visually-hidden"{% endif %}>{{ item.origin }}</span>
     <span>In use: {{ item.in_force }}</span>
     <span>Chart: {{ item.chart }}</span>
     {% if item.row.differs_from_chart %}<span class="badge state-headsup">differs from chart</span>{% endif %}
