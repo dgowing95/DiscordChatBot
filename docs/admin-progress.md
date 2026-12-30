@@ -12,7 +12,7 @@ Status is one of: not started, in progress, in review, done.
 |---|---|---|---|
 | 1. Settings in core, no UI | done | #271 | 2026-12-30 |
 | 2. The dashboard, login and global settings | done | #272 | 2026-12-30 |
-| 3. Per-server settings and feature requests | in review | #TBD | |
+| 3. Per-server settings and feature requests | in review | #282 | |
 | 4. Running work and cancel | not started | | |
 | 5. Schedules and rules | not started | | |
 | 6. Workflows and workspaces | not started | | |
@@ -282,9 +282,8 @@ Notes for later phases:
 
 ## Phase 3: Per-server settings and feature requests
 
-- [ ] The four request-flow defaults of section 16 confirmed with the owner, and recorded in the
-      Decisions table (built as the plan's defaults and recorded; the owner was asked on
-      2026-12-30 and has not answered yet)
+- [x] The four request-flow defaults of section 16 confirmed with the owner (2026-12-30), and
+      recorded in the Decisions table
 - [x] Servers list (6.3; its running work comes with phase 4)
 - [x] A server's Settings tab: override, "Use global" (4.3, 6.3)
 - [x] A server's Personality and chat tab, through `config_manager` (4.2, 6.3)

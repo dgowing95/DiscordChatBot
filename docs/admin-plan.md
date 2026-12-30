@@ -94,7 +94,7 @@ These were settled before writing the plan.
 | Feature switches | A feature can be switched off for the whole bot or for one server. A server can ask for a feature that is off globally, and an operator must approve it (section 4.7). |
 | Schedules and rules | The dashboard can pause, resume and delete them. It cannot edit them. |
 | Notices in Discord | None. What an operator does in the dashboard posts nothing in the server. |
-| Feature requests (section 16's defaults, as built; not yet confirmed by the owner) | Asked in Discord with `/features`, by a member with Manage Server. One open request per server and feature. A refused one cannot be made again for 7 days. An operator can also switch a feature on for a server without a request. |
+| Feature requests (section 16's defaults, confirmed 2026-12-30) | Asked in Discord with `/features`, by a member with Manage Server. One open request per server and feature. A refused one cannot be made again for 7 days. An operator can also switch a feature on for a server without a request. |
 
 ## 3. The shape of it
 
@@ -987,11 +987,11 @@ those parts are left out, not shown empty.
 
 ## 16. Open points
 
-### Details of the request flow to confirm
+### Details of the request flow (confirmed 2026-12-30)
 
 The owner decided that a server may ask for a feature that is off globally and that an operator
-must approve it. Section 4.7 fills in the parts that were not said. They are sensible defaults, not
-decisions, and are cheap to change before phase 3:
+must approve it. Section 4.7 fills in the parts that were not said. The owner confirmed them as
+built in phase 3:
 
 1. The request is made in Discord, with a new `/features` command, by a member with Manage Server.
 2. A refused request cannot be made again for 7 days.
