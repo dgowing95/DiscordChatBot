@@ -1,0 +1,89 @@
+{# The whole page under its title: it replaces itself every 10 seconds. A link
+   has an id so that htmx gives it the focus back after a swap. #}
+<div id="overview-live" hx-get="/overview/live" hx-trigger="every 10s" hx-swap="outerHTML">
+  {% if not live and not never %}
+  <div class="notice notice-warn"><p>{{ silent }}</p></div>
+  {% endif %}
+
+  {% for warning in warnings %}
+  <div class="notice notice-{{ warning.level }}">
+    <p>{{ warning.text }}</p>
+    {% if warning["items"] %}
+    <ul class="overview-details">
+      {% for item in warning["items"] %}
+      <li>{% if item.href %}<a id="overview-{{ warning.key }}-{{ loop.index }}" href="{{ item.href }}">{{ item.text }}</a>{% else %}{{ item.text }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if warning.href %}<p><a id="overview-{{ warning.key }}" href="{{ warning.href }}">{{ warning.link }}</a></p>{% endif %}
+  </div>
+  {% endfor %}
+  {% if live and not warnings %}
+  <p class="muted">Nothing needs attention.</p>
+  {% endif %}
+
+  {% if live %}
+  <section class="card">
+    <h2 class="card-title">The bot</h2>
+    <dl class="definitions">
+      <dt>State</dt>
+      <dd><span class="badge state-done">Online</span></dd>
+      <dt>Version</dt>
+      <dd>{{ live.version }}</dd>
+      {% if live.started.ago %}
+      <dt>Running since</dt>
+      <dd>{{ live.started.full }} (started {{ live.started.ago }})</dd>
+      {% endif %}
+      {% if live.heard is not none %}
+      <dt>Last heard from</dt>
+      <dd>{{ live.heard }}s ago</dd>
+      {% endif %}
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2 class="card-title">Right now</h2>
+    <div class="stats">
+      {% for tile in live.tiles %}
+      <div class="stat"><span class="stat-value">{{ tile.value }}</span><span class="stat-label">{{ tile.label }}</span>
+        {%- if tile.of %}<progress class="meter{% if tile.used >= tile.of %} meter-full{% endif %}" value="{{ tile.used }}" max="{{ tile.of }}" aria-label="{{ tile.label }}: {{ tile.value }}"></progress>{% endif %}</div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section>
+    <h2>Servers</h2>
+    {% if live.servers %}
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Name</th><th class="num">Members</th></tr></thead>
+        <tbody>
+          {% for server in live.servers %}
+          <tr><td>{{ server.name }}</td><td class="num">{{ server.members if server.members is not none else "" }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if live.more %}<p class="muted">and {{ live.more }} more</p>{% endif %}
+    {% else %}
+    <p class="empty">The bot has not listed any servers. Invite it to one.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section>
+    <h2>Recent changes</h2>
+    {% if changes %}
+    <ul class="items card">
+      {% for change in changes %}
+      <li>
+        <span><strong>{{ change.who }}</strong> {{ change.what }}</span>
+        <span class="muted" title="{{ change.full }}">{{ change.ago }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">Nothing has been changed yet.</p>
+    {% endif %}
+  </section>
+</div>

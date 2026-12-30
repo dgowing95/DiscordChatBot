@@ -1,0 +1,43 @@
+{# Settings whose chart value changed since the stored one was set (plan 4.5).
+   The element stays when empty, so a row's answer can replace it. #}
+<div id="chart-changes"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if changes %}
+  <section class="card" aria-labelledby="chart-changes-title">
+    <h2 class="card-title" id="chart-changes-title">Chart changes</h2>
+    <p>The chart's value changed for these. Nothing is applied until you say so.</p>
+    <form method="post" action="/settings/chart-changes">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>Setting</th><th>Stored</th><th>Chart now</th></tr></thead>
+          <tbody>
+            {% for change in changes %}
+            <tr>
+              <td>
+                <label class="check"><input type="checkbox" name="names" value="{{ change.name }}"> {{ change.label }}</label>
+                <input type="hidden" name="had_{{ change.name }}" value="1">
+                <input type="hidden" name="expected_{{ change.name }}" value="{{ change.stored }}">
+                <input type="hidden" name="had_chart_{{ change.name }}" value="{{ '0' if change.chart_text is none else '1' }}">
+                <input type="hidden" name="chart_{{ change.name }}" value="{{ '' if change.chart_text is none else change.chart_text }}">
+                {% if change.diff %}{% with diff = change.diff %}{% include "partials/blocked_diff.html" %}{% endwith %}{% endif %}
+              </td>
+              <td>{{ change.yours }}</td>
+              <td>{{ change.chart }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p><label class="check"><input type="checkbox" name="all" value="1"> All of them</label></p>
+      {% if changes|selectattr("guard_off")|list %}
+      <p><label class="check"><input type="checkbox" name="confirm" value="1"> Applying turns the content guard off, and I mean to</label></p>
+      {% endif %}
+      {% for change in changes if change.diff and change.diff.token %}
+      <p><label class="check"><input type="checkbox" name="confirm_unblock" value="{{ change.diff.token }}"> Applying the block list unblocks people, and I mean to</label></p>
+      {% endfor %}
+      <button type="submit" class="button button-primary" name="action" value="apply">Apply</button>
+      <button type="submit" class="button" name="action" value="keep">Keep mine</button>
+    </form>
+  </section>
+  {% endif %}
+</div>

@@ -20,7 +20,17 @@ spec:
       containers:
       - name: redis
         image: "redis:8.0.1"
-        command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+        command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"{{ if include "dcb.redisSecretName" . }}, "--requirepass", "$(REDIS_PASSWORD)"{{ end }}]
+        {{- with include "dcb.redisSecretName" . }}
+        # Kubernetes puts the password into $(REDIS_PASSWORD) when the container
+        # starts, so the pod spec itself never holds it.
+        env:
+          - name: REDIS_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: {{ . }}
+                key: REDIS_PASSWORD
+        {{- end }}
         imagePullPolicy: IfNotPresent
         volumeMounts:
           - name: redis-data
@@ -39,3 +49,33 @@ spec:
       port: 6379
       targetPort: 6379
   type: ClusterIP
+{{- if and .Values.dashboard.enabled .Values.redis.networkPolicy.enabled }}
+---
+# Whoever can write to Redis can change the bot's settings and send it
+# commands, so only core and the dashboard may reach it. Only with the
+# dashboard on: an install without it keeps what it could reach before.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-redis-policy
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Release.Name }}-redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: {{ .Release.Name }}-core
+        - podSelector:
+            matchLabels:
+              app: {{ .Release.Name }}-dashboard
+        {{- with .Values.redis.networkPolicy.extraFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: 6379
+          protocol: TCP
+{{- end }}

@@ -55,11 +55,14 @@ NO_SERVER = {
     ("main.py", "on_raw_bulk_message_delete"): "drops cached images; reads no server setting",
     ("main.py", "on_raw_message_edit"): "drops cached images; reads no server setting",
     ("main.py", "on_voice_state_update"): "only calls session methods, which set their own",
+    ("main.py", "on_guild_join"): "tells the dashboard a server's name; reads no server setting",
+    ("main.py", "on_guild_remove"): "takes a server off the dashboard; reads no server setting",
+    ("main.py", "on_guild_update"): "tells the dashboard a server's name; reads no server setting",
     ("main.py", "start_worker"): "the worker sets the server of each item it takes",
     ("classes/workflows.py", "start_workflow"): "runs _enter_server in the new context",
 }
 
-# The loops on_ready and setup_hook start: each gets no server of its own, so
+# The loops on_ready and setup_hook (and what it calls) start: each gets no server of its own, so
 # a new one has to say where its server comes from.
 STARTUP_LOOPS = {
     "refresh_slot_context_forever": "the LLM servers' slots; global",
@@ -69,6 +72,8 @@ STARTUP_LOOPS = {
     "workflows.interrupt_all": "posts restart notes; reads no server setting",
     "bridge.run_forever": "the session methods it calls set their own",
     "sync.run_forever": "loads the settings themselves",
+    "status.run_forever": "the bot's state for the dashboard; global values",
+    "commands.run_forever": "the dashboard's commands; none reads a server setting",
 }
 
 
@@ -139,7 +144,7 @@ def test_no_allowlist_entry_is_stale():
 def test_every_loop_started_at_startup_is_accounted_for():
     main = dict(_sources())["main.py"]
     started = {ast.unparse(node.args[0].func)
-               for function in _functions(main) if function.name in ("on_ready", "setup_hook", "_load_stored_settings")
+               for function in _functions(main) if function.name in ("on_ready", "setup_hook", "_load_stored_settings", "_start_admin_tasks")
                for node in ast.walk(function)
                if isinstance(node, ast.Call) and _name(node.func) == "create_task"}
     assert started == set(STARTUP_LOOPS)

@@ -270,6 +270,75 @@ jobs:
           docker logs voice
           exit 1
 
+  verify_dashboard_image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # The same build as release.yaml's build_dashboard_image.
+      - name: Build Dashboard Docker Image
+        uses: docker/build-push-action@v7
+        with:
+          tags: dashboard-test
+          build-args: APP_VERSION=v0.0
+          context: ./dashboard
+          build-contexts: core=./core
+          load: true
+          cache-from: type=registry,ref=ghcr.io/dgowing95/discordchatbot:dashboard-buildcache
+
+      # Starts it as the chart does (read-only, not root), signs in with the
+      # dev login and renders every page against an empty Redis. It must also
+      # stop without its address, and hold none of the bot's runtime.
+      - name: Smoke test the image
+        run: |
+          set -euo pipefail
+          if docker run --rm dashboard-test python -c "import discord"; then
+            echo "the bot's runtime is in the image"; exit 1
+          fi
+          if out=$(docker run --rm -e REDIS_HOST=redis dashboard-test 2>&1); then
+            echo "it started without DASHBOARD_BASE_URL"; exit 1
+          fi
+          grep -F "Set DASHBOARD_BASE_URL" <<< "$out" || { echo "$out"; exit 1; }
+          docker network create dashboard-net
+          docker run -d --name dashboard-redis --network dashboard-net redis:7-alpine
+          docker run -d --name dashboard --network dashboard-net -p 127.0.0.1:8000:8000 \
+            --read-only --tmpfs /tmp --user 10001:10001 \
+            -e REDIS_HOST=dashboard-redis -e DASHBOARD_BASE_URL=http://localhost:8000 \
+            -e DASHBOARD_ADMINS=123456789012345678 -e DASHBOARD_DEV_LOGIN=123456789012345678 dashboard-test
+          for _ in $(seq 1 30); do
+            curl -fsS -o /dev/null http://localhost:8000/healthz && break
+            if [ "$(docker inspect -f '{{.State.Running}}' dashboard)" != true ]; then break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8000/healthz || { docker logs dashboard; exit 1; }
+          echo
+          python3 - <<'EOF' || { docker logs dashboard; exit 1; }
+          import http.cookiejar, urllib.request
+          browser = urllib.request.build_opener(
+              urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          for path in ("/login", "/", "/settings", "/blocked"):
+              page = browser.open("http://localhost:8000" + path, timeout=30).read().decode()
+              assert "Sign out" in page, f"{path} did not show a signed-in page"
+              print(path, "OK")
+          browser.open("http://localhost:8000/static/app.css", timeout=30).read()
+          EOF
+
   verify_chart:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -286,3 +355,19 @@ jobs:
           helm lint charts/dis-ai-bot
           # voice.enabled adds a sidecar, a pod and a volume: lint that too
           helm lint charts/dis-ai-bot --set voice.enabled=true
+          # The dashboard adds its own templates. --set-string: ids must stay
+          # text, which the chart checks.
+          helm lint charts/dis-ai-bot --set dashboard.enabled=true \
+            --set dashboard.baseUrl=https://bot-admin.example.com \
+            --set-string 'dashboard.admins={123456789012345678}' \
+            --set-string dashboard.discord.clientId=123456789012345678 \
+            --set dashboard.discord.clientSecret=placeholder \
+            --set redis.password=lint-only
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+      # What lint cannot see: that the rendered values are ones core and the
+      # dashboard accept, and that each render check fails with its message.
+      - name: Check what the chart renders
+        run: python .github/scripts/check_chart.py

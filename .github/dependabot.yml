@@ -82,6 +82,20 @@ updates:
       default-days: 14
     open-pull-requests-limit: 5
 
+  # Only the packages core does not pin carry a version there; the shared ones
+  # follow /core's bumps. Not in the auto-merge allowlist: a person merges
+  # these.
+  - package-ecosystem: pip
+    directory: /dashboard
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Helsinki
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
+
   - package-ecosystem: npm
     directory: /voicesidecar
     schedule:
@@ -124,6 +138,17 @@ updates:
 
   - package-ecosystem: docker
     directory: /core
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Helsinki
+    cooldown:
+      default-days: 14
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /dashboard
     schedule:
       interval: weekly
       day: monday

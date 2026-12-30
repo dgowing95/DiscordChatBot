@@ -3,7 +3,9 @@ services:
     image: redis:7.4.1
     volumes:
       - data:/data
-    command: redis-server --save 60 1 --loglevel warning
+    # REDIS_PASSWORD in your env file gives this Redis a password too (core and
+    # the dashboard read the same variable). Unset = none, as before.
+    command: redis-server --save 60 1 --loglevel warning ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
     ports:
       - "6379:6379"
   llamacpp:
@@ -138,6 +140,41 @@ services:
       voice:
         condition: service_started
       
+  dashboard:
+    # The admin dashboard (docs/admin.md): http://localhost:8010. It shows and
+    # changes core's stored settings only when core has DASHBOARD_ENABLED=1,
+    # which compose does not set: put it in your env file.
+    #
+    # DASHBOARD_DEV_LOGIN signs you in with no Discord login. That is safe
+    # here only: the port is published on 127.0.0.1, so no other machine can
+    # reach it, and the dashboard refuses the dev login on any address but
+    # localhost. The id must be one of DASHBOARD_ADMINS, so set both or
+    # neither. Set DASHBOARD_DEV_LOGIN= (empty) to sign in through Discord.
+    #
+    # No env_file: the dashboard gets none of the bot's token or keys.
+    build:
+      context: ./dashboard
+      additional_contexts:
+        core: ./core
+    volumes:
+      - ./dashboard:/app/dashboard:ro
+      - ./core/classes:/app/classes:ro
+    ports:
+      - "127.0.0.1:8010:8000"
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      # The label in every Redis key: must be what core has (dcb-dev unset)
+      - WORKSPACE_INSTANCE=${WORKSPACE_INSTANCE:-dcb-dev}
+      - DASHBOARD_BASE_URL=http://localhost:8010
+      - DASHBOARD_ADMINS=${DASHBOARD_ADMINS:-123456789012345678}
+      - DASHBOARD_DEV_LOGIN=${DASHBOARD_DEV_LOGIN-123456789012345678}
+      - DASHBOARD_DISCORD_CLIENT_ID=${DASHBOARD_DISCORD_CLIENT_ID:-}
+      - DASHBOARD_DISCORD_CLIENT_SECRET=${DASHBOARD_DISCORD_CLIENT_SECRET:-}
+      - DASHBOARD_SESSION_IDLE_MINUTES=${DASHBOARD_SESSION_IDLE_MINUTES:-}
+      - DASHBOARD_SESSION_MAX_HOURS=${DASHBOARD_SESSION_MAX_HOURS:-}
+    depends_on:
+      - redis
   diffusion:
     # Image generation (text -> image); see diffusionservice/. Queued (one
     # image at a time), minimal VRAM (sd-turbo + CPU offload by default).

@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-header"><h1 class="page-title">{{ title }}</h1></header>
+
+{% if error %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+{% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
+
+{% if report %}
+  <div class="notice notice-info">{{ applied|length }} setting{{ "" if applied|length == 1 else "s" }} changed.</div>
+  {% if applied %}<ul>{% for label in applied %}<li>{{ label }}</li>{% endfor %}</ul>{% endif %}
+  {% for label, why in failed %}<div class="notice notice-error">{{ label }}: {{ why }}</div>{% endfor %}
+  {# With the preview drawn again below, its own "Refused" lines say this. #}
+  {% if not plan %}{% for name, why in report.refused %}<div class="notice notice-warn">Left out: {% if not why.startswith(name) %}{{ name }}. {% endif %}{{ why }}</div>{% endfor %}{% endif %}
+{% endif %}
+{% if plan %}
+  {% for name, why in plan.refused %}<div class="notice notice-warn">Refused: {% if not why.startswith(name) %}{{ name }}. {% endif %}{{ why }}</div>{% endfor %}
+  {% if plan.unchanged %}<p class="muted">{{ plan.unchanged }} already have the value in the file.</p>{% endif %}
+  {% if changes %}
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Setting</th><th>Now</th><th>New</th></tr></thead>
+      <tbody>
+        {% for change in changes %}
+        <tr>
+          <td>{{ change.label }}<br><span class="muted mono">{{ change.name }}</span></td>
+          <td>{{ change.shown_old }}</td>
+          <td>{{ change.shown_new }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if diff %}<div class="notice {{ 'notice-warn' if diff.token else 'notice-info' }}">{% include "partials/blocked_diff.html" %}</div>{% endif %}
+  {% if not locked %}
+  {% if guard_off %}<div class="notice notice-warn">This turns the content guard off: nothing would be checked.</div>{% endif %}
+  <form method="post" action="/settings/import" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="data" value="{{ data }}">
+    <input type="hidden" name="confirm" value="1">
+    {% if diff and diff.token %}
+    <p><label class="check"><input type="checkbox" name="confirm_unblock" value="{{ diff.token }}" required> Unblock them, and I mean to</label></p>
+    {% endif %}
+    {% for change in changes %}
+    <input type="hidden" name="had_{{ change.name }}" value="{{ '0' if change.old is none else '1' }}">
+    <input type="hidden" name="expected_{{ change.name }}" value="{{ '' if change.old is none else change.old }}">
+    {% endfor %}
+    <button type="submit" class="button {{ 'button-danger' if guard_off else 'button-primary' }}">Apply these changes</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p class="empty">Nothing in the file would change anything.</p>
+  {% endif %}
+{% endif %}
+
+<p><a href="/settings">Back to Global settings</a></p>
+{% endblock %}

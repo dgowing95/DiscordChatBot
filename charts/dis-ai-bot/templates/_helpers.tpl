@@ -57,11 +57,30 @@ has no total_slots.
 */}}
 {{- define "dcb.llmSlots" -}}
 {{- if .Values.llm.slots }}
-{{- .Values.llm.slots | toString }}
+{{- include "dcb.number" .Values.llm.slots }}
 {{- else if eq (include "dcb.llmEngine" .) "strata" }}
-{{- .Values.strata.parallel | toString }}
+{{- include "dcb.number" .Values.strata.parallel }}
 {{- else if eq (include "dcb.llmEngine" .) "llamacpp" }}
-{{- .Values.llamacpp.parallel | toString }}
+{{- include "dcb.number" .Values.llamacpp.parallel }}
+{{- end }}
+{{- end }}
+
+{{/*
+A value as the text of an env var. A number from a values file is a float64,
+which prints in exponent form from 1000000 up ("1.5e+06"), and core refuses
+that: a whole one is written in plain digits. Anything else stays as it is (a
+string such as "4g", a fraction, a typo for core to refuse), and null is
+empty. Usage: include "dcb.number" value
+*/}}
+{{- define "dcb.number" -}}
+{{- if kindIs "float64" . }}
+{{- if eq . (floor .) }}
+{{- printf "%.0f" . }}
+{{- else }}
+{{- toString . }}
+{{- end }}
+{{- else if not (kindIs "invalid" .) }}
+{{- toString . }}
 {{- end }}
 {{- end }}
 
@@ -194,4 +213,168 @@ numeric branch. Usage: include "dcb.wholeNumber" (list "key.path" value)
 {{- fail (printf "%s must be a positive whole number, not %v" $name $v) }}
 {{- end }}
 {{- int64 $v }}
+{{- end }}
+{{/*
+REDIS_HOST for core and the dashboard: redisHost when set, else this release's
+own Redis service (templates/redis.yaml).
+*/}}
+{{- define "dcb.redisHost" -}}
+{{- if .Values.redisHost }}
+{{- .Values.redisHost | toString }}
+{{- else }}
+{{- printf "%s-redis-service.%s.svc.cluster.local" .Release.Name .Release.Namespace }}
+{{- end }}
+{{- end }}
+
+{{/*
+WORKSPACE_INSTANCE, for core and the dashboard: every stored setting and admin
+key in Redis carries it, so the two must never differ. Namespace + release
+name: the reaper only removes containers with its own label, so two same-named
+releases in different namespaces must not share it.
+*/}}
+{{- define "dcb.workspaceInstance" -}}
+{{- printf "%s-%s" .Release.Namespace .Release.Name }}
+{{- end }}
+
+{{/*
+The Secret holding the Redis password (key REDIS_PASSWORD): read by the Redis
+pod, core and the dashboard. Empty = no password.
+*/}}
+{{- define "dcb.redisSecretName" -}}
+{{- if .Values.redis.existingSecret }}
+{{- .Values.redis.existingSecret }}
+{{- else if .Values.redis.password }}
+{{- printf "%s-redis-secret" .Release.Name }}
+{{- end }}
+{{- end }}
+
+{{/*
+The Secret holding the login application's client secret (key
+DASHBOARD_DISCORD_CLIENT_SECRET). Its own, not core's: the dashboard must not
+reach the bot token.
+*/}}
+{{- define "dcb.dashboardSecretName" -}}
+{{- .Values.dashboard.existingSecret | default (printf "%s-dashboard-secret" .Release.Name) }}
+{{- end }}
+
+{{/*
+dashboard.trustedProxies as DASHBOARD_TRUSTED_PROXIES: a string, or a list
+joined with commas. A /0 fails the render: it trusts every address, so every
+visitor could choose their own, and the dashboard will not start with it.
+So does an entry that is not an address or a network (the shape only: an IPv6
+address is left to the dashboard to read in full).
+*/}}
+{{- define "dcb.trustedProxies" -}}
+{{- $proxies := .Values.dashboard.trustedProxies | default "" }}
+{{- if kindIs "slice" $proxies }}
+{{- $proxies = join "," $proxies }}
+{{- end }}
+{{- range regexSplit "[,\\s]+" (toString $proxies) -1 }}
+{{- if regexMatch "/(0+|0\\.0\\.0\\.0)$" . }}
+{{- fail (printf "dashboard.trustedProxies: %q trusts every address, so visitors could choose their own: list only the proxies in front of the dashboard" .) }}
+{{- end }}
+{{- $octet := "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])" }}
+{{- $ipv4 := printf "(%s\\.){3}%s" $octet $octet }}
+{{- $v4net := printf "%s(/(0*(3[0-2]|[12]?[0-9])|%s))?" $ipv4 $ipv4 }}
+{{- $v6net := "[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*(%[^/%]+)?(/0*(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?" }}
+{{- if and . (not (regexMatch (printf "^(%s|%s)$" $v4net $v6net) .)) }}
+{{- fail (printf "dashboard.trustedProxies: %q is not a network like 10.0.0.0/8" .) }}
+{{- end }}
+{{- end }}
+{{- $proxies }}
+{{- end }}
+
+{{/*
+The dashboard pod's whole environment, listed one by one so it can never pick
+up core's credentials. templates/dashboard.yaml also hashes it.
+*/}}
+{{- define "dcb.dashboardEnv" -}}
+- name: REDIS_HOST
+  value: {{ include "dcb.redisHost" . | quote }}
+- name: WORKSPACE_INSTANCE
+  value: {{ include "dcb.workspaceInstance" . | quote }}
+- name: DASHBOARD_BASE_URL
+  value: {{ .Values.dashboard.baseUrl | quote }}
+- name: DASHBOARD_ADMINS
+  value: {{ join "," .Values.dashboard.admins | quote }}
+- name: DASHBOARD_DISCORD_CLIENT_ID
+  value: {{ .Values.dashboard.discord.clientId | quote }}
+- name: DASHBOARD_SESSION_IDLE_MINUTES
+  value: {{ include "dcb.wholeNumber" (list "dashboard.session.idleMinutes" .Values.dashboard.session.idleMinutes) | quote }}
+- name: DASHBOARD_SESSION_MAX_HOURS
+  value: {{ include "dcb.wholeNumber" (list "dashboard.session.maxHours" .Values.dashboard.session.maxHours) | quote }}
+- name: DASHBOARD_TRUSTED_PROXIES
+  value: {{ include "dcb.trustedProxies" . | quote }}
+- name: DASHBOARD_DISCORD_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "dcb.dashboardSecretName" . }}
+      key: DASHBOARD_DISCORD_CLIENT_SECRET
+{{- with include "dcb.redisSecretName" . }}
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ . }}
+      key: REDIS_PASSWORD
+{{- end }}
+{{- end }}
+
+{{/*
+What the dashboard cannot work (or be safe) without fails the render.
+configmap.yaml includes this, so every render runs it.
+*/}}
+{{- define "dcb.checkDashboard" -}}
+{{- if .Values.dashboard.enabled }}
+{{- if not .Values.dashboard.baseUrl }}
+{{- fail "dashboard.baseUrl is empty: set it to the address people open, e.g. https://bot-admin.example.com" }}
+{{- end }}
+{{- $url := .Values.dashboard.baseUrl | toString }}
+{{- /* The same shapes dashboard/config.py starts with: a pod that refuses its
+     address is worse than a render that does */}}
+{{- if regexMatch "^https?://\\[" $url }}
+{{- fail (printf "dashboard.baseUrl cannot be an IPv6 address. Use a host name. Got %q" $url) }}
+{{- end }}
+{{- if not (or (regexMatch "^https://[^/?#@:\\s\\[\\]]+(:[0-9]+)?/*$" $url) (regexMatch "^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?/*$" $url)) }}
+{{- fail (printf "dashboard.baseUrl must start with https:// (http:// only for localhost or 127.0.0.1) and be only the scheme, host and port, not %q" $url) }}
+{{- end }}
+{{- if regexMatch "[^\\x00-\\x7F]" $url }}
+{{- fail (printf "dashboard.baseUrl must be in plain letters: write the host in its xn-- form, not %q" $url) }}
+{{- end }}
+{{- /* By its digits: a very long number would not survive a conversion */}}
+{{- if and (regexMatch ":[0-9]+/*$" $url) (not (regexMatch ":0*([0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/*$" $url)) }}
+{{- fail (printf "dashboard.baseUrl: the port must be at most 65535, not %q" $url) }}
+{{- end }}
+{{- range $key, $value := dict "idleMinutes" .Values.dashboard.session.idleMinutes "maxHours" .Values.dashboard.session.maxHours }}
+{{- if gt (float64 $value) 1000000000.0 }}
+{{- fail (printf "dashboard.session.%s must be at most 1000000000" $key) }}
+{{- end }}
+{{- end }}
+{{- $admins := .Values.dashboard.admins | default list }}
+{{- if not (kindIs "slice" $admins) }}
+{{- fail "dashboard.admins must be a list of quoted ids, e.g. [\"123456789012345678\"]" }}
+{{- end }}
+{{- if not $admins }}
+{{- fail "dashboard.admins is empty, so nobody could sign in: list the Discord user ids that may, e.g. [\"123456789012345678\"]" }}
+{{- end }}
+{{- range $admins }}
+{{- if not (kindIs "string" .) }}
+{{- fail (printf "dashboard.admins: quote every id, e.g. \"123456789012345678\" (with --set, use --set-string or --set-json; got %v)" .) }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]{4,24}$" .) }}
+{{- fail (printf "dashboard.admins: %q is not a Discord user id" .) }}
+{{- end }}
+{{- end }}
+{{- if not (.Values.dashboard.discord.clientId | default "" | toString | trim) }}
+{{- fail "dashboard.discord.clientId is empty: set the login application's id (Discord developer portal)" }}
+{{- end }}
+{{- if not (kindIs "string" .Values.dashboard.discord.clientId) }}
+{{- fail (printf "dashboard.discord.clientId: quote the id (with --set, use --set-string; got %v)" .Values.dashboard.discord.clientId) }}
+{{- end }}
+{{- if not (or (.Values.dashboard.discord.clientSecret | default "" | toString | trim) .Values.dashboard.existingSecret) }}
+{{- fail "the dashboard needs dashboard.discord.clientSecret or dashboard.existingSecret (key DASHBOARD_DISCORD_CLIENT_SECRET)" }}
+{{- end }}
+{{- if and (not (include "dcb.redisSecretName" .)) (ne (toString .Values.redis.allowNoPassword) "true") }}
+{{- fail "dashboard.enabled needs a Redis password: the brain's workspace containers can reach Redis, and whoever reaches it can change the bot's settings without signing in. Set redis.password, or redis.existingSecret (key REDIS_PASSWORD); redis.allowNoPassword=true runs with an open Redis anyway" }}
+{{- end }}
+{{- end }}
 {{- end }}

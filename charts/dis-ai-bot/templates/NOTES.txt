@@ -27,3 +27,39 @@
    core pod will not start without it. Core pulls the image
    (brain.workspace.image) at startup if it is missing. List the containers:
    docker ps --filter label=dcb.instance={{ .Release.Namespace }}-{{ .Release.Name }}
+{{- if .Values.dashboard.enabled }}
+{{- $url := .Values.dashboard.baseUrl | toString | trimSuffix "/" }}
+
+5. Admin dashboard: {{ $url }}
+   - In the Discord developer portal, add this redirect to the login
+     application: {{ $url }}/auth/callback
+   - Restart core after switching the dashboard on (its pod does not restart
+     for a configmap change):
+     kubectl rollout restart deploy/{{ .Release.Name }}-core-deployment -n {{ .Release.Namespace }}
+   - The settings the dashboard manages are now changed there. The chart's
+     values for them are only starting values.
+{{- if not .Values.dashboard.ingress.enabled }}
+   - No Ingress was created (dashboard.ingress.enabled): make that address
+     reach {{ .Release.Name }}-dashboard-service, port {{ .Values.dashboard.service.port }}.
+{{- end }}
+{{- if not .Values.dashboard.trustedProxies }}
+   - Behind an ingress, set dashboard.trustedProxies to every proxy in front
+     of it (the ingress controller's pods, and a CDN's ranges if there is one),
+     or login limits cannot tell visitors apart.
+{{- end }}
+{{- if and .Values.dashboard.networkPolicy.enabled (not .Values.dashboard.networkPolicy.ingressFrom) }}
+   - Its NetworkPolicy lets in pods only. An ingress controller on the node's
+     network, or a NodePort or LoadBalancer Service, needs an ipBlock in
+     dashboard.networkPolicy.ingressFrom.
+{{- end }}
+{{- if not (include "dcb.redisSecretName" .) }}
+   - WARNING: Redis has no password (redis.allowNoPassword). Anything that can
+     reach it, the brain's workspace containers included, can change the bot's
+     settings without signing in. Set redis.password or redis.existingSecret.
+{{- end }}
+{{- if .Values.redis.networkPolicy.enabled }}
+   - A NetworkPolicy now lets only core and the dashboard reach Redis. Anything
+     else that uses this Redis (another release, a tool) needs an entry in
+     redis.networkPolicy.extraFrom.
+{{- end }}
+{{- end }}

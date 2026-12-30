@@ -10,4 +10,8 @@ if [ -f "$LOGS/pids" ]; then
   done < "$LOGS/pids"
   : > "$LOGS/pids"
 fi
-redis-cli -h 127.0.0.1 shutdown nosave 2> /dev/null || true
+# Core's environment, kept for restart_core.sh: it holds the run's credentials.
+rm -f "$LOGS/../../.e2e/core-env"
+# start_stack.sh's password for this run.
+REDISCLI_AUTH=$(cat "$LOGS/../../.e2e/redis-password" 2> /dev/null) \
+  redis-cli -h 127.0.0.1 shutdown nosave > /dev/null 2>&1 || true

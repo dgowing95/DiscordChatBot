@@ -21,6 +21,9 @@ than in each class's __init__. That is what lets `import main` succeed with no
 Redis configuration at all, which in turn is what lets the test suite stop
 calling os.environ.setdefault("REDIS_HOST", "localhost") - a leak that made
 every later test pay a real connection timeout to a Redis that wasn't there.
+
+REDIS_PASSWORD is optional and read at the same moment, from the real
+environment only: it is needed before anything stored in Redis can be read.
 """
 import os
 
@@ -37,12 +40,19 @@ def _host() -> str:
     return os.environ['REDIS_HOST']
 
 
+def _auth() -> dict:
+    """Nothing at all when there is no password, so a Redis without one is
+    called exactly as before."""
+    password = os.environ.get("REDIS_PASSWORD")
+    return {"password": password} if password else {}
+
+
 def text_client():
     """Shared client for per-guild settings and user memories (str values)."""
     global _text_client
     if _text_client is None:
         _text_client = redis.Redis(
-            host=_host(), port=6379, db=0, encoding="utf-8", decode_responses=True
+            host=_host(), port=6379, db=0, encoding="utf-8", decode_responses=True, **_auth()
         )
     return _text_client
 
@@ -51,7 +61,7 @@ def binary_client():
     """Shared client for workspace snapshots (raw tar bytes)."""
     global _binary_client
     if _binary_client is None:
-        _binary_client = redis.Redis(host=_host(), port=6379, db=0)
+        _binary_client = redis.Redis(host=_host(), port=6379, db=0, **_auth())
     return _binary_client
 
 

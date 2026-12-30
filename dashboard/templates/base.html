@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{# No eval (the CSP), no inline style from htmx, and no copy of signed-in
+   pages in localStorage. Errors are swapped, so a failed action shows; a
+   proxy's 502 or 503 is not. #}
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"selfRequestsOnly":true,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"4..","swap":true,"error":true},{"code":"500","swap":true,"error":true},{"code":"5..","swap":false,"error":true}]}'>
+<title>{% block title %}{{ title }}{% endblock %} - Bot admin</title>
+{# The version in the address: a browser keeps these files for a while, and
+   after an upgrade the new pages must not get the old stylesheet. #}
+<link rel="stylesheet" href="/static/app.css?v={{ version|urlencode }}">
+<script src="/static/htmx.min.js?v={{ version|urlencode }}" defer></script>
+</head>
+<body{% if csrf %} hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'{% endif %}>
+{% if user %}
+<a class="skip-link" href="#main">Skip to the page</a>
+<header class="topbar">
+  <span class="brand">Bot admin</span>
+  {% include "partials/bot_state.html" %}
+  <div class="account">
+    {% if user.avatar %}<img class="avatar" src="{{ user.avatar }}" alt="" width="28" height="28">{% endif %}
+    <span class="account-name">{{ user.name }}</span>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" class="button button-quiet">Sign out</button>
+    </form>
+  </div>
+</header>
+<div class="layout">
+  <div class="sidebar">
+    <input type="checkbox" id="nav-open" class="nav-check visually-hidden">
+    <label for="nav-open" class="button nav-button">Menu</label>
+    <nav class="nav" aria-label="Pages">
+      <ul>
+        {% for href, label in menu %}
+        <li><a href="{{ href }}"{% if path == href %} aria-current="page"{% endif %}>{{ label }}</a></li>
+        {% endfor %}
+      </ul>
+    </nav>
+  </div>
+  <main id="main" class="main">
+    <div id="flash" aria-live="polite"></div>
+    {% block content %}{% endblock %}
+    <footer class="footer">Dashboard {{ version }}</footer>
+  </main>
+</div>
+{% else %}
+<main id="main" class="main main-alone">
+  <div id="flash" aria-live="polite"></div>
+  {% block alone %}{% endblock %}
+</main>
+{% endif %}
+</body>
+</html>

@@ -83,7 +83,7 @@ spec:
         - name: NVIDIA_DRIVER_CAPABILITIES
           value: compute,utility
         - name: PORT
-          value: {{ .Values.strata.port | quote }}
+          value: {{ include "dcb.number" .Values.strata.port | quote }}
         - name: API_KEY
           valueFrom:
             secretKeyRef:
@@ -93,14 +93,14 @@ spec:
         {{- $value := index $.Values.strata $key }}
         {{- if $value }}
         - name: {{ $name }}
-          value: {{ $value | toString | quote }}
+          value: {{ include "dcb.number" $value | quote }}
         {{- end }}
         {{- end }}
         {{- range $name, $value := .Values.strata.extraEnv }}
         # strata.extraEnv — rendered last so a repeated name wins (the
         # kubelet takes the final occurrence).
         - name: {{ $name }}
-          value: {{ $value | quote }}
+          value: {{ include "dcb.number" $value | quote }}
         {{- end }}
         # The image's own health check: /v1/models with the key, healthy once
         # a model is loaded. Readiness only, no liveness: the first start can

@@ -1,0 +1,92 @@
+{# The whole page under the menu: a change swaps it, so the count, the list and
+   every form's `expected_hash` stay one read of the stored list. #}
+<div id="blocked-body">
+  <header class="page-header">
+    <h1 class="page-title">Blocked users</h1>
+    {% if not invalid %}<span class="badge state-over">{{ rows|length }} blocked</span>{% endif %}
+    <p class="page-lead">The bot ignores a blocked user completely, in every server: their messages, commands, buttons and speech get no answer. They are never told.</p>
+  </header>
+
+  {% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
+  {% if error and error != locked %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+  {% if message %}<div class="notice notice-info" role="status">{{ message }}</div>{% endif %}
+
+  {% if invalid %}
+  <div class="notice notice-warn">
+    <p><strong>The stored list cannot be read.</strong> It was probably changed by hand. The bot keeps using the last list it could read, and nothing can be added or removed here until this one is fixed.</p>
+    <p>To replace it, import a settings file with the right <span class="mono">BLOCKED_USER_IDS</span> on <a href="/settings">Global settings</a>, or fix that field by hand in Redis.</p>
+    <p class="mono blocked-raw">{{ raw }}</p>
+  </div>
+  {% else %}
+  {% if not locked %}
+  <form class="card" method="post" action="/blocked" hx-post="/blocked" hx-target="#blocked-body" hx-swap="outerHTML">
+    <h2 class="card-title">Block someone</h2>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="expected_hash" value="{{ expected_hash }}">
+    <div class="field">
+      <label class="field-label" for="blocked-id">Discord user id</label>
+      <input id="blocked-id" name="user_id" inputmode="numeric" autocomplete="off" value="{{ typed_id|default('') }}"{% if id_error %} aria-invalid="true" aria-describedby="blocked-id-error"{% endif %}>
+      {% if id_error %}<span id="blocked-id-error" class="field-error">{{ id_error }}</span>{% endif %}
+      <span class="field-hint">In Discord, with developer mode on: right-click the person, then "Copy User ID".</span>
+    </div>
+    <div class="field">
+      <label class="field-label" for="blocked-note">Why (optional)</label>
+      <input id="blocked-note" name="note" class="blocked-wide" maxlength="{{ note_max }}" value="{{ typed_note|default('') }}"{% if note_error %} aria-invalid="true" aria-describedby="blocked-note-error"{% endif %}>
+      {% if note_error %}<span id="blocked-note-error" class="field-error">{{ note_error }}</span>{% endif %}
+      <span class="field-hint">Only people who use this dashboard see it.</span>
+    </div>
+    <button type="submit" class="button button-primary">Block</button>
+  </form>
+  {% endif %}
+
+  {% if rows %}
+  {% if from_chart and not locked %}<p class="muted">This is the list from the chart. The first change here saves it in the dashboard.</p>{% endif %}
+  <div class="card">
+    <ul class="items">
+      {% for row in rows %}
+      <li>
+        <div class="blocked-who">
+          <p>
+            {% if row.name %}<span class="blocked-name">{{ row.name }}</span>
+            {% elif row.auto %}<span class="blocked-name muted" hx-get="/blocked/{{ row.id }}/name" hx-trigger="load" hx-swap="outerHTML">Looking up the name&hellip;</span>
+            {% else %}<span class="blocked-name"><button type="button" class="button button-quiet" hx-get="/blocked/{{ row.id }}/name" hx-target="closest .blocked-name" hx-swap="outerHTML">Look up</button></span>
+            {% endif %}
+            <span class="mono muted">{{ row.id }}</span>
+            {% if row.admin %}<span class="badge state-headsup">also a dashboard admin</span>{% endif %}
+          </p>
+          {% if row.note %}<p>{{ row.note }}</p>{% endif %}
+          {% if row.by or row.when %}<p class="muted">Recorded{% if row.by %} by {{ row.by }}{% endif %}{% if row.when %}, {{ row.when }}{% endif %}</p>{% endif %}
+        </div>
+        {% if not locked %}
+        <div class="blocked-actions">
+          <details>
+            <summary class="button button-quiet">Edit note</summary>
+            <form class="inline-form blocked-note-form" method="post" action="/blocked/{{ row.id }}/note" hx-post="/blocked/{{ row.id }}/note" hx-target="#blocked-body" hx-swap="outerHTML">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <label class="visually-hidden" for="note-{{ row.id }}">Note for {{ row.id }}</label>
+              <input id="note-{{ row.id }}" name="note" class="blocked-wide" maxlength="{{ note_max }}" value="{{ row.edit }}">
+              <button type="submit" class="button">Save note</button>
+            </form>
+          </details>
+          <details class="confirm">
+            <summary class="button button-danger">Remove</summary>
+            <div class="confirm-body">
+              <p>Unblock {{ row.name or row.id }}? The bot will answer them again.</p>
+              <form method="post" action="/blocked/{{ row.id }}/remove" hx-post="/blocked/{{ row.id }}/remove" hx-target="#blocked-body" hx-swap="outerHTML">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input type="hidden" name="expected_hash" value="{{ expected_hash }}">
+                <button type="submit" class="button button-danger">Yes, remove</button>
+              </form>
+            </div>
+          </details>
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="empty">Nobody is blocked.{% if not locked %} To block someone, add their Discord user id above.{% endif %}</p>
+  {% endif %}
+  {% endif %}
+</div>

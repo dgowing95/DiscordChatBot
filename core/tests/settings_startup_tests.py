@@ -3,6 +3,7 @@ on-change hooks, the loops that check their switch, and interactions running
 for their server (runtime_settings.scope_interactions, against the installed
 discord.py)."""
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from classes import message_queue as mq
+from classes import admin_protocol, message_queue as mq
 from classes import response_filter, runtime_settings as rs, settings_sync
 from message_handler_tests import _reasoning_llm, _run_with_llm
 from settings_sync_tests import FakeRedis
@@ -44,6 +45,8 @@ def _clean(monkeypatch):
 def redis(monkeypatch):
     fake = FakeRedis()
     monkeypatch.setattr(settings_sync, "text_client", lambda: fake)
+    # What the dashboard's own loops use (main.py).
+    monkeypatch.setattr(m, "text_client", lambda: fake)
     return fake
 
 
@@ -67,6 +70,7 @@ async def test_with_the_dashboard_off_setup_reads_nothing_and_starts_nothing(mon
     start = AsyncMock(side_effect=AssertionError("no load with the dashboard off"))
     monkeypatch.setattr(settings_sync, "start", start)
     monkeypatch.setattr(settings_sync, "text_client", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(m, "text_client", MagicMock(side_effect=AssertionError))
     scope = MagicMock()
     monkeypatch.setattr(rs, "scope_interactions", scope)
     queue = m.message_queue
@@ -80,6 +84,7 @@ async def test_with_the_dashboard_off_setup_reads_nothing_and_starts_nothing(mon
     assert asyncio.all_tasks() == before
     assert m.message_queue is queue
     assert getattr(bot, "settings_task", None) is None
+    assert bot.admin_status is None and getattr(bot, "admin_tasks", None) is None
     assert settings_sync._hooks == {}
     assert bot._connection.parsers["INTERACTION_CREATE"]._blocklist_gate
 
@@ -107,8 +112,30 @@ async def test_with_the_dashboard_on_the_load_comes_first_and_the_queue_is_rebui
     assert not bot.settings_task.done()
     # on_ready starts its loops only while this list is empty
     assert not getattr(bot, "background_tasks", None)
+    assert len(bot.admin_tasks) == 2 and not any(task.done() for task in bot.admin_tasks)
     await bot._shut_down()
     assert bot.settings_task.cancelled()
+    assert all(task.cancelled() for task in bot.admin_tasks)
+
+
+@pytest.mark.asyncio
+async def test_the_state_told_to_the_dashboard_is_the_running_bots(monkeypatch, redis, quiet_shutdown):
+    monkeypatch.setenv("DASHBOARD_ENABLED", "1")
+    redis.hashes[GLOBAL] = {"QUEUE_MAX_SIZE": "25"}
+    bot = _bot()
+    await bot.setup_hook()
+    written = {}
+
+    async def keep(name, value, ex=None):
+        written[name] = value
+
+    bot.admin_status.redis = SimpleNamespace(set=keep)
+    await bot.admin_status.publish_core()
+    state = json.loads(written[admin_protocol.key(INSTANCE, admin_protocol.CORE)])
+    assert state["queue"] == {"waiting": 0, "size": 25, "workers": 0}
+    assert isinstance(state["brain"]["in_use"], int) and state["brain"]["limit"] >= 1
+    assert state["guild_count"] == 0
+    await bot._shut_down()
 
 
 @pytest.mark.asyncio
@@ -213,7 +240,7 @@ def test_no_workers_are_started_before_the_pool(monkeypatch):
 # -------------------------------------------------------------------- loops
 
 
-async def _ready(monkeypatch):
+async def _ready(monkeypatch, admin_status=None):
     """Runs on_ready against stubs; returns the names of the loops it started
     and the voice bridge's start mock."""
     from classes import skill_curator, skill_store, voice_bridge, workflows, workspace_manager
@@ -237,7 +264,7 @@ async def _ready(monkeypatch):
         coro.close()
 
     bridge_start = MagicMock(return_value=SimpleNamespace(run_forever=idle))
-    client = MagicMock(background_tasks=None, workers_started=True)
+    client = MagicMock(background_tasks=None, workers_started=True, admin_status=admin_status)
     client.loop.create_task = create_task
     monkeypatch.setattr(m, "client", client)
     monkeypatch.setattr(m, "start_metrics_server_from_env", lambda: None)
@@ -266,6 +293,46 @@ async def test_the_loops_start_as_the_dashboard_says(monkeypatch, dashboard):
     started, _ = await _ready(monkeypatch)
     assert ("schedule_forever" in started) is dashboard
     assert ("curator_forever" in started) is dashboard
+
+
+@pytest.mark.asyncio
+async def test_with_the_dashboard_off_ready_and_server_events_tell_it_nothing(monkeypatch):
+    monkeypatch.setattr(m, "text_client", MagicMock(side_effect=AssertionError("Redis while off")))
+    status = MagicMock()
+    started, _ = await _ready(monkeypatch, admin_status=status)
+    assert "run_forever" not in started     # the status and command loops
+    assert not status.mock_calls
+
+    monkeypatch.setattr(m, "client", SimpleNamespace(admin_status=None))
+    guild = MagicMock()
+    await m.on_guild_join(guild)
+    await m.on_guild_update(guild, guild)
+    await m.on_guild_remove(guild)
+    assert not guild.mock_calls
+
+
+@pytest.mark.asyncio
+async def test_every_ready_publishes_the_servers(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_ENABLED", "1")
+    rs.load({})
+    status = SimpleNamespace(publish_guilds=AsyncMock())
+    await _ready(monkeypatch, admin_status=status)
+    await m.on_ready()     # a reconnect
+    assert status.publish_guilds.await_count == 2
+    servers = status.publish_guilds.await_args.args[0]
+    assert servers() is m.client.guilds
+
+
+@pytest.mark.asyncio
+async def test_server_events_update_the_dashboards_list(monkeypatch):
+    status = SimpleNamespace(set_guild=AsyncMock(), remove_guild=AsyncMock())
+    monkeypatch.setattr(m, "client", SimpleNamespace(admin_status=status))
+    joined, renamed = SimpleNamespace(id=GUILD), SimpleNamespace(id=OTHER_GUILD)
+    await m.on_guild_join(joined)
+    await m.on_guild_update(joined, renamed)
+    await m.on_guild_remove(renamed)
+    assert [c.args for c in status.set_guild.await_args_list] == [(joined,), (renamed,)]
+    status.remove_guild.assert_awaited_once_with(OTHER_GUILD)
 
 
 @pytest.mark.asyncio

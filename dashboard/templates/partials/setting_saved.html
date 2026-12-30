@@ -1,0 +1,6 @@
+{# The answer to a row's save: the row, and the chart changes panel and the
+   page's guard warning again, since a save can change either. #}
+{% include "partials/setting_row.html" %}
+{% set oob = true %}
+{% include "partials/chart_changes.html" %}
+{% include "partials/guard_notice.html" %}

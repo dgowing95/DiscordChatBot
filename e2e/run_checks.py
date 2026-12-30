@@ -2,7 +2,7 @@
 
 e2e/start_stack.sh starts the bot (core) from the checked-out source, with
 its voice sidecar, speech service and (in CI) its own CPU image service,
-against a real LLM.
+against a real LLM, plus the admin dashboard.
 This script then talks to it the way a person would -- through a webhook in
 a private test server -- and checks what comes back through Discord's REST
 API. It is what lets a dependency bump be merged without trying it by hand.
@@ -26,8 +26,12 @@ Environment:
                         and channel are read from the webhook itself
   E2E_VOICE_CHANNEL_ID  voice channel in the test server; empty skips voice
   E2E_LOG_DIR           where start_stack.sh writes the logs (e2e/logs)
+  REDIS_PASSWORD        used only when start_stack.sh left no password of its
+                        own in .e2e/redis-password
   E2E_METRICS_URL       core's /metrics (default http://127.0.0.1:9464/metrics)
   E2E_SPEECH_URL        the speech service (default http://127.0.0.1:8002)
+  E2E_DASHBOARD_URL     the admin dashboard, as its DASHBOARD_BASE_URL has it
+                        (default http://127.0.0.1:8010)
   E2E_RUN_NAME          name for the run's thread (default: a timestamp)
 
 Exits 1 if any case fails, after writing a table to $GITHUB_STEP_SUMMARY.
@@ -65,10 +69,25 @@ READY_TIMEOUT = 600
 LOG_DIR = Path(os.environ.get("E2E_LOG_DIR", Path(__file__).parent / "logs"))
 METRICS_URL = os.environ.get("E2E_METRICS_URL", "http://127.0.0.1:9464/metrics")
 SPEECH_URL = os.environ.get("E2E_SPEECH_URL", "http://127.0.0.1:8002").rstrip("/")
+DASHBOARD_URL = os.environ.get("E2E_DASHBOARD_URL", "http://127.0.0.1:8010").rstrip("/")
+# "e2e" is core's and the dashboard's WORKSPACE_INSTANCE in start_stack.sh.
+SETTINGS_KEY = "dcb:settings:v1:e2e:global"
+# restart_core.sh writes this line to core.log before it starts core again.
+RESTART_MARKER = "=== core restarted with the dashboard on ==="
+RESTART_SCRIPT = Path(__file__).parent / "restart_core.sh"
 
 
 # What a card is, from its container's id (core/classes/card_kit.py KIND_IDS).
 CARD_KINDS = {0x0DCB0001: "notice", 0x0DCB0002: "announce", 0x0DCB0003: "card"}
+
+
+def redis_password() -> str | None:
+    """The one start_stack.sh made for this run, which wins over whatever the
+    caller's shell has for some other Redis."""
+    try:
+        return (Path(__file__).parent.parent / ".e2e" / "redis-password").read_text().strip()
+    except FileNotFoundError:
+        return os.environ.get("REDIS_PASSWORD") or None
 
 
 def card_kind(message: dict) -> str:
@@ -218,7 +237,8 @@ class Run:
         self.webhook_id = ""
         self.thread_id = ""
         self.last_trigger_id = ""
-        self.redis = redis.Redis(host="127.0.0.1", decode_responses=True)
+        self.redis = redis.Redis(host="127.0.0.1", password=redis_password(),
+                                 decode_responses=True)
 
     async def setup(self) -> None:
         def logged_in() -> bool:
@@ -478,12 +498,98 @@ class Run:
             raise CheckFailed("core logged 'Voice: speech failed'")
         return f"{await tts():.0f} sentences spoken"
 
-    async def clean_log(self):
-        log = core_log()
-        if "Traceback (most recent call last)" in log:
-            start = log.index("Traceback (most recent call last)")
-            raise CheckFailed("core.log has a traceback:\n" + log[max(0, start - 300):start + 1200])
+    async def dashboard_health(self):
+        async with self.session.get(f"{DASHBOARD_URL}/healthz") as response:
+            if response.status != 200:
+                raise CheckFailed(f"/healthz returned {response.status}")
         return ""
+
+    async def dashboard_signed_out(self):
+        async with self.session.get(f"{DASHBOARD_URL}/settings", allow_redirects=False) as response:
+            target = response.headers.get("Location", "")
+            if response.status != 303 or not target.startswith("/login"):
+                raise CheckFailed(f"signed out, /settings answered {response.status} {target!r}")
+        return f"redirects to {target}"
+
+    async def restart_with_dashboard(self):
+        """Every check before this ran with the dashboard off, which is how a
+        bot runs unless the chart switches it on. The check after it needs core
+        to load stored settings, so core starts again with DASHBOARD_ENABLED=1."""
+        process = await asyncio.create_subprocess_exec(
+            "bash", str(RESTART_SCRIPT), stdin=asyncio.subprocess.DEVNULL)
+        try:
+            code = await asyncio.wait_for(process.wait(), 240)
+        except asyncio.TimeoutError:
+            process.kill()
+            raise CheckFailed("restart_core.sh did not finish in 240 s")
+        if code:
+            raise CheckFailed(f"restart_core.sh exited {code}")
+
+        def logged_in() -> bool:
+            log = after_restart()
+            if "Logged in as" in log:
+                return True
+            if "Traceback (most recent call last)" in log:
+                raise CheckFailed("core crashed after the restart:\n" + log[-1500:])
+            return False
+        await wait_until(logged_in, READY_TIMEOUT, "core to log in again")
+        return "core runs with DASHBOARD_ENABLED=1"
+
+    async def dashboard_save(self):
+        """Sign in with the dev login, save a setting through the page and see
+        core load it. Last: core was restarted with the dashboard on for it."""
+        name = "DOUBLE_REPLY_CHANCE"
+        async with self.session.get(f"{DASHBOARD_URL}/login", allow_redirects=False) as response:
+            morsel = response.cookies.get("dcb_session")
+            if response.status != 303 or morsel is None:
+                raise CheckFailed(f"the dev login answered {response.status} with no session")
+        # Sent by hand: aiohttp's cookie jar keeps none from an IP address.
+        headers = {"Cookie": f"dcb_session={morsel.value}"}
+        async with self.session.get(f"{DASHBOARD_URL}/settings", headers=headers,
+                                    allow_redirects=False) as response:
+            page = await response.text()
+            found = re.search(r'name="csrf" value="([^"]+)"', page)
+            if response.status != 200 or not found:
+                raise CheckFailed(f"the settings page answered {response.status} without a CSRF token")
+        current = await self.redis.hget(SETTINGS_KEY, name)
+        value = "0.12" if current == "0.11" else "0.11"
+        form = {"value": value, "had_value": "0" if current is None else "1",
+                "expected": current or "", "csrf": found[1]}
+        headers.update({"Origin": DASHBOARD_URL, "X-CSRF-Token": found[1]})
+        logged = len(core_log())
+        async with self.session.post(f"{DASHBOARD_URL}/settings/{name}", data=form, headers=headers,
+                                     allow_redirects=False) as response:
+            if response.status not in (200, 303):
+                raise CheckFailed(f"the save answered {response.status}")
+        stored = await self.redis.hget(SETTINGS_KEY, name)
+        if stored != value:
+            raise CheckFailed(f"Redis holds {stored!r} after saving {value!r}")
+        await wait_until(lambda: re.search(rf"Settings changed: .*{name}", core_log()[logged:]),
+                         20, "core to load the saved setting", interval=1.0)
+        return f"{name} {current!r} -> {value!r}"
+
+    async def clean_log(self):
+        return _no_traceback(core_log().split(RESTART_MARKER)[0])
+
+    async def clean_log_after_restart(self):
+        """From the restart on: what core logs while it shuts down for the
+        restart is in neither check, since a task cancelled there may log one."""
+        if RESTART_MARKER not in core_log():
+            raise CheckFailed("core was not restarted, so there is no log to check")
+        return _no_traceback(after_restart())
+
+
+def after_restart() -> str:
+    """core.log from the restart on; empty before it."""
+    parts = core_log().split(RESTART_MARKER)
+    return parts[-1] if len(parts) > 1 else ""
+
+
+def _no_traceback(log: str) -> str:
+    if "Traceback (most recent call last)" in log:
+        start = log.index("Traceback (most recent call last)")
+        raise CheckFailed("core.log has a traceback:\n" + log[max(0, start - 300):start + 1200])
+    return ""
 
 
 async def _gt(value, than) -> bool:
@@ -538,6 +644,8 @@ async def main() -> int:
             print(f"FAIL setup: {e}")
         else:
             await run.case("speech service", run.speech_roundtrip)
+            await run.case("dashboard up", run.dashboard_health)
+            await run.case("dashboard signed out", run.dashboard_signed_out)
             await run.case("slash commands", run.slash_commands)
             await run.case("chat reply", run.chat)
             await run.case("memory tool", run.memory)
@@ -553,6 +661,10 @@ async def main() -> int:
             if voice_channel_id:
                 await run.case("voice call", run.voice)
             await run.case("no tracebacks", run.clean_log)
+            # Everything above ran with the dashboard off. From here it is on.
+            await run.case("restart with the dashboard on", run.restart_with_dashboard)
+            await run.case("dashboard setting", run.dashboard_save)
+            await run.case("no tracebacks after the restart", run.clean_log_after_restart)
         finally:
             await run.teardown()
     write_summary(run.results)

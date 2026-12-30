@@ -96,7 +96,7 @@ rate; observe conversations to tune it. `LOG_LEVEL=DEBUG` logs pairs and fallbac
 ## Tests
 
 ```bash
-pip install -r core/requirements-dev.txt
+pip install -r core/requirements-dev.txt -r dashboard/requirements.txt
 pytest
 ```
 

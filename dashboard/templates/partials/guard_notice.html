@@ -1,0 +1,5 @@
+{# The page's warning that the content guard is off. The element stays when
+   it is on, so a row's answer can put the warning there or take it away. #}
+<div id="guard-notice"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if guard_off %}<div class="notice notice-warn">The content guard is off: web searches, links and picture requests are not checked.</div>{% endif %}
+</div>

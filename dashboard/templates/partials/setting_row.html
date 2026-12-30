@@ -1,0 +1,140 @@
+{# One setting. `item` is global_settings._Page.item(). A form carries the
+   stored value it was drawn with (`had_value` tells "none" from "empty"). #}
+{% set name = item.name %}
+{% set setting = item.setting %}
+{% macro drawn_with() -%}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="had_value" value="{{ '0' if item.row.stored is none else '1' }}">
+<input type="hidden" name="expected" value="{{ '' if item.row.stored is none else item.row.stored }}">
+{%- endmacro %}
+{# The chart's value on this page, for the buttons that take it. #}
+{% macro drawn_chart() -%}
+<input type="hidden" name="had_chart" value="{{ '0' if item.row.chart is none else '1' }}">
+<input type="hidden" name="chart" value="{{ '' if item.row.chart is none else item.row.chart }}">
+{%- endmacro %}
+{% macro form_attributes(action) -%}
+method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }}" hx-swap="outerHTML"
+{%- endmacro %}
+<div class="setting" id="{{ name }}">
+  <div class="setting-label">
+    <label class="setting-name"{% if name != "BLOCKED_USER_IDS" %} for="value-{{ name }}"{% endif %}>{{ setting.label }}</label>
+    <span class="setting-env"><span class="mono">{{ name }}</span><span>{{ item.applies }}</span></span>
+    {% if setting.help %}<span class="setting-help">{{ setting.help }}</span>{% endif %}
+  </div>
+
+  {% if name == "BLOCKED_USER_IDS" %}
+  <div class="setting-control">
+    <a href="/blocked">{{ item.blocked }}</a>
+  </div>
+  {% elif item.guard %}
+  <div class="setting-control">
+    <strong id="value-{{ name }}">{{ "Off" if item.guard_off else "On" }}</strong>
+    {% if item.guard_off %}
+    <form {{ form_attributes("/settings/" ~ name) }}>
+      {{ drawn_with() }}
+      <input type="hidden" name="value" value="1">
+      <button type="submit" class="button button-primary"{% if item.locked %} disabled{% endif %}>Turn on</button>
+    </form>
+    {% else %}
+    <details class="confirm">
+      <summary class="button button-danger">Turn off</summary>
+      <div class="confirm-body">
+        <p>Web searches, links and picture requests would no longer be checked, in every server. Turn it off?</p>
+        <form {{ form_attributes("/settings/" ~ name) }}>
+          {{ drawn_with() }}
+          <input type="hidden" name="value" value="0">
+          <input type="hidden" name="confirm" value="1">
+          <button type="submit" class="button button-danger"{% if item.locked %} disabled{% endif %}>Yes, turn it off</button>
+        </form>
+      </div>
+    </details>
+    {% endif %}
+  </div>
+  {% else %}
+  <form class="setting-control" {{ form_attributes("/settings/" ~ name) }}>
+    {{ drawn_with() }}
+    {% set bad = item.error or item.row.invalid %}
+    {% set off = not item.installed %}
+    {% if setting.kind == "bool" %}
+    <span id="value-{{ name }}" class="setting-switch" role="radiogroup" aria-label="{{ setting.label }}">
+      <label class="check"><input type="radio" name="value" value="1"{% if item.value == "1" and not off %} checked{% endif %}{% if off %} disabled{% endif %}> On</label>
+      <label class="check"><input type="radio" name="value" value="0"{% if item.value == "0" or off %} checked{% endif %}{% if off %} disabled{% endif %}> Off</label>
+    </span>
+    {% elif setting.kind == "choice" %}
+    <select id="value-{{ name }}" name="value"{% if bad %} aria-invalid="true"{% endif %}>
+      {% if item.value not in setting.choices %}<option value="" selected disabled>Default</option>{% endif %}
+      {% for choice in setting.choices %}
+      <option value="{{ choice }}"{% if item.value == choice %} selected{% endif %}>{{ choice }}</option>
+      {% endfor %}
+    </select>
+    {% elif setting.kind in ("int", "float") %}
+    <input id="value-{{ name }}" type="number" name="value" value="{{ item.value }}" placeholder="Default" required
+           step="{{ '1' if setting.kind == 'int' else 'any' }}"
+           {% if setting.min is not none %}min="{{ setting.min }}"{% endif %}
+           {% if setting.max is not none %}max="{{ setting.max }}"{% endif %}{% if bad %} aria-invalid="true"{% endif %}>
+    {% else %}
+    <input id="value-{{ name }}" type="text" name="value" value="{{ item.value }}" placeholder="Default"
+           {% if setting.kind == "timezone" %}list="timezones"{% endif %}{% if bad %} aria-invalid="true"{% endif %}>
+    {% endif %}
+    {% if not off %}
+    <button type="submit" class="button button-primary"{% if item.locked %} disabled{% endif %}>Save</button>
+    {% endif %}
+  </form>
+  {% endif %}
+
+  <div class="setting-origin">
+    {# The places a value can come from, each winning over the one before it;
+       the lit one is in force. The words after it say the same and more. #}
+    {% set from_chart = (item.row.origin or {}).get("source") == "chart" %}
+    {% set step = "default" if item.row.stored is none and item.row.chart is none
+                  else ("chart" if item.row.stored is none or from_chart else "saved") %}
+    {% set plain = item.origin in ("Default", "From the chart") %}
+    <span class="source" aria-hidden="true">
+      {% for key, text in (("default", "Default"), ("chart", "Chart"), ("saved", "Saved here")) %}
+      <span class="source-step{% if key == step %} source-on{% endif %}">{{ text }}</span>
+      {% endfor %}
+    </span>
+    {# Words that only repeat the lit step are for a screen reader alone. #}
+    <span{% if plain %} class="visually-hidden"{% endif %}>{{ item.origin }}</span>
+    <span>In use: {{ item.in_force }}</span>
+    <span>Chart: {{ item.chart }}</span>
+    {% if item.row.differs_from_chart %}<span class="badge state-headsup">differs from chart</span>{% endif %}
+    {% if item.row.chart_changed %}<span class="badge state-waiting">chart changed</span>{% endif %}
+    {% if item.row.invalid %}<span class="badge state-failed">invalid: {{ item.row.invalid }}</span>{% endif %}
+    {% if item.row.chart_refused %}<span class="badge state-headsup">The chart's value &ldquo;{{ item.row.chart|truncate(60) }}&rdquo; is not one the dashboard can store</span>{% endif %}
+    {% if item.needs_restart %}<span class="badge state-working">needs restart</span>
+      {% if item.running is not none %}<span>Running now: {{ item.running }}</span>{% endif %}{% endif %}
+    {% if not item.installed %}<span class="badge state-over">The chart did not install this</span>{% endif %}
+  </div>
+
+  <div class="setting-actions">
+    {% if item.use_chart and name != "BLOCKED_USER_IDS" %}
+    {% set label = "Use default" if item.row.chart is none else "Use chart value" %}
+    {% if item.use_chart_off %}
+    <details class="confirm">
+      <summary class="button">{{ label }}</summary>
+      <div class="confirm-body">
+        <p>The chart has the content guard off. Turn it off?</p>
+        <form {{ form_attributes("/settings/" ~ name ~ "/chart") }}>
+          {{ drawn_with() }}
+          {{ drawn_chart() }}
+          <input type="hidden" name="confirm" value="1">
+          <button type="submit" class="button button-danger"{% if item.locked %} disabled{% endif %}>Yes, turn it off</button>
+        </form>
+      </div>
+    </details>
+    {% else %}
+    <form {{ form_attributes("/settings/" ~ name ~ "/chart") }}>
+      {{ drawn_with() }}
+      {{ drawn_chart() }}
+      <button type="submit" class="button"{% if item.locked %} disabled{% endif %}>{{ label }}</button>
+    </form>
+    {% endif %}
+    {% endif %}
+  </div>
+
+  {% if item.guard_off %}
+  <p class="setting-note notice notice-warn">The content guard is off: nothing is checked.</p>
+  {% endif %}
+  {% if item.error %}<p class="field-error" role="alert">{{ item.error }}</p>{% endif %}
+</div>

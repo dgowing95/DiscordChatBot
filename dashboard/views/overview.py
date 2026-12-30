@@ -1,0 +1,301 @@
+"""The Overview page (docs/admin-plan.md, 6.3): the bot's state, what needs
+attention and what changed lately. It changes nothing.
+
+Running work and schedules are left out until the phases that publish them.
+
+**Nothing old is shown as live.** Core's state expires 30 seconds after core
+stops writing it, so the numbers, and the servers' list that outlives it, are
+only drawn while that key is there.
+
+Everything read from Redis is untrusted: a wrong shape is skipped, never an
+error page, and all of it reaches the template as plain text.
+"""
+import math
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, Request
+
+from classes import admin_protocol, settings_registry as registry
+
+from dashboard import config, redis_store, settings_store
+from dashboard.app import render
+from dashboard.auth import User, require
+
+router = APIRouter()
+
+SERVERS_SHOWN = 10
+CHANGES_SHOWN = 10
+VALUE_SHOWN = 60
+REASON_SHOWN = 200
+
+
+# --- small helpers -----------------------------------------------------------------
+def _number(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if math.isfinite(value) else None
+
+
+def _cut(value, length: int = VALUE_SHOWN) -> str:
+    text = str(value)
+    return text if len(text) <= length else text[:length] + "..."
+
+
+def _count(number: int, word: str) -> str:
+    return f"{number} {word}{'' if number == 1 else 's'}"
+
+
+def _ago(seconds: float) -> str:
+    if seconds < 60:
+        return "just now"
+    for size, word in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size:
+            return f"{_count(int(seconds // size), word)} ago"
+
+
+def _when(at) -> dict:
+    """{"ago", "full"} for a stored unix time, both "" when it is not one."""
+    try:
+        at = float(at)
+        full = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        return {"ago": _ago(redis_store.now() - at), "full": full}
+    except (TypeError, ValueError, OverflowError, OSError):
+        return {"ago": "", "full": ""}
+
+
+def _label(name: str) -> str:
+    setting = registry.get(name)
+    return setting.label if setting else str(name)
+
+
+# --- what core published -----------------------------------------------------------
+async def _servers() -> dict:
+    """Server id (text) -> {"name", "members"}."""
+    stored = await redis_store.redis().hgetall(redis_store.key(admin_protocol.GUILDS))
+    servers = {}
+    for guild_id, text in stored.items():
+        entry = admin_protocol.load(text)
+        if entry is not None:
+            servers[guild_id] = {"name": str(entry.get("name") or guild_id),
+                                 "members": _number(entry.get("members"))}
+    return servers
+
+
+def _tiles(core: dict) -> list:
+    """(value, label) for each number core reports in a shape we know."""
+    tiles = []
+
+    def add(value, label, of=None):
+        if _number(value) is None:
+            return
+        text = str(_number(value))
+        if _number(of) is not None:
+            text += f" of {_number(of)}"
+        # `used` and `of` draw the bar under a "2 of 10"; no bar without a capacity.
+        tiles.append({"value": text, "label": label, "used": _number(value), "of": _number(of) or 0})
+
+    queue = core.get("queue") if isinstance(core.get("queue"), dict) else {}
+    brain = core.get("brain") if isinstance(core.get("brain"), dict) else {}
+    add(core.get("guild_count"), "Servers")
+    add(queue.get("waiting"), "Messages waiting", queue.get("size"))
+    add(queue.get("workers"), "Queue workers")
+    add(brain.get("in_use"), "Brain calls running", brain.get("limit"))
+    lanes = core.get("lanes") if isinstance(core.get("lanes"), list) else []
+    for lane in lanes:
+        if not isinstance(lane, dict):
+            continue
+        label = f"LLM slots in use on {_cut(lane.get('host', ''), 100)}"
+        reserved = _number(lane.get("chat_reserved"))
+        if reserved is not None:
+            label += f" ({reserved} kept for chat)"
+        add(lane.get("in_use"), label, lane.get("slots"))
+    return tiles
+
+
+# --- warnings ----------------------------------------------------------------------
+def _warning(key: str, text: str, *, level: str = "warn", items=(), href: str = "", link: str = "") -> dict:
+    return {"key": key, "text": text, "level": level, "items": list(items), "href": href, "link": link}
+
+
+def _invalid_values(core: dict | None, rows: list, servers: dict) -> list:
+    """What core refused, and what the registry refuses now. The same value is
+    in both once core has loaded it, so each (server, name) is listed once."""
+    found = {}
+    reported = core.get("invalid") if core else None
+    for entry in reported if isinstance(reported, list) else []:
+        if isinstance(entry, dict):
+            guild = None if entry.get("guild") is None else str(entry["guild"])
+            found[(guild, str(entry.get("name", "")))] = str(entry.get("reason", ""))
+    for row in rows:
+        if row.invalid:
+            found.setdefault((None, row.setting.name), row.invalid)
+    items = []
+    for (guild, name), reason in found.items():
+        label = _label(name)
+        if guild is not None:
+            server = servers.get(guild, {}).get("name", guild)
+            label += f" in {server} (a server's own value, which cannot be changed here yet)"
+        text = f"{label}: {_cut(reason.removeprefix(f'{name}: '), REASON_SHOWN)}"
+        href = "" if guild is not None else "/blocked" if name == "BLOCKED_USER_IDS" else f"/settings#{name}" if registry.get(name) else "/settings"
+        items.append({"text": text, "href": href})
+    return items
+
+
+def _warnings(core: dict | None, stored, rows: list, servers: dict) -> list:
+    warnings = []
+    # Also what a new install is told: nothing is stored until the bot starts.
+    locked = settings_store.locked_reason(stored)
+    if locked:
+        warnings.append(_warning("locked", locked, level="error"))
+
+    pending = core.get("restart_pending") if core else None
+    if isinstance(pending, dict) and pending:
+        one = len(pending) == 1
+        warnings.append(_warning(
+            "restart",
+            f"{_count(len(pending), 'setting')} {'is' if one else 'are'} saved but "
+            f"{'needs' if one else 'need'} a restart to apply.",
+            items=[{"text": _label(name), "href": ""} for name in pending],
+            href="/settings?filter=restart", link="Show what is waiting"))
+
+    changed = [row.setting.label for row in rows if row.chart_changed]
+    if changed:
+        warnings.append(_warning(
+            "chart",
+            f"The chart's value changed for {_count(len(changed), 'setting')} since "
+            f"{'it was' if len(changed) == 1 else 'they were'} set here.",
+            items=[{"text": label, "href": ""} for label in changed],
+            href="/settings?filter=chart", link="Compare the values"))
+
+    invalid = _invalid_values(core, rows, servers)
+    if invalid:
+        warnings.append(_warning(
+            "invalid",
+            f"{_count(len(invalid), 'saved value')} {'is' if len(invalid) == 1 else 'are'} refused, "
+            "so the bot does not use what is stored.",
+            level="error", items=invalid))
+
+    if settings_store.guard_off(stored):
+        warnings.append(_warning(
+            "guard", "The content guard is off: web searches, links and picture requests are not checked.",
+            href="/settings#CONTENT_GUARD_ENABLED", link="Change it in Global settings"))
+
+    if not config.current().redis_has_password:
+        warnings.append(_warning(
+            "password", "Redis has no password. Anyone who can reach it can change settings. "
+                        "Set redis.password in the chart."))
+    return warnings
+
+
+# --- recent changes ----------------------------------------------------------------
+def _value(name: str, text: str) -> str:
+    setting = registry.get(name)
+    if setting is not None and setting.kind == registry.BOOL:
+        text = {"1": "on", "0": "off"}.get(text, text)
+    return _cut(text) if text else "(empty)"
+
+
+def _block_list(old: str, new: str) -> str:
+    """Who joined or left the block list: two long lists cut short read the
+    same. No ids when they cannot be told: with no old value the list started
+    from the chart's, and a value cut to fit the log may end in half an id."""
+    if not old or max(len(old), len(new)) >= admin_protocol.AUDIT_VALUE_MAX:
+        return ""
+    try:
+        before, after = registry.parse_id_list(old), registry.parse_id_list(new)
+    except registry.Invalid:
+        return ""
+    parts = [f"{word} {_cut(', '.join(map(str, sorted(ids))))}"
+             for word, ids in (("added", after - before), ("removed", before - after)) if ids]
+    return "; ".join(parts)
+
+
+def _what(entry: dict) -> str:
+    """One audit entry in plain words. Unknown actions keep their own name."""
+    action, target = str(entry.get("action", "")), str(entry.get("target", ""))
+    old, new = str(entry.get("old", "")), str(entry.get("new", ""))
+    label = _cut(_label(target))
+    change = f"from {_value(target, old)} to {_value(target, new)}" if old else f"to {_value(target, new)}"
+    user = _cut(target.removeprefix("blocked:"))
+    if action == "sign-in":
+        return "signed in"
+    if action == "sign-out":
+        return "signed out"
+    if target == "BLOCKED_USER_IDS" and action in ("settings.save", "settings.use_chart",
+                                                   "settings.apply_chart", "settings.import"):
+        difference = _block_list(old, new)
+        return f"changed the block list: {difference}" if difference else "changed the block list"
+    if action == "settings.save":
+        return f"changed {label} {change}"
+    if action in ("settings.use_chart", "settings.apply_chart"):
+        how = ("put back the chart's value of" if action == "settings.use_chart"
+               else "applied the chart's new value of")
+        # No new value: the chart does not set it, so the stored one was removed.
+        return f"{how} {label}: {change}" if new else f"removed the stored value of {label}"
+    if action == "settings.keep_mine":
+        return f"kept the saved value of {label}, though the chart changed"
+    if action == "settings.import":
+        return f"imported {label}: {change}"
+    if action == "settings.note":
+        return f"{'changed' if new else 'removed'} the note on {label}"
+    note = f" ({_cut(entry['detail'])})" if entry.get("detail") else ""
+    if action == "blocked.add":
+        return f"blocked user {user}{note}"
+    if action == "blocked.remove":
+        return f"unblocked user {user}"
+    if action == "blocked.note":
+        return f"changed the note on blocked user {user}"
+    return f"{_cut(action)} {_cut(target)}".strip()
+
+
+async def _changes(servers: dict) -> list:
+    entries = await redis_store.redis().xrevrange(redis_store.key(admin_protocol.AUDIT), count=CHANGES_SHOWN)
+    changes = []
+    for _, entry in entries:
+        what = _what(entry)
+        guild = entry.get("guild", "")
+        if guild:
+            what += f" in {_cut(servers.get(guild, {}).get('name', guild))}"
+        changes.append({**_when(entry.get("at")), "who": _cut(entry.get("name") or entry.get("by") or "Unknown"),
+                        "what": what})
+    return changes
+
+
+# --- the page ----------------------------------------------------------------------
+async def _overview(request: Request) -> dict:
+    core = await redis_store.get_json(redis_store.key(admin_protocol.CORE))
+    stored = await settings_store.read()
+    servers = await _servers()
+    never = core is None and not stored.globals and not stored.chart
+    listed = sorted(servers.values(), key=lambda server: server["name"].casefold())
+    live = None
+    if core is not None:
+        started = _when(core.get("started"))
+        heard = _number(core.get("at"))
+        live = {
+            "version": _cut(core.get("version") or "dev"),
+            "started": started,
+            "heard": None if heard is None else max(0, int(redis_store.now() - heard)),
+            "tiles": _tiles(core),
+            "servers": listed[:SERVERS_SHOWN],
+            "more": max(0, len(listed) - SERVERS_SHOWN),
+        }
+    # The top bar's words for a silent bot, so the two never differ.
+    bot = getattr(request.state, "bot", None) or {}
+    return {
+        "live": live,
+        "never": never,
+        "silent": bot.get("text") or "The bot has not reported in. Changes are saved and apply when it is back.",
+        "warnings": _warnings(core, stored, settings_store.rows(stored), servers),
+        "changes": await _changes(servers),
+    }
+
+
+@router.get("/")
+async def overview(request: Request, user: User = Depends(require("overview.read"))):
+    return render(request, "overview.html", title="Overview", **await _overview(request))
+
+
+@router.get("/overview/live")
+async def overview_live(request: Request, user: User = Depends(require("overview.read", poll=True))):
+    return render(request, "partials/overview_live.html", **await _overview(request))

@@ -90,7 +90,7 @@ These were settled before writing the plan.
 | Memories | Operators may read and delete them. Every read is written to the audit log. |
 | Scout limits | Stay fixed in code. They are not settings and the dashboard does not show them. |
 | Spend limits | No ceiling. An operator may raise a workflow's cost and token limits, or switch them off. |
-| Redis password | Not required. The chart offers one; the dashboard warns when there is none. |
+| Redis password | Required when the dashboard is on, unless waived with `redis.allowNoPassword` (changed 2026-12-30: the check of section 5.4 showed a workspace container can reach Redis). Optional with the dashboard off. The dashboard warns when there is none. |
 | Feature switches | A feature can be switched off for the whole bot or for one server. A server can ask for a feature that is off globally, and an operator must approve it (section 4.7). |
 | Schedules and rules | The dashboard can pause, resume and delete them. It cannot edit them. |
 | Notices in Discord | None. What an operator does in the dashboard posts nothing in the server. |
@@ -459,8 +459,11 @@ too.
 3. If the id is in `dashboard.admins`, a session is created. If not, the page says the account has
    no access, and the attempt is written to the audit log.
 
-PKCE (`S256`) is added on top of `state` if Discord accepts it for this flow. Check Discord's
-current OAuth documentation when building; `state` plus the client secret is the required part.
+PKCE (`S256`) is used on top of `state`. Checked when phase 2 was built (2026-12-30): Discord's
+OAuth2 documentation says it supports PKCE with the authorization code grant, accepts only `S256`,
+and still wants the verifier when the client also sends its secret. The dashboard sends both. The
+`state` is also set as a short-lived cookie, so a sign-in only finishes in the browser that
+started it.
 
 ### 5.2 Sessions
 
@@ -486,7 +489,7 @@ admins, later means changing that function and not every page.
 | Script injection | Jinja auto-escaping everywhere. Text from Discord (names, skills, memories, schedule actions, requests) is always shown as text, never as HTML or Markdown. A strict Content-Security-Policy: scripts and styles only from the dashboard itself, no inline script, HTMX served locally with `allowEval` off. |
 | Clickjacking | `frame-ancestors 'none'`. |
 | Stolen or sniffed session | TLS at the ingress, HSTS, `Secure` cookies, short idle timeout, sessions that can be revoked. |
-| Login abuse | Rate limits on `/login` and `/auth/callback`, counted in Redis: per client address when `dashboard.trustedProxies` is set, and per Discord id once the callback knows it. With no trusted proxies every visitor looks like the ingress, so only a high overall limit applies, or one visitor could lock the operators out; the chart's notes say to set the proxies. Unknown accounts get the same plain page. |
+| Login abuse | Rate limits on `/login` and `/auth/callback`, counted in Redis: per client address when `dashboard.trustedProxies` is set, and per Discord id once the callback knows it. With no trusted proxies every visitor looks like the ingress, so only a high overall limit applies, or one visitor could lock the operators out; the chart's notes say to set the proxies. Requests to Discord's token endpoint stop for as long as Discord says after it answers 429 (and have an overall limit as a backstop), so a flood of callbacks cannot get the address blocked by Discord. The limits make locking the operators out expensive, not impossible: a flood from hundreds of addresses stops new sign-ins while it lasts, and existing sessions keep working. Unknown accounts get the same plain page. |
 | A flooded audit log | Refused sign-ins go to their own short list, limited per Discord id, so they cannot push real changes out of the audit log. |
 | Host-header and redirect tricks | The external address comes only from `dashboard.baseUrl`, never from the request. `next=` after login accepts only a local path. Forwarded headers are trusted only from `dashboard.trustedProxies`. |
 | Cached private pages | `Cache-Control: no-store` on every signed-in page. |
@@ -509,7 +512,9 @@ edit what the bot reads. Three things follow, and all three are part of the plan
    This is worth fixing whether or not the dashboard is built, and it goes in phase 1.
 2. **Redis can have a password** (`redis.password` / `redis.existingSecret`, read by core and the
    dashboard as `REDIS_PASSWORD`), and a NetworkPolicy lets only core and the dashboard reach it.
-   By decision the password is not required. The Overview warns when there is none, and
+   With the dashboard on, the chart refuses to render without one unless `redis.allowNoPassword`
+   is set (first the password was optional; the check in point 3 changed that). The Overview
+   warns when there is none, and
    `docs/admin.md` recommends one for a dashboard on the public internet.
 3. **Check what the workspace containers can reach.** They run on the node's Docker network, not
    in a pod, so a pod NetworkPolicy may not cover them. If one can reach Redis, a Discord user who
@@ -623,9 +628,9 @@ For anything only the core process can do, the dashboard adds an entry to a Redi
 
 Core reads the stream in one background task and answers by writing
 `dcb:admin:v1:<instance>:result:<id>` (kept 5 minutes). The page polls for the result for up to
-15 seconds and then shows it: "Stopped", "It had already finished", or "The bot did not answer".
-Core drops a command older than those same 15 seconds, so "did not answer" always means the
-command was not and will not be carried out.
+26 seconds and then shows it: "Stopped", "It had already finished", or "The bot did not answer".
+Core drops a command older than 15 seconds and gives its handler 10 seconds, so after 26
+seconds "did not answer" always means the action did not happen and will not happen later.
 
 | Command | Does |
 |---|---|
@@ -816,8 +821,12 @@ dashboard:
   affinity: {}
 
 redis:
-  password: ""             # optional; recommended when the dashboard is public
+  password: ""             # required with the dashboard on, recommended always
   existingSecret: ""       # key REDIS_PASSWORD
+  allowNoPassword: false   # true = run the dashboard with an open Redis anyway
+  networkPolicy:
+    enabled: true          # rendered only with the dashboard on
+    extraFrom: []          # anything else that must reach this Redis
 ```
 
 How certificates work, for a host new to this: the Ingress names a TLS secret under `tls`. Either
@@ -885,8 +894,9 @@ Also touched:
 - `release.yaml`: a sixth image, `dashboard-<tag>`. Every other image builds from its own folder;
   this one needs `core/classes` too. Do not simply use the repository root as the build context:
   there is no root `.dockerignore`, so `.env` files, the virtual environment and local private data
-  would be sent to the build. Use named build contexts (one for `dashboard/`, one for
-  `core/classes`), or add a root `.dockerignore` that allows only those two folders.
+  would be sent to the build. As built: the context is `dashboard/`, with `core/` as a named
+  build context for its modules and for `requirements.txt`, which pip takes as constraints, so
+  a package the two share is pinned in one place.
 - `verify-artifacts.yaml` (the per-image build and smoke test on a pull request, and `helm lint`,
   the one place helm is installed, so the chart's render checks are tested there), `tests.yaml`,
   `v3-dev-images.yaml` and `.github/dependabot.yml` (a `/dashboard` entry).

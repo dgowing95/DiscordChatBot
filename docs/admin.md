@@ -1,0 +1,244 @@
+# The admin dashboard
+
+A web page for the bot's operators: the bot's limits and feature switches, the block list, and what
+the bot is doing, behind a Discord login. It is its own small service (`dashboard/`), installed by
+the chart when `dashboard.enabled` is true. With it off, nothing about the bot changes.
+
+This guide is for whoever runs the bot. It covers what exists so far: signing in, the Overview, the
+global settings and the blocked users. More pages come with later releases.
+
+## What it can and cannot reach
+
+- The dashboard talks to **Redis** and to **Discord's login**. Nothing else.
+- It has **no bot token, no Docker socket and no LLM keys**. It never talks to Discord as the bot:
+  when it needs something from the bot (a user's name, say), it leaves a request in Redis and the
+  bot answers it.
+- Settings that guard the host stay in the chart and cannot be changed from the dashboard:
+  credentials, hosts and models, the workspace's image and limits, the Redis address.
+- **Whoever can sign in can change how the bot behaves** in every server: its limits, its feature
+  switches and who it ignores. Give access to people you would give the chart to.
+
+## Before you switch it on
+
+You need four things.
+
+1. **A Discord application for the login.** In the Discord developer portal, create a new
+   application (best a separate one made only for this, not the bot's own: a client secret can do
+   more than a login, and this keeps the bot's out of the dashboard). Under OAuth2, copy the
+   **client id** and the **client secret**, and add the redirect
+   `https://<your address>/auth/callback`.
+2. **An address** people will open, with HTTPS (say `https://bot-admin.example.com`), and something
+   that brings that address to the dashboard's Service: an Ingress (the chart can make one), or
+   your own proxy. The chart installs no ingress controller and no certificates.
+3. **The Discord user ids of the operators.** In Discord, turn on Developer Mode, right-click a
+   user, Copy User ID.
+4. **A password for Redis.** The chart will not install the dashboard without one (see "Redis"
+   below for why). Any long random string: `openssl rand -hex 24`.
+
+## Switching it on
+
+```yaml
+dashboard:
+  enabled: true
+  baseUrl: https://bot-admin.example.com      # exactly what the browser shows, no path
+  admins: ["123456789012345678"]              # quoted, or YAML rounds them
+  discord:
+    clientId: "234567890123456789"            # quoted too
+    clientSecret: "..."                       # or existingSecret, below
+  ingress:
+    enabled: true
+    className: nginx
+    hosts:
+      - host: bot-admin.example.com
+        paths: [{path: /, pathType: Prefix}]
+    tls:
+      - secretName: bot-admin-tls
+        hosts: [bot-admin.example.com]
+  trustedProxies: "10.42.3.17/32"             # every proxy in front of it; see "Behind a proxy"
+
+redis:
+  password: "..."                             # required with the dashboard; see "Redis" below
+```
+
+Then:
+
+1. `helm upgrade` (or let your GitOps tool sync).
+2. **Check that Redis and core restarted.** Adding the password changes both pods, so they
+   restart by themselves, and the bot is away for a minute. Nothing stored is lost: the password
+   does not touch the data. If the dashboard says the bot is not reporting, restart core:
+   `kubectl rollout restart deploy/<release>-core-deployment -n <namespace>`.
+   (A later change of the password alone restarts nothing: restart Redis, core and the dashboard
+   together then.)
+3. Open the address and sign in with Discord.
+
+The chart refuses to render when something is missing or unsafe (no address, an address that is not
+HTTPS, no operators, an id that is not quoted, no client secret, no Redis password), and says which.
+
+To keep the client secret out of your values, make a Secret yourself with the key
+`DASHBOARD_DISCORD_CLIENT_SECRET` and name it in `dashboard.existingSecret`.
+
+### What happens to the chart's settings
+
+On its first start with the dashboard on, the bot copies the chart's value of every managed setting
+into Redis. From then on **the stored value is what the bot uses**, and the chart's value is only
+where a setting started.
+
+- **Changing a managed setting in the chart no longer changes the bot.** This includes
+  `blockedUserIds`: add someone there and they are not blocked until you apply it. The dashboard
+  shows "chart changed" on the setting and on the Overview, and the **Chart changes** panel lets
+  you choose, for each one or for all: **Apply** (take the chart's value) or **Keep mine**.
+- **Use chart value** on a setting copies the chart's current value in, once.
+- A setting a later release adds is copied in at the bot's next start, like the first time.
+
+`values.yaml` marks every setting the dashboard manages. Everything else is changed in the chart,
+as before.
+
+### Switching it off again
+
+Set `dashboard.enabled: false`, upgrade, and restart core. The bot reads the chart's values again,
+exactly as before the dashboard. The stored values stay in Redis and are used again if you switch
+it back on.
+
+## Signing in and out
+
+- **Sign in with Discord.** The dashboard asks Discord only who you are. If your id is in
+  `dashboard.admins` you are in; anyone else sees a plain page saying the account has no access,
+  and the attempt is recorded.
+- A session ends after 12 hours without use, and after 7 days whatever happens
+  (`dashboard.session.idleMinutes` / `maxHours`). **Sign out** ends it at once.
+- **Removing someone** from `dashboard.admins` (and upgrading) ends their access at their next
+  click. There is nothing else to revoke.
+
+## The pages
+
+### Overview
+
+Whether the bot is running and what version, how many servers it is in, what is waiting on its
+queue, and how busy the brain and the LLM server are. Below that, what needs your attention:
+
+| Warning | What to do |
+|---|---|
+| Settings saved but waiting for a restart | Restart core when it suits you |
+| The chart's value changed | Open Global settings and choose Apply or Keep mine |
+| A stored value is not valid | Fix it on Global settings; until then the bot uses the chart's value or its default |
+| The content guard is off | Turn it back on unless you meant it: searches, links and pictures are unchecked |
+| Redis has no password | Set `redis.password` (see "Redis" below) |
+| The bot is not reporting | Changes are still saved, and apply when it is back |
+
+The last few changes made in the dashboard are listed at the bottom.
+
+### Global settings
+
+Every setting the dashboard manages, in groups, with its plain name, the variable's name, and where
+its current value comes from (set here and by whom, from the chart, or the bot's default).
+
+- **Save** changes one setting. A value outside its allowed range is refused with the reason.
+- A row shows the value the bot is running with, even when that is a chart value the dashboard
+  could not store itself (the row says so).
+- Each setting says **when a change applies**: at once, to work started after it, to the next voice
+  call, or after a restart of core.
+- If someone else changed the same setting while you had the page open, your save is refused and
+  the page shows their value: nothing is overwritten silently.
+- **Use chart value** copies the chart's current value in. It does not make the setting follow
+  the chart afterwards.
+- The **chart changes** panel appears when the chart's value moved for settings you had set here.
+- **Export** downloads the stored values as JSON. **Import** reads such a file, shows what would
+  change and what it refuses, and changes nothing until you confirm. It applies only what the
+  preview showed: if someone changed a setting in between, that one is left alone and you are
+  told.
+- Anything that would **unblock** someone as a side effect (an import, or applying a changed
+  chart list) names who, and asks first.
+- A feature with its own pods (voice calls, pictures) can only be switched on here if the chart
+  installed it.
+- Turning the **content guard** off asks you to confirm, and the Overview warns for as long as it
+  is off.
+
+### Blocked users
+
+The users the bot ignores completely, in every server, without ever telling them. Add one by
+Discord user id, with a note saying why; remove one with the button on its row. A change applies
+within seconds, and no restart is needed. Names are looked up by the bot and may take a moment to
+appear.
+
+A block list that was edited by hand in Redis into something that is not a list of ids is never
+applied: the bot keeps the list it had. The page shows what is stored and offers no changes until
+it is fixed, by hand or by importing a settings file on the Global settings page.
+
+## The record of changes
+
+Every change made in the dashboard is recorded with who made it, when, and the old and new value:
+in Redis (the newest ten thousand or so) and as a line in the dashboard pod's log, so your log
+collector has it too:
+
+```
+kubectl logs deploy/<release>-dashboard-deployment -n <namespace> | grep audit
+```
+
+Refused sign-ins are kept in a short list of their own, so a flood of them cannot push real changes
+out.
+
+## Redis
+
+Redis is where the settings live, so **whoever can write to Redis can change them** without
+signing in to anything.
+
+- **A password is required with the dashboard on** (`redis.password`, or `redis.existingSecret`
+  with the key `REDIS_PASSWORD`), and worth setting even without it: the same Redis holds the
+  bot's memories, skills and schedules. Core and the dashboard both use it. After changing it,
+  restart Redis, core and the dashboard together. `redis.allowNoPassword: true` installs the
+  dashboard on an open Redis anyway; the Overview then warns for as long as it is open.
+- With the dashboard on, the chart adds a NetworkPolicy that lets only core and the dashboard reach
+  the Redis pod (`redis.networkPolicy.enabled`). It does nothing unless your cluster's network
+  plugin enforces NetworkPolicy. Anything else you had pointing at this Redis (another release, a
+  backup job) is cut off until you list it in `redis.networkPolicy.extraFrom`.
+- **The brain's workspaces can reach Redis.** They are not pods: they are containers on the node's
+  own Docker network. Checked on a real cluster (2026-12-30, with no NetworkPolicy on Redis): a
+  container started the way a workspace is could open a connection to Redis, both at its Service
+  address and at the pod's own. So a Discord user who talks the brain into running a command can
+  reach an open Redis. A pod NetworkPolicy does not reliably stop this either: on many network
+  plugins a Docker container's traffic looks like the node's own and is let through.
+  **The password is what closes it**: a workspace never has it. Set one before you rely on the
+  dashboard's login to protect the settings.
+- With a password, `redis-cli` needs it too (`REDISCLI_AUTH=... redis-cli`).
+
+## Behind a proxy
+
+- `dashboard.trustedProxies` lists the addresses whose `X-Forwarded-For` the dashboard believes.
+  **List every proxy between the visitor and the dashboard**: the ingress controller's pods, and
+  a CDN's address ranges if one is in front. Use the narrowest ranges that cover them.
+  - With none listed, every visitor looks like the proxy, and the sign-in limits count everyone
+    together.
+  - With a CDN in front and only the ingress listed, everyone coming through one CDN edge shares
+    one small limit, and a few dozen requests from a stranger keep you from signing in.
+  - With a range wider than the proxies themselves (a whole pod network, say), a visitor may be
+    able to choose the address the dashboard sees, which dodges the limits and puts a false
+    address in the record of changes.
+- `dashboard.networkPolicy.ingressFrom` says which pods may reach the dashboard. Empty means any
+  pod in the cluster. An ingress controller on the node's network, or a NodePort or LoadBalancer
+  Service, needs an `ipBlock` entry there.
+- A Redis outside the chart needs an entry in `dashboard.networkPolicy.extraEgress`.
+- The dashboard only works at the root of its address (`https://bot-admin.example.com/`), not
+  under a path.
+
+## Running it locally
+
+`docker compose up -d redis dashboard` starts it on <http://localhost:8010>, published on this
+machine only. Locally there is no Discord login: `DASHBOARD_DEV_LOGIN` signs you in as the id it
+names. The dashboard refuses to start with that set unless its address is a localhost one, and it
+is never in the chart.
+
+For the bot to use what you save there, give core `DASHBOARD_ENABLED=1` in your env file and
+restart it.
+
+## When something is wrong
+
+| What you see | Why, and what to do |
+|---|---|
+| The pod does not start | Its log's last line says which setting is missing or refused |
+| "This account has no access" | Your Discord id is not in `dashboard.admins` (quoted?) |
+| Discord says the redirect is invalid | Add `<baseUrl>/auth/callback` to the login application, exactly |
+| Signed out straight after signing in | The address in the browser is not `dashboard.baseUrl`, or it is not HTTPS |
+| "The bot is not reporting" | Core is down, was not restarted after the switch, or cannot reach Redis |
+| Saved, but the bot did not change | Look at when the setting applies; a restart one waits for core's next start |
+| Core exits at startup after a change made with `redis-cli` | A settings key must stay a hash: `HSET`, never `SET`. Delete the key you made and restart core |
+| Everything was reset to the chart's values | Redis lost its data. The dashboard refuses to save into an emptied store: restart core, which copies the chart's values in again |

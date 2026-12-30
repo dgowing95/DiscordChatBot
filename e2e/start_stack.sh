@@ -3,16 +3,17 @@
 # e2e/run_checks.py. Each runs in the background, logging to e2e/logs/, and
 # e2e/stop_stack.sh stops them. Linux only (the CI runner).
 #
-# Started here: Redis (empty, local), the speech service, the voice sidecar,
-# core itself and, with E2E_LOCAL_DIFFUSION=1 (what CI always uses), the PR's
-# image service on the CPU with a tiny model. The LLM is the real one at
+# Started here: Redis (empty, local, with a password made for the run), the
+# speech service, the voice sidecar, the admin dashboard, core itself and, with
+# E2E_LOCAL_DIFFUSION=1 (what CI always uses), the PR's image service on the
+# CPU with a tiny model. The LLM is the real one at
 # E2E_LLM_HOST; an image service of your own can be given as
 # E2E_DIFFUSION_URL instead of the local one.
 #
 # Required: E2E_DISCORD_TOKEN, E2E_LLM_HOST, E2E_MODEL, and E2E_DIFFUSION_URL
 # unless E2E_LOCAL_DIFFUSION=1.
-# Optional: CORE_PYTHON / SPEECH_PYTHON / DIFFUSION_PYTHON (interpreters for
-# each service's venv; default python3), E2E_CACHE (model + package caches),
+# Optional: CORE_PYTHON / SPEECH_PYTHON / DIFFUSION_PYTHON / DASHBOARD_PYTHON
+# (interpreters for each service's venv; default python3), E2E_CACHE (model + package caches),
 # E2E_TINY_IMAGE_MODEL, E2E_LLM_API_KEY (for an LLM that checks a key, such
 # as a hosted API or Strata; empty = core's placeholder),
 # E2E_LLM_EXTRA_HEADERS (core's LLM_EXTRA_HEADERS: name=value,... sent with
@@ -40,6 +41,12 @@ fi
 DISCORD_TOKEN_VALUE="$E2E_DISCORD_TOKEN"
 LLM_API_KEY_VALUE="${E2E_LLM_API_KEY:-}"
 unset E2E_DISCORD_TOKEN E2E_WEBHOOK_URL E2E_VOICE_CHANNEL_ID E2E_LLM_API_KEY
+# Redis has a password, so that core's and the dashboard's REDIS_PASSWORD are
+# exercised. A new one each run, given to those two only; run_checks.py and
+# stop_stack.sh read it from the file. Never printed.
+unset REDIS_PASSWORD
+REDIS_PASSWORD_VALUE=$(openssl rand -hex 16)
+(umask 077; printf '%s' "$REDIS_PASSWORD_VALUE" > "$WORK/redis-password")
 
 # start NAME DIR COMMAND...: run in the background, log to logs/NAME.log.
 start() {
@@ -73,9 +80,23 @@ venv() {  # venv NAME PYTHON REQUIREMENTS...
 # -- Redis: empty for every run, on loopback only
 if ! command -v redis-server > /dev/null; then
   sudo apt-get update -qq && sudo apt-get install -y -qq redis-server > /dev/null
+  # The package starts a service of its own on 6379, with no password.
+  sudo systemctl stop redis-server 2> /dev/null || true
 fi
 redis-server --port 6379 --bind 127.0.0.1 --save "" --appendonly no \
-  --daemonize yes --logfile "$LOGS/redis.log"
+  --requirepass "$REDIS_PASSWORD_VALUE" --daemonize yes --logfile "$LOGS/redis.log"
+# A server already on the port would keep ours from starting, and the run
+# would use that one: check the one answering is ours.
+deadline=$((SECONDS + 30))
+until REDISCLI_AUTH="$REDIS_PASSWORD_VALUE" redis-cli -h 127.0.0.1 ping 2>&1 | grep -qx PONG \
+  && redis-cli -h 127.0.0.1 ping 2>&1 | grep -q NOAUTH; do
+  if [ $SECONDS -ge $deadline ]; then
+    echo "Redis with this run's password is not answering on 127.0.0.1:6379" >&2
+    tail -n 20 "$LOGS/redis.log" >&2 || true
+    exit 1
+  fi
+  sleep 1
+done
 
 # -- Speech service (speech-to-text and text-to-speech, CPU)
 venv speech "${SPEECH_PYTHON:-python3}" -r "$ROOT/speechservice/requirements.txt"
@@ -103,6 +124,21 @@ if [ "${E2E_LOCAL_DIFFUSION:-0}" = 1 ]; then
   DIFFUSION_URL=http://127.0.0.1:8001
 fi
 
+# -- Admin dashboard: run from the repository root, with core/ on the path for
+# `classes.X`. It signs in with the dev login (a made-up id; localhost only), so
+# no secret is needed. Same Redis and instance label as core.
+venv dashboard "${DASHBOARD_PYTHON:-python3}" -r "$ROOT/dashboard/requirements.txt" \
+  -c "$ROOT/core/requirements.txt"
+(
+  export REDIS_PASSWORD="$REDIS_PASSWORD_VALUE"
+  export REDIS_HOST=127.0.0.1 WORKSPACE_INSTANCE=e2e PYTHONPATH="$ROOT:$ROOT/core"
+  export DASHBOARD_BASE_URL=http://127.0.0.1:8010
+  export DASHBOARD_ADMINS=123456789012345678 DASHBOARD_DEV_LOGIN=123456789012345678
+  start dashboard "$ROOT" "$WORK/dashboard/bin/python" -m uvicorn dashboard.app:app \
+    --host 127.0.0.1 --port 8010 --no-proxy-headers
+)
+wait_http dashboard http://127.0.0.1:8010/healthz 60
+
 # -- Core: the bot itself, with the PR's code and dependencies
 venv core "${CORE_PYTHON:-python3}" -r "$ROOT/core/requirements.txt"
 wait_http speech http://127.0.0.1:8002/health 900
@@ -114,7 +150,11 @@ fi
   # Nobody is in the voice channel during a test, so the idle leave must
   # outlast the whole voice case.
   export DISCORD_TOKEN="$DISCORD_TOKEN_VALUE"
-  export REDIS_HOST=127.0.0.1
+  export REDIS_HOST=127.0.0.1 REDIS_PASSWORD="$REDIS_PASSWORD_VALUE"
+  # No DASHBOARD_ENABLED: the checks run with the dashboard off, which is how
+  # a bot runs unless the chart switches it on. restart_core.sh starts core
+  # again with it on for the one check that saves a setting.
+  unset DASHBOARD_ENABLED
   # Settings v3 renamed or removed make core refuse to start
   # (classes/settings_check.py), so none may leak in from the runner's
   # environment. The list comes from core itself, so it never drifts.
@@ -148,6 +188,9 @@ fi
   export VOICE_ENABLED=1 VOICE_DEV_INJECT=1 VOICE_DEBUG=1 VOICE_IDLE_LEAVE_SECONDS=1800
   export VOICE_BRIDGE_URL=ws://127.0.0.1:8765 VOICE_BRIDGE_TOKEN="$BRIDGE_TOKEN"
   export SPEECH_URL=http://127.0.0.1:8002
+  # For restart_core.sh: this environment, credentials included, so only its
+  # owner may read it. stop_stack.sh deletes it.
+  (umask 077; export -p > "$WORK/core-env")
   start core "$ROOT/core" "$WORK/core/bin/python" -W ignore -u main.py
 )
 echo "Stack started; logs in $LOGS"

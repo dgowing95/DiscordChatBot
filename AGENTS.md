@@ -39,6 +39,9 @@ core/                    # the bot (what runs in production)
     settings_registry.py   # P the settings that can be stored in Redis: kind, bounds, scope, when a change applies; CHART_ONLY
     runtime_settings.py    # P which value of a setting wins (server, global, env var): env(), current_guild
     settings_sync.py       # loads stored settings from Redis, reloads on change, takes over from the chart, on-change hooks
+    admin_protocol.py      # P what core and the dashboard agree on: Redis keys, the status JSON, the command list and its checks
+    admin_status.py        # what core tells the dashboard: its state every 10 s, its servers, user names
+    admin_commands.py      # the dashboard's commands: read from a Redis stream, checked, run, answered
     metrics.py             # P Prometheus metrics and the /metrics server
     common.py              # shared Discord helpers (QuietChannel, send_with_files)
     card_kit.py            # P the bot's cards: colours, blocks, splitting, markdown safety, readback
@@ -120,6 +123,18 @@ core/                    # the bot (what runs in production)
     voice_commands.py      # /voice
   tests/                 # pytest suite (see Testing)
   Dockerfile, requirements.txt, requirements-dev.txt
+dashboard/               # the admin dashboard: a web service of its own (runtime item 15; docs/admin.md)
+  app.py                 # the FastAPI app: security headers, CSRF, errors, render(), /healthz
+  config.py              # P its settings (DASHBOARD_*), and the checks that stop it starting unsafely
+  auth.py                # Discord login, sessions, require() / can(), sign-in limits, the dev login
+  audit.py               # the record of changes: a Redis stream and the same line in the log
+  commands.py            # asks core to do something (the command stream) and waits for the answer
+  redis_store.py         # its Redis client and key names
+  settings_store.py      # the one place it reads and writes stored settings
+  views/                 # one module per page: overview, global_settings, blocked
+  templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
+  tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
+  Dockerfile, requirements.txt
 diffusionservice/        # image service (FastAPI + diffusers, one image at a time);
                          #   generation_params.py is its pure, tested half
 browserservice/          # headless Chromium for fetch_url; egress_proxy.py and
@@ -129,9 +144,10 @@ speechservice/           # speech-to-text (faster-whisper) and text-to-speech (K
 voicesidecar/            # Node: Discord voice I/O (@discordjs/voice, DAVE); README has the protocol
 docs/                    # user guides (automations, events, voice) and upgrading-to-v3.md;
                          #   cards.md is for developers: how to build and extend the bot's cards;
-                         #   admin-plan.md, admin-settings.md, admin-progress.md: the admin dashboard,
-                         #   built one phase per pull request (start at admin-plan.md's "How to work on this");
-                         #   runtime item 14 is what exists of it so far
+                         #   admin.md is the dashboard's guide for whoever runs the bot;
+                         #   admin-plan.md, admin-settings.md, admin-progress.md: how it is being built,
+                         #   one phase per pull request (start at admin-plan.md's "How to work on this");
+                         #   runtime items 14 and 15 are what exists of it so far
 e2e/                     # end-to-end CI (README.md there)
 charts/dis-ai-bot/       # Helm chart: credentials in templates/secret.yaml, the rest in
                          #   configmap.yaml; llm.engine picks llamacpp.yaml (default) or strata.yaml
@@ -545,8 +561,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 14. **Stored settings** (off unless `DASHBOARD_ENABLED`; the plan is `docs/admin-plan.md`, section 4,
     and `docs/admin-progress.md` says what is built). The limits and feature switches listed in
     `settings_registry.py` can be stored in Redis, for the whole bot or for one server, and then win
-    over the env vars. There is no dashboard yet: a value is changed by hand (the commands are in
-    `settings_sync.py`'s docstring).
+    over the env vars. They are changed in the dashboard (runtime item 15), or by hand (the commands
+    are in `settings_sync.py`'s docstring).
 
     | Concern | Where it lives |
     |---|---|
@@ -600,6 +616,86 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     - **A new setting** goes in `settings_registry.SETTINGS` (with its row in
       `docs/admin-settings.md` and bounds no looser than its parser's) or in `CHART_ONLY` with the
       reason. `settings_registry_tests.py` fails until it is in one of them.
+
+15. **The admin dashboard** (`dashboard/`, `docs/admin.md` for whoever runs it; installed by the
+    chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
+    own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
+    Discord login, the Overview, Global settings and Blocked users (`docs/admin-progress.md` says
+    what is built and what comes next).
+
+    | Concern | Where it lives |
+    |---|---|
+    | Its settings, and what stops it starting | `dashboard/config.py` |
+    | The app: headers, CSRF, errors, `render()` | `dashboard/app.py` |
+    | Login, sessions, `require()` / `can()`, sign-in limits | `dashboard/auth.py` |
+    | Reading and writing stored settings | `dashboard/settings_store.py` |
+    | The record of changes | `dashboard/audit.py` |
+    | Asking core to do something | `dashboard/commands.py`; core's side: `admin_commands.py` |
+    | What core tells it | `admin_status.py` |
+    | Everything the two agree on (keys, JSON shapes, the command list) | `admin_protocol.py` (pure) |
+    | Chart | `templates/dashboard*.yaml`, `redis.yaml`; render checks in `.github/scripts/check_chart.py` |
+
+    - **It talks to Redis and to Discord's login, nothing else.** No bot token, no Docker socket, no
+      LLM key, and none of the bot's runtime in its image: it imports only pure modules from
+      `core/classes` (plus `redis_client`), and `dashboard_boundary_tests.py` fails when anything
+      it reaches imports `discord`, `agents`, `docker` or `openai`. Its modules are imported as
+      `dashboard.X`, and none may share a name with a module in `core/classes`.
+    - **Redis is the trust boundary.** Whoever can write to it can change settings and send
+      commands, so core checks everything it reads from there (`settings_registry.parse`, the
+      workspace label check of runtime item 7, `admin_protocol.validate`), and the dashboard never
+      trusts a stored value as HTML: every page escapes, and nothing uses `|safe`.
+    - **Login** (`auth.py`): Discord's authorization-code flow with `state` (used once, and tied to
+      the browser by a cookie) and PKCE; only the user's id, name and avatar are kept. A session is
+      a random id in a `__Host-` cookie whose SHA-256 is the Redis key, so reading Redis gives
+      nobody a session. `DASHBOARD_ADMINS` is checked on every request. `DASHBOARD_DEV_LOGIN`
+      (compose and E2E) is refused off localhost.
+    - **Every route calls `require(action)`**, which ends in the one `can(user, action, guild_id)`;
+      `dashboard_routes_tests.py` walks the app and fails for a route without it. A route HTMX asks
+      on a timer takes `poll=True`, or an open tab would never reach the idle timeout.
+    - **Every request that changes something** needs the session's CSRF token (HTMX sends it as a
+      header, a plain form as a field) and an `Origin` that is the configured base URL. A
+      signed-out one is refused before its body is read, and no body may pass 2 MiB (`app.Guard`).
+      The address always comes from `DASHBOARD_BASE_URL`, never from the request (so
+      `redirect_slashes` is off: FastAPI builds that redirect from the `Host` header).
+    - **Sign-in limits** (`auth.sign_in_allowed`) must never let one address lock the operators
+      out (a flood from hundreds still can, for new sign-ins only; sessions keep working): a per-address limit only for a public address the proxy really passed on (IPv6 by its
+      /64), else one high limit for everyone; the callback is counted only after its `state` was
+      accepted. Requests to Discord's token endpoint pause after a 429 from it (its own answer
+      says for how long), so a flood cannot get the address blocked there; a 429 for one
+      visitor's own token pauses nobody else.
+    - **The CSP allows nothing inline**: no `<script>` or `style=` in a template, no `hx-on`
+      (htmx's eval is off). Styles go in `static/app.css`, behaviour is HTMX attributes.
+    - **Settings are changed only through `settings_store.py`**: checked by the registry, stored in
+      its canonical form, written with the origin in one atomic step that also refuses a save made
+      from a stale page, then `rev` is raised and `changed` published, which is what core's
+      `settings_sync` waits for. It refuses to save into a store that has lost its values (core
+      would load the one field and drop the rest to the chart's). **A confirming post acts only on
+      what its page showed**: an import and the chart changes' "Apply" / "Keep mine" take the
+      names, stored values and chart values the form carries (`had_`, `expected_`, `had_chart_`, `chart_`), and
+      anything changed meanwhile is a conflict, never applied. Removing ids from the block list
+      as a side effect needs its own tick (`confirm_unblock`, whose value is those ids). Every
+      change is audited, one entry per thing the operator did. A row shows what core runs with (`resolved()`, core's own
+      resolution with the `chart` hash as the env step), not what the registry would accept.
+    - **What core tells it** (`admin_status.py`, only with `DASHBOARD_ENABLED`): the `core` key
+      every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
+      stored values it refused), the `guilds` hash (on ready and on join / leave / rename) and
+      names in `users`. A missing `core` key is how the dashboard knows the bot is down.
+    - **Commands** (`admin_commands.py`): the dashboard adds to a Redis stream, core reads only
+      what arrives after it started, drops anything older than 15 s (a command never runs late),
+      checks it against `admin_protocol.COMMANDS_ALLOWED`, runs one at a time (10 s each) and
+      writes the result under the command's id for 5 minutes. The dashboard waits 26 s, the sum,
+      so "the bot did not answer" means it will not happen later. So far only `user.lookup`. **A new command**
+      goes in `COMMANDS_ALLOWED` with its argument check, gets a handler in `main.py`, and the
+      page that sends it writes the audit entry.
+    - **The image** is built from `dashboard/` with `core/` as a named build context (its modules,
+      and `requirements.txt` as pip constraints), never from the repository root (which holds
+      `.env` files). `release.yaml`'s job and `verify-artifacts.yaml`'s must stay the same build.
+      **`core/requirements.txt` is the one pin of every package the two share**: the dashboard's
+      file names them bare and pins only what core does not have, so a Dependabot bump in `/core`
+      reaches the dashboard's image with no second edit (`dashboard_boundary_tests.py` keeps the
+      two files in that shape).
+    - **Tests**: `dashboard/tests/dashboard_*_tests.py`, run by the same bare `pytest` against a
+      fake Redis (`fake_redis.py`) and Starlette's test client; the `client` fixture is signed in.
 
 ### What's New notes (write these in every feature PR)
 
@@ -708,7 +804,8 @@ with the reason. Defaults are in brackets.
 | Var | Purpose |
 |---|---|
 | `DISCORD_TOKEN` | required; bot token. Chart: `discordToken`, or bring your own Secret via `existingSecret` (keys = env var names: `DISCORD_TOKEN`, `LLM_API_KEY`, `CONTENT_GUARD_API_KEY`, `BRAIN_LLM_API_KEY`, `IMAGE_PROMPT_LLM_API_KEY`, `IMAGE_REVIEW_LLM_API_KEY`, `RESEARCH_LLM_API_KEY`, `PERSONA_LLM_API_KEY`); `llamacpp.existingSecret` does the same for `HF_TOKEN` |
-| `REDIS_HOST` | required; Redis host |
+| `REDIS_HOST` | required; Redis host, read by core and the dashboard. Chart: `redisHost`, empty = this release's own Redis (`<release>-redis-service.<namespace>.svc.cluster.local`) |
+| `REDIS_PASSWORD` | Redis's password, read by core and the dashboard; unset or empty = no AUTH, exactly as before. A credential, never a stored setting. Chart: `redis.password` / `redis.existingSecret` (key `REDIS_PASSWORD`) |
 | `LLM_HOST` | the bot's own LLM server (core appends `/v1`), every role's fallback. Compose: the `llamacpp` service (:8081) or `http://strata:8080`. Chart: `llm.host`, empty = the in-cluster service of `llm.engine` [`http://llamacpp:8080`] |
 | `LLM_API_KEY` | that server's key: a placeholder for llama.cpp (no auth, but the client needs one); the real key for Strata, which checks it (chart: `strata.apiKey` / `strata.existingSecret`, key `STRATA_API_KEY`; compose gives `strata` the same value). Chart: `llm.apiKey` for a server outside the chart |
 | `LLM_EXTRA_HEADERS` | comma-separated `name=value` headers on every request to `LLM_HOST` (none), e.g. OpenCode Go's required `x-opencode-session` (E2E sets one per run). Never sent to another host; `Authorization` is skipped |
@@ -797,7 +894,13 @@ with the reason. Defaults are in brackets.
 | `WORKSPACE_JOB_RETENTION_HOURS` | job folders older than this are deleted before each save [72]. Chart: `brain.workspace.jobRetentionHours` |
 | `WORKSPACE_MEMORY_LIMIT` / `WORKSPACE_CPU_LIMIT` / `WORKSPACE_PIDS_LIMIT` | per container: memory (`4g`; swap capped the same), CPUs, processes [512; 0 = none]; empty = no cap. Outside Kubernetes accounting. Chart: `brain.workspace.memoryLimit` / `cpuLimit` / `pidsLimit` |
 | `WORKSPACE_INSTANCE` | label on this bot's containers, so two bots on one daemon never remove each other's [`dcb-dev`]. The chart sets `<namespace>-<release name>` |
-| `DASHBOARD_ENABLED` | `1` makes core load the managed settings (`settings_registry.py`) from Redis, where they then win over the env vars; each env value is copied in once as the starting value (runtime item 14). Unset = env vars only, exactly as before [off]. Not in the chart yet: the dashboard itself comes in a later release, and until then a value is changed with `redis-cli` (see `settings_sync.py`) |
+| `DASHBOARD_ENABLED` | `1` makes core load the managed settings (`settings_registry.py`) from Redis, where they then win over the env vars; each env value is copied in once as the starting value (runtime item 14). Core then also reports its state and answers the dashboard's commands. Unset = env vars only, exactly as before [off]. Chart: `dashboard.enabled`, which also installs the dashboard (runtime item 15); core needs a restart after the switch |
+| `DASHBOARD_BASE_URL` | dashboard only, required: the address the browser uses for it (`https://bot-admin.example.com`): scheme, host and port only. The Discord redirect, the cookie and the `Origin` check all come from it, never from the request. Must be https unless it is a localhost address. Chart: `dashboard.baseUrl` |
+| `DASHBOARD_ADMINS` | dashboard only, required: comma-separated Discord user ids that may sign in, checked on every request (none = it does not start). Chart: `dashboard.admins`, a list of QUOTED ids |
+| `DASHBOARD_DISCORD_CLIENT_ID` / `DASHBOARD_DISCORD_CLIENT_SECRET` | dashboard only: the Discord application used for the login (best one made only for it, not the bot's); required unless the dev login is set. Chart: `dashboard.discord.clientId` (quoted) / `clientSecret`, or `dashboard.existingSecret` (key `DASHBOARD_DISCORD_CLIENT_SECRET`) |
+| `DASHBOARD_SESSION_IDLE_MINUTES` / `DASHBOARD_SESSION_MAX_HOURS` | dashboard only: a session ends after this long unused [720] and at this age whatever happens [168]. Chart: `dashboard.session.idleMinutes` / `maxHours` |
+| `DASHBOARD_TRUSTED_PROXIES` | dashboard only: networks (CIDRs, comma or space separated) whose `X-Forwarded-For` is believed: the ingress controller's pods (none: every visitor has the connection's address, and sign-in limits count everyone together). Chart: `dashboard.trustedProxies` |
+| `DASHBOARD_DEV_LOGIN` | dashboard only, local testing and E2E, never in the chart: a Discord user id (one of `DASHBOARD_ADMINS`) that `/login` signs in with no Discord round trip. The dashboard does not start with it set unless the base URL is a localhost address, and the login also refuses any other `Host` |
 | `WORKSPACE_PREWARM` | start a server's workspace when the bot is about to answer there [1; 0 = off]. Chart: `brain.workspace.prewarm` |
 | `BRAIN_MODEL` | the brain's model; empty = `LLM_MODEL`. Chart: `brain.model` |
 | `BRAIN_LLM_HOST` | the brain's server (core appends `/v1`), e.g. `https://openrouter.ai/api`; empty = `LLM_HOST`. Chart: `brain.llmHost` |
@@ -842,7 +945,7 @@ with the reason. Defaults are in brackets.
 ## Releasing
 
 - Every push to `main` runs `auto-tag.yaml`, which bumps the highest `vMAJOR.MINOR` tag by one minor and
-  pushes it. That tag push starts `release.yaml` (tests -> five images -> chart -> GitHub release); its
+  pushes it. That tag push starts `release.yaml` (tests -> six images -> chart -> GitHub release); its
   `workflow_dispatch` trigger is only for re-running a release against an existing tag. Dependabot's
   auto-merged PRs are releases like any other.
 - **A new major version** is set by `.github/release-major` (one number; the rule is
@@ -873,7 +976,7 @@ with the reason. Defaults are in brackets.
 
 - **Framework:** `pytest`, configured in `pyproject.toml` at the repo root (`python_files = *_tests.py`,
   plus `testpaths` and `pythonpath`).
-- **Prereq:** a Python 3.14 venv (what CI, the release gate and the core image use) with `pip install -r core/requirements-dev.txt`.
+- **Prereq:** a Python 3.14 venv (what CI, the release gate and the core image use) with `pip install -r core/requirements-dev.txt -r dashboard/requirements.txt` (one call: the dashboard's file takes the versions of what it shares with core from core's pins).
 - **Run** from the repo root, no arguments and no `PYTHONPATH`: `pytest`. This is exactly what CI runs
   (`tests.yaml`, and again as `release.yaml`'s gate), so a new test file is picked up with no list to
   update. ~2500 tests, roughly 45 seconds. A new setting fails it until it has an env-table row, an
@@ -927,10 +1030,15 @@ curl -sS -X POST "$TEST_WEBHOOK_URL" \
 
 ### End-to-end CI (and Dependabot auto-merge)
 
-`.github/workflows/e2e.yaml` runs on every PR touching `core/`, `speechservice/`, `voicesidecar/`,
-`diffusionservice/` or `e2e/`. It starts the PR's bot from source (`e2e/start_stack.sh`) against a real
-LLM and its own CPU image service, and talks to it through a webhook in a private test server
-(`e2e/run_checks.py`). It checks structure (a reply arrived, a fact is in Redis, a PNG was attached),
+`.github/workflows/e2e.yaml` runs on every PR touching `core/`, `dashboard/`, `speechservice/`,
+`voicesidecar/`, `diffusionservice/` or `e2e/`. It starts the PR's bot from source (`e2e/start_stack.sh`)
+against a real LLM and its own CPU image service, and talks to it through a webhook in a private test
+server (`e2e/run_checks.py`). Core runs with the dashboard OFF for every check but the last, since
+that is how a bot runs unless the chart switches it on. The stack runs the dashboard too (dev
+login), and at the end `e2e/restart_core.sh` starts core again with `DASHBOARD_ENABLED=1` for one
+check that saves a setting through it and waits for core to load it. So chat, tools, workflows,
+pictures and voice are never run end to end with stored settings on: that path has the unit tests
+and that one check. When production switches the dashboard on, turn the two around. It checks structure (a reply arrived, a fact is in Redis, a PNG was attached),
 never wording. `e2e/README.md` lists every check; a failure shows in the step summary and the logs are
 in the `e2e-logs` artifact.
 
@@ -959,7 +1067,7 @@ in the `e2e-logs` artifact.
 - **Auto-merge** (`dependabot-auto-merge.yaml`) approves a Dependabot PR and sets it to merge once the
   required checks pass. It is an **allowlist**: patch/minor, ecosystem pip or docker, directory `/core`,
   `/speechservice` or `/voicesidecar`, and ungrouped or the `core-minor` group. Everything else waits for
-  a person (majors, `github_actions`, npm, `/diffusionservice`, `/`, and the `openai` / `huggingface` /
+  a person (majors, `github_actions`, npm, `/diffusionservice`, `/dashboard`, `/`, and the `openai` / `huggingface` /
   `speech` / `voice` groups). A new ecosystem, directory or group stays manual until added there. Only
   Dependabot's own pushes are approved. When `fetch-metadata` reports no update type (single-package
   PRs), it is read from the title, plain numeric versions only, else the PR stays manual.

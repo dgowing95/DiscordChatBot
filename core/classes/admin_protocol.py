@@ -1,0 +1,191 @@
+"""What core and the dashboard say to each other through Redis
+(docs/admin-plan.md, sections 7, 8 and 12). Pure: both sides import it, so a
+key or a field name is written once.
+
+The dashboard never talks to core directly. Core publishes what only it
+knows (its state, the servers' and users' names), the dashboard adds a
+command to a stream for what only core can do, and core answers with a
+result key. Everything is under `dcb:admin:v1:<instance>:`, where
+`<instance>` is WORKSPACE_INSTANCE, as for the settings: two bots on one
+Redis never read each other's.
+
+Core writes none of this, and reads no command, while the dashboard is off.
+"""
+import json
+import math
+import re
+import time
+import uuid
+
+# --- keys ---------------------------------------------------------------------
+CORE = "core"            # string, JSON: core's state. Expires, so a dead core shows.
+GUILDS = "guilds"        # hash: server id -> JSON {name, icon, members}
+USERS = "users"          # hash: user id -> JSON {name, at}
+COMMANDS = "commands"    # stream: what the dashboard asks core to do
+AUDIT = "audit"          # stream: who did what (the dashboard writes it)
+REFUSED = "refused"      # list: refused sign-ins, apart from the audit log
+
+CORE_INTERVAL_SECONDS = 10    # core writes its state this often
+CORE_TTL_SECONDS = 30         # and it expires after this: three missed writes
+COMMAND_MAX_AGE_SECONDS = 15  # an older command is dropped, never carried out late
+# How long core gives one command. The dashboard waits for the two together, so
+# that "did not answer" means the command can no longer run.
+HANDLER_TIMEOUT_SECONDS = 10
+RESULT_TTL_SECONDS = 300
+COMMANDS_MAXLEN = 1000
+AUDIT_MAXLEN = 10000
+REFUSED_MAX = 200
+USER_NAME_TTL_SECONDS = 86400  # a name older than this is asked for again
+
+
+def key(instance: str, part: str) -> str:
+    return f"dcb:admin:v1:{instance}:{part}"
+
+
+def result_key(instance: str, command_id: str) -> str:
+    return key(instance, f"result:{command_id}")
+
+
+def session_key(instance: str, digest: str) -> str:
+    """`digest` is the SHA-256 of the cookie's value: reading Redis gives
+    nobody a session they can use."""
+    return key(instance, f"session:{digest}")
+
+
+def state_key(instance: str, state: str) -> str:
+    return key(instance, f"state:{state}")
+
+
+def rate_key(instance: str, kind: str, who: str) -> str:
+    return key(instance, f"rate:{kind}:{who}")
+
+
+# --- commands -------------------------------------------------------------------
+# [0-9] and fullmatch: \d takes other scripts' digits, and $ a trailing newline.
+_ID_RE = re.compile(r"[1-9][0-9]{4,24}")
+_COMMAND_ID_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def is_command_id(text) -> bool:
+    """Whether `text` can name a result key: it goes into a Redis key, so it
+    is never taken from a stream entry unchecked."""
+    return isinstance(text, str) and bool(_COMMAND_ID_RE.fullmatch(text))
+
+
+def _user_lookup(args: dict) -> dict:
+    user_id = str(args.get("user_id", ""))
+    if not _ID_RE.fullmatch(user_id):
+        raise ValueError("user_id is not a Discord user id")
+    return {"user_id": user_id}
+
+
+# The fixed list. Core refuses any other type, and arguments that do not pass
+# the type's check. A later phase adds its commands here.
+COMMANDS_ALLOWED = {
+    "user.lookup": _user_lookup,
+}
+
+
+def validate(kind: str, args) -> dict:
+    """The checked arguments of a command. Raises ValueError for an unknown
+    type or bad arguments; both sides call it, core because the dashboard is
+    not trusted with more than the list."""
+    check = COMMANDS_ALLOWED.get(kind)
+    if check is None:
+        raise ValueError(f"unknown command {kind!r}"[:80])
+    if not isinstance(args, dict):
+        raise ValueError("arguments must be an object")
+    return check(args)
+
+
+def _asker(by) -> str:
+    """Who asked: a Discord user id, or "" for nobody. Core logs it, so it is
+    never text of any length."""
+    by = str(by)
+    if by and not _ID_RE.fullmatch(by):
+        raise ValueError("by is not a Discord user id")
+    return by
+
+
+def command_fields(kind: str, args: dict, by: str, *, now: float | None = None) -> dict:
+    """The stream entry for a command. Its `id` names the result key."""
+    return {
+        "id": uuid.uuid4().hex,
+        "type": kind,
+        "args": json.dumps(validate(kind, args)),
+        "by": _asker(by),
+        "at": repr(time.time() if now is None else now),
+    }
+
+
+def parse_command(fields: dict, *, now: float | None = None) -> tuple[str, str, dict, str] | None:
+    """(id, type, checked args, by) of a stream entry, or None for one too old
+    to carry out: a cancel sent while core was down must not hit something
+    else after it is back. Raises ValueError for one that does not validate."""
+    command_id = fields.get("id", "")
+    if not is_command_id(command_id):
+        raise ValueError("no command id")
+    try:
+        at = float(fields.get("at", ""))
+    except (TypeError, ValueError):
+        raise ValueError("no time") from None
+    age = (time.time() if now is None else now) - at
+    # A time that is not a number, or well in the future, would never grow
+    # old: it is refused, not waited on. (A few seconds ahead is clock drift.)
+    if not math.isfinite(at) or age < -COMMAND_MAX_AGE_SECONDS:
+        raise ValueError("no time")
+    if age > COMMAND_MAX_AGE_SECONDS:
+        return None
+    try:
+        args = json.loads(fields.get("args") or "{}")
+    except (ValueError, RecursionError):
+        raise ValueError("arguments are not JSON") from None
+    kind = str(fields.get("type", ""))
+    return command_id, kind, validate(kind, args), _asker(fields.get("by", ""))
+
+
+def result(ok: bool, text: str, data: dict | None = None) -> str:
+    return json.dumps({"ok": bool(ok), "text": text, "data": data or {}})
+
+
+# --- what core publishes -----------------------------------------------------------
+def guild_entry(name: str, icon: str | None, members: int | None) -> str:
+    return json.dumps({"name": name, "icon": icon or "", "members": members or 0})
+
+
+def user_entry(name: str, *, now: float | None = None) -> str:
+    return json.dumps({"name": name, "at": time.time() if now is None else now})
+
+
+def _whole_number(text: str) -> int:
+    # Nothing either side stores is this long, and one of hundreds of digits
+    # raises OverflowError wherever it is treated as a float.
+    if len(text) > 20:
+        raise ValueError("a number too long to be real")
+    return int(text)
+
+
+def load(text, default=None):
+    """One stored JSON object, or `default` when it is missing or not JSON:
+    what is in Redis is never trusted to parse, or to be text a page can send
+    (JSON can spell half a surrogate pair, which UTF-8 cannot)."""
+    if not text:
+        return default
+    try:
+        value = json.loads(text, parse_int=_whole_number)
+        json.dumps(value, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):  # the second: nested thousands deep
+        return default
+    return value if isinstance(value, dict) else default
+
+
+# --- the audit log -------------------------------------------------------------------
+AUDIT_FIELDS = ("at", "by", "name", "ip", "action", "guild", "target", "old", "new", "detail")
+AUDIT_VALUE_MAX = 2000   # one field of one entry; a long block list is cut, not dropped
+
+
+def audit_fields(*, by: str, name: str, ip: str, action: str, guild: str = "", target: str = "",
+                 old: str = "", new: str = "", detail: str = "", now: float | None = None) -> dict:
+    entry = {"at": repr(time.time() if now is None else now), "by": by, "name": name, "ip": ip,
+             "action": action, "guild": guild, "target": target, "old": old, "new": new, "detail": detail}
+    return {field: str(value)[:AUDIT_VALUE_MAX] for field, value in entry.items()}

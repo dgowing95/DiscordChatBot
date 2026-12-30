@@ -1,0 +1,6 @@
+{# Who replacing the block list would unblock and block. `diff` is
+   global_settings._block_diff(). #}
+{% if diff.unknown %}<p>The stored list cannot be read, so who this unblocks is not known.</p>{% endif %}
+{% if diff.unblocks %}<p><strong>Unblocks: {{ diff.unblocks }}</strong></p>{% endif %}
+{% if diff.unblocks_more %}<details><summary>and {{ diff.unblocks_more }} more: show them</summary><p class="mono">{{ diff.unblocks_rest }}</p></details>{% endif %}
+{% if diff.blocks %}<p>Blocks: {{ diff.blocks }}</p>{% endif %}

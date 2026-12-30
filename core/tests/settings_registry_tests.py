@@ -264,3 +264,19 @@ def test_a_refused_value_is_cut_in_the_message():
     with pytest.raises(registry.Invalid) as error:
         registry.parse("BRAIN_MAX_TURNS", "x" * 5000)
     assert len(str(error.value)) < 200
+
+
+@pytest.mark.parametrize("name, text, message", [
+    ("BRAIN_MAX_TURNS", "1000000001", "1000000001 is above 1000000000"),
+    ("BRAIN_MAX_TURNS", "-1234567", "-1234567 is below"),
+])
+def test_a_bound_message_prints_whole_numbers_in_full(name, text, message):
+    with pytest.raises(registry.Invalid, match=message):
+        registry.parse(name, text)
+
+
+def test_a_huge_fraction_setting_stays_short():
+    floats = [s.name for s in registry.SETTINGS if s.kind == registry.FLOAT]
+    with pytest.raises(registry.Invalid) as refused:
+        registry.parse(floats[0], "1e300")
+    assert len(str(refused.value)) < 100

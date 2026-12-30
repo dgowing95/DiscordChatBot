@@ -20,6 +20,7 @@ from classes.image_generation import (
 )
 from classes import attachment_cache, blocklist, brain_inbox, help_catalog, thread_inbox, settings_check, whats_new
 from classes import runtime_settings, settings_registry, settings_sync
+from classes import admin_commands, admin_protocol, admin_status, workspace_lifecycle
 from classes import card, card_kit as K, tool_cards
 from classes.redis_client import text_client
 from classes import automation_runner, skill_format, voice_gate
@@ -69,6 +70,9 @@ intents.message_content = True
 
 
 class Bot(discord.Client):
+    # What the dashboard is told, set only while it is on.
+    admin_status = None
+
     async def setup_hook(self):
         install_sigterm_handler(self, asyncio.get_running_loop())
         if runtime_settings.dashboard_enabled():
@@ -95,6 +99,26 @@ class Bot(discord.Client):
         # Not in background_tasks: on_ready starts its loops only while that
         # list is empty.
         self.settings_task = asyncio.get_running_loop().create_task(sync.run_forever())
+        self._start_admin_tasks()
+
+    def _start_admin_tasks(self):
+        """What core tells the dashboard and does for it (classes/admin_status.py,
+        classes/admin_commands.py). Started here, once per process, and not in
+        on_ready: the state is shown while the gateway is still connecting, and
+        "commands since core started" means since now. The servers' names need
+        the gateway, so on_ready publishes those."""
+        redis = text_client()
+        instance = workspace_lifecycle.instance(os.environ)
+        self.admin_status = admin_status.AdminStatus(
+            redis, instance,
+            queue=_queue_status, brain=_brain_status, guild_count=lambda: len(self.guilds))
+        commands = admin_commands.CommandReader(redis, instance)
+        commands.register("user.lookup", lookup_user)
+        status = self.admin_status
+        loop = asyncio.get_running_loop()
+        # Not in background_tasks either, for the same reason as above.
+        self.admin_tasks = [loop.create_task(status.run_forever()),
+                            loop.create_task(commands.run_forever())]
 
     async def close(self):
         # super().close() always runs: if our own shutdown raised, the gateway
@@ -108,6 +132,7 @@ class Bot(discord.Client):
         tasks = list(getattr(self, "background_tasks", []))
         if getattr(self, "settings_task", None):
             tasks.append(self.settings_task)
+        tasks += getattr(self, "admin_tasks", [])
         for task in tasks:
             task.cancel()
         if tasks:
@@ -224,6 +249,31 @@ def register_settings_hooks() -> None:
     settings_sync.on_change(settings_registry.HOOK_BLOCKLIST, _in_background(refresh_voice_ignore_lists))
     settings_sync.on_change(settings_registry.HOOK_LANES, _in_background(resize_lanes))
     settings_sync.on_change(settings_registry.HOOK_QUEUE_WORKERS, top_up_workers)
+
+
+def _queue_status() -> dict:
+    # Read through the module name: the queue is built again after the first
+    # load of the stored settings.
+    return {"waiting": message_queue.qsize(), "size": message_queue.maxsize,
+            "workers": queue_policy.pool_workers()}
+
+
+def _brain_status() -> dict:
+    from classes import brain
+    slots = brain._brain_slots()
+    return {"in_use": slots.in_use, "limit": slots.limit}
+
+
+async def lookup_user(args: dict, by: str) -> str:
+    """The dashboard's `user.lookup`: a name for an id on its block list page."""
+    user_id = int(args["user_id"])
+    try:
+        user = client.get_user(user_id) or await client.fetch_user(user_id)
+    except discord.NotFound:
+        return admin_protocol.result(False, "No such user")
+    name = user.global_name or user.name
+    await client.admin_status.set_user(args["user_id"], name)
+    return admin_protocol.result(True, name, {"id": args["user_id"], "name": name})
 
 
 async def refresh_slot_context_forever():
@@ -419,6 +469,10 @@ async def on_ready():
         queue_policy.set_spawner(start_worker)
         for _ in range(count):
             start_worker()
+    # Every time, not only the first: servers may have changed while the
+    # gateway was away.
+    if runtime_settings.dashboard_enabled() and client.admin_status is not None:
+        await client.admin_status.publish_guilds(lambda: client.guilds)
     try:
         # Same accessor the bot itself uses, so the readiness check verifies
         # the model that is actually requested.
@@ -429,6 +483,26 @@ async def on_ready():
         return
     await register_commands()
     
+
+
+# The servers' names for the dashboard. Nothing to do while it is off
+# (client.admin_status is only set when it is on).
+@client.event
+async def on_guild_join(guild):
+    if client.admin_status is not None:
+        await client.admin_status.set_guild(guild)
+
+
+@client.event
+async def on_guild_remove(guild):
+    if client.admin_status is not None:
+        await client.admin_status.remove_guild(guild.id)
+
+
+@client.event
+async def on_guild_update(before, after):
+    if client.admin_status is not None:
+        await client.admin_status.set_guild(after)
 
 
 def invalidate_attachments(channel_id, message_ids, deleted):

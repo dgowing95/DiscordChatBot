@@ -1,0 +1,442 @@
+/* The dashboard's one stylesheet (docs/admin-plan.md, 6.2). Hand written, no
+   build step. The CSP allows no style="" and no <style>, so everything is a
+   class here. Use these before adding one; add new ones at the END of the file
+   under a comment naming the page.
+
+   THE LOOK: a switchboard. State is a lamp in the cards' colours, never a
+   filled pill. One signage typeface (Bahnschrift where the system has it; no
+   font is loaded, the CSP allows none), narrower for titles. Panels are flat,
+   with a rule and no shadow. A row's Save is outlined until that row has the
+   focus, so a page of 80 settings is not a page of 80 blue buttons.
+
+   LAYOUT (base.html does it)  .topbar .layout .sidebar .nav .main .main-alone .footer
+
+   PAGE        .page-header > .page-title, .page-lead, .page-actions
+   PANELS      .card > .card-title (first child: it becomes the panel's label
+               plate); .cards (grid of cards);
+               .stats > .stat > .stat-value + .stat-label (+ progress.meter when
+               the figure is "used of capacity")
+   SETTING ROW .settings (the list) > .setting >
+                 .setting-label > .setting-name + .setting-env
+                 .setting-control (a form: the input and its Save button)
+                 .setting-origin  (where the value comes from; holds a .badge,
+                   and first a .source: .source-step per place a value can
+                   come from, in the order they win, .source-on on the one
+                   in force)
+                 .setting-actions (Use chart value, Keep mine ...)
+                 .setting-note / .field-error
+   TABLES      .table-wrap > table.table   (.num for a number column)
+   LISTS       .items > li (rows split by a line); .definitions (dl of name/value)
+   STATE       a lamp and its words: .badge (or .dot for the lamp alone) plus one of .state-active (blurple) .state-working
+               (yellow) .state-done (green) .state-headsup (orange)
+               .state-failed (red) .state-over (grey) .state-waiting (pink)
+   BUTTONS     .button plus .button-primary, .button-quiet or .button-danger
+               (a.button works too)
+   FORMS       .field > .field-label + input/select/textarea + .field-hint;
+               .field-error; .inline-form (controls in a row); .check (a
+               checkbox or radio with its label); .filters (a row of filters)
+   NOTICES     .notice plus .notice-info, .notice-warn or .notice-error
+   CONFIRM     nothing destructive in one click, and no script:
+                 <details class="confirm">
+                   <summary class="button button-danger">Remove</summary>
+                   <div class="confirm-body"><p>Remove them?</p>
+                     <form ...><button class="button button-danger">Yes, remove</button></form>
+                   </div>
+                 </details>
+   OTHER       .empty (nothing here, and what to do); .muted; .mono;
+               .visually-hidden; .htmx-indicator (shown while a request runs)
+*/
+
+:root {
+  color-scheme: light dark;
+  --bg: #e6ebf0;
+  --surface: #f7f9fb;
+  --surface-2: #dde4eb;
+  --field: #ffffff;
+  --border: #c3cdd7;
+  --control-border: #6d7a88;
+  --text: #17202a;
+  --muted: #536070;
+  --link: #3440b5;
+  --primary: #4752c4;
+  --primary-hover: #3c46ad;
+  --primary-text: #ffffff;
+  --danger: #b3261e;
+  --danger-text: #ffffff;
+  /* States: the bot's cards' colours, darkened here to read on a light board. */
+  --active: #4752c4;
+  --working: #7a5d00;
+  --done: #1a7a40;
+  --headsup: #a14a00;
+  --failed: #b3261e;
+  --over: #5c6672;
+  --waiting: #a8266f;
+  --font: Bahnschrift, "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Roboto, "Noto Sans", sans-serif;
+  --font-title: Bahnschrift, "DIN Alternate", "Avenir Next Condensed", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f161d;
+    --surface: #17212b;
+    --surface-2: #1f2c38;
+    --field: #0c1218;
+    --border: #2a3947;
+    --control-border: #5e7083;
+    --text: #e4eaf0;
+    --muted: #94a3b3;
+    --link: #a5afff;
+    --primary: #5865f2;
+    --primary-hover: #6975f5;
+    --primary-text: #ffffff;
+    --danger: #c8332b;
+    --danger-text: #ffffff;
+    --active: #a5afff;
+    --working: #fee75c;
+    --done: #57d989;
+    --headsup: #ffa14f;
+    --failed: #ff7b73;
+    --over: #94a3b3;
+    --waiting: #ff85c2;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 15px/1.5 var(--font);
+  overflow-wrap: anywhere;
+}
+
+a { color: var(--link); text-underline-offset: 0.15em; }
+h1, h2, h3 { font-family: var(--font-title); font-stretch: 87%; font-weight: 600; line-height: 1.2; margin: 0 0 0.5rem; }
+h1 { font-size: 1.75rem; }
+h2 { font-size: 1.15rem; margin-top: 1.75rem; }
+h3 { font-size: 1rem; }
+p { margin: 0 0 0.75rem; }
+
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.9em; }
+
+.skip-link { position: absolute; left: -999px; }
+.skip-link:focus { left: 0.5rem; top: 0.5rem; background: var(--surface); padding: 0.5rem; z-index: 3; }
+
+/* --- layout -------------------------------------------------------------- */
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.5rem;
+  padding: 0.55rem 1.1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand { font-family: var(--font-title); font-stretch: 87%; font-weight: 600; font-size: 1.1rem; }
+.bot-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; flex: 1; font-size: 0.9rem; }
+.account { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; }
+.account form { margin: 0; }
+.avatar { border-radius: 50%; }
+
+.layout { display: flex; align-items: stretch; min-height: calc(100vh - 3rem); }
+.sidebar { flex: 0 0 12.5rem; padding: 1.1rem 0; border-right: 1px solid var(--border); }
+.nav ul { list-style: none; margin: 0; padding: 0; }
+/* The page you are on is a bar at the edge, not a filled button. */
+.nav a {
+  display: block;
+  padding: 0.5rem 1rem 0.5rem calc(1.1rem - 3px);
+  border-left: 3px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+}
+.nav a:hover { color: var(--text); background: var(--surface-2); }
+.nav a[aria-current="page"] {
+  border-left-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+/* Two classes, so the later .button rule does not show it on a wide screen. */
+.sidebar .nav-button { display: none; }
+
+.main { flex: 1; min-width: 0; max-width: 66rem; padding: 1.5rem 1.75rem 2.5rem; }
+.main-alone { max-width: 30rem; margin: 4rem auto; padding: 0 1rem; }
+.footer { margin-top: 3rem; color: var(--muted); font-size: 0.8rem; }
+
+/* --- page parts ------------------------------------------------------------ */
+.page-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem 1rem; margin-bottom: 1.25rem; }
+.page-title { margin: 0; }
+.page-lead { flex-basis: 100%; margin: 0; color: var(--muted); }
+.page-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-left: auto; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1rem 1.1rem;
+  margin-bottom: 1.25rem;
+}
+.card > :last-child { margin-bottom: 0; }
+/* A panel's label plate: the title runs edge to edge over a rule. */
+.card-title {
+  margin: -1rem -1.1rem 1rem;
+  padding: 0.55rem 1.1rem;
+  border-bottom: 1px solid var(--border);
+  border-radius: 5px 5px 0 0;
+  background: var(--surface-2);
+  font-size: 1rem;
+}
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1.25rem; margin-bottom: 1.25rem; }
+.cards > .card { margin: 0; }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1.1rem 1.5rem; }
+.stat { display: flex; flex-direction: column; min-width: 0; padding-left: 0.8rem; border-left: 2px solid var(--border); }
+.stat-value { font-family: var(--font-title); font-stretch: 87%; font-size: 1.6rem; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.stat-label { color: var(--muted); font-size: 0.85rem; }
+/* How much of a capacity is in use ("2 of 10"). */
+.meter { --fill: var(--active); appearance: none; width: 100%; max-width: 12rem; height: 5px; margin-top: 0.45rem; border: 0; border-radius: 3px; background: var(--surface-2); color: var(--fill); overflow: hidden; }
+.meter::-webkit-progress-bar { background: var(--surface-2); }
+.meter::-webkit-progress-value { background: var(--fill); }
+.meter::-moz-progress-bar { background: var(--fill); }
+/* All of it in use. */
+.meter-full { --fill: var(--headsup); }
+
+.settings { padding: 0; }
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 0.45rem 1.5rem;
+  padding: 1rem 1.1rem;
+  border-top: 1px solid var(--border);
+}
+.setting:first-child { border-top: 0; }
+/* Reached by a link to it (#NAME), for example from the Overview. The margin
+   keeps it clear of its group's name, which stays at the top of the window. */
+.setting { scroll-margin-top: 3.25rem; }
+.setting:target { box-shadow: inset 3px 0 0 var(--primary); background: color-mix(in srgb, var(--primary) 7%, transparent); }
+.setting-label { min-width: 0; }
+.setting-name { display: block; font-weight: 600; font-size: 1rem; }
+.setting-env { display: flex; flex-wrap: wrap; gap: 0 0.9rem; color: var(--muted); font-size: 0.8rem; }
+.setting-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; margin: 0; }
+.setting-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; color: var(--muted); font-size: 0.85rem; }
+.setting-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.setting-actions form { margin: 0; }
+.setting-note, .setting > .field-error { grid-column: 1 / -1; margin: 0; }
+
+/* Where a value comes from: the places in the order they win, the one in
+   force lit, and the line lit up to it. */
+.source { display: inline-flex; align-items: center; font-size: 0.8rem; white-space: nowrap; }
+.source-step { display: inline-flex; align-items: center; gap: 0.4em; }
+.source-step::before {
+  content: "";
+  width: 0.62em;
+  height: 0.62em;
+  border: 1.5px solid var(--control-border);
+  border-radius: 50%;
+}
+.source-step:not(:last-child)::after { content: ""; width: 1.3em; height: 1.5px; margin: 0 0.45em; background: var(--border); }
+.source-step:has(~ .source-on)::before { border-color: var(--active); }
+.source-step:has(~ .source-on)::after { background: var(--active); }
+.source-on { color: var(--text); font-weight: 600; }
+.source-on::before {
+  border-color: var(--active);
+  background: var(--active);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--active) 25%, transparent);
+}
+
+.table-wrap { overflow-x: auto; margin-bottom: 1.25rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { text-align: left; vertical-align: top; padding: 0.55rem 1.1rem; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
+.table tbody tr:last-child td { border-bottom: 0; }
+.table th { background: var(--surface-2); color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.items { list-style: none; margin: 0; padding: 0; }
+.items > li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.6rem 0; border-top: 1px solid var(--border); }
+.items > li:first-child { border-top: 0; }
+.items.card { padding: 0.4rem 1.1rem; }
+.definitions { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3rem 1.5rem; margin: 0; }
+.definitions dt { color: var(--muted); }
+.definitions dd { margin: 0; }
+
+.empty { color: var(--muted); border: 1px dashed var(--control-border); border-radius: 6px; padding: 1.1rem; }
+
+/* --- state ----------------------------------------------------------------- */
+.state-active { --state: var(--active); }
+.state-working { --state: var(--working); }
+.state-done { --state: var(--done); }
+.state-headsup { --state: var(--headsup); }
+.state-failed { --state: var(--failed); }
+.state-over { --state: var(--over); }
+.state-waiting { --state: var(--waiting); }
+
+/* A lamp and its words, in the state's colour. */
+.badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45em;
+  margin: 0;
+  color: var(--state, var(--over));
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.badge::before, .dot::before {
+  content: "";
+  flex: none;
+  width: 0.6em;
+  height: 0.6em;
+  border-radius: 50%;
+  background: var(--state, var(--over));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--state, var(--over)) 22%, transparent);
+}
+.dot::before { display: inline-block; margin-right: 0.45em; }
+
+/* --- buttons and forms ------------------------------------------------------- */
+.button {
+  display: inline-block;
+  padding: 0.35rem 0.9rem;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover { background: var(--surface-2); }
+.button:active { transform: translateY(1px); }
+.button:disabled { opacity: 0.55; cursor: default; transform: none; }
+.button-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+.button-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.button-quiet { background: transparent; border-color: transparent; color: var(--link); }
+.button-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-text); }
+.button-danger:hover { background: var(--danger); filter: brightness(1.1); }
+/* The button that only opens a confirmation is outlined: the filled red one
+   is the step that does it. */
+summary.button-danger { background: transparent; color: var(--failed); border-color: var(--failed); }
+summary.button-danger:hover { background: color-mix(in srgb, var(--failed) 12%, transparent); filter: none; }
+/* A row's Save is outlined until that row is being edited. */
+.setting-control .button-primary { background: transparent; border-color: var(--control-border); color: var(--link); }
+.setting-control:focus-within .button-primary,
+.setting-control .button-primary:hover { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+  max-width: 100%;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--control-border);
+  border-radius: 5px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+}
+input[type="number"] { width: 8.5rem; text-align: right; font-variant-numeric: tabular-nums; }
+input[type="file"] { padding: 0.3rem; }
+input::placeholder { color: var(--muted); opacity: 0.8; }
+textarea { width: 100%; min-height: 6rem; }
+[aria-invalid="true"] { border-color: var(--failed) !important; }
+
+.field { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; margin-bottom: 0.9rem; }
+.field-label { font-weight: 600; }
+.field-hint { color: var(--muted); font-size: 0.85rem; }
+.field-error { color: var(--failed); font-size: 0.85rem; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; margin: 0; }
+.inline-form .field { margin: 0; }
+.check { display: inline-flex; align-items: center; gap: 0.45rem; }
+.filters { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; margin-bottom: 1rem; }
+
+/* --- notices and confirms ------------------------------------------------------ */
+.notice {
+  --state: var(--active);
+  background: color-mix(in srgb, var(--state) 9%, var(--surface));
+  border-left: 3px solid var(--state);
+  border-radius: 0 5px 5px 0;
+  padding: 0.65rem 1rem;
+  margin-bottom: 1rem;
+}
+.notice > :last-child { margin-bottom: 0; }
+.notice-info { --state: var(--active); }
+.notice-warn { --state: var(--headsup); }
+.notice-error { --state: var(--failed); }
+
+.confirm { display: inline-block; }
+.confirm > summary { list-style: none; }
+.confirm > summary::-webkit-details-marker { display: none; }
+.confirm-body { margin-top: 0.5rem; padding: 0.8rem 0.9rem; border: 1px solid var(--failed); border-radius: 5px; background: color-mix(in srgb, var(--failed) 7%, var(--surface)); text-align: left; }
+.confirm-body > :last-child { margin-bottom: 0; }
+
+/* htmx's own style is off (the CSP forbids it), so it is here. */
+.htmx-indicator { opacity: 0; visibility: hidden; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; visibility: visible; }
+
+/* A row that was just saved shows it: htmx marks what it swapped in for a
+   moment, and the tint fades once the mark goes. A refused save (the row
+   comes back with its error) gets none. */
+@media (prefers-reduced-motion: no-preference) {
+  .setting { transition: background-color 1.4s ease-out; }
+  .setting.htmx-added:not(:has(.field-error)) { background-color: color-mix(in srgb, var(--done) 22%, transparent); transition: none; }
+}
+
+/* --- narrow screens: the menu folds away, rows stack ----------------------------- */
+@media (max-width: 46rem) {
+  .layout { display: block; min-height: 0; }
+  .sidebar { padding: 0.75rem 1rem 0; border-right: 0; }
+  .sidebar .nav-button { display: inline-block; }
+  .nav-check:focus-visible + .nav-button { outline: 2px solid var(--link); outline-offset: 2px; }
+  .nav { display: none; padding-top: 0.5rem; }
+  .nav-check:checked ~ .nav { display: block; }
+  .main { padding: 1rem; }
+  .setting { grid-template-columns: minmax(0, 1fr); }
+  .setting-control, .setting-actions { justify-content: flex-start; }
+  .account-name { display: none; }
+  .source { white-space: normal; flex-wrap: wrap; }
+}
+
+/* Blocked users */
+.blocked-who { flex: 1 1 16rem; min-width: 0; }
+.blocked-who p { margin: 0; }
+.blocked-name { font-weight: 600; margin-right: 0.5rem; }
+.blocked-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+.blocked-note-form { margin-top: 0.5rem; }
+.blocked-wide { width: 100%; min-width: 14rem; }
+.blocked-raw { white-space: pre-wrap; }
+
+/* Global settings */
+.setting-help { display: block; color: var(--muted); font-size: 0.85rem; }
+/* On / Off as one two-part switch. The radios are still there and still take
+   the keyboard; the part that is chosen is raised and carries the lamp. */
+.setting-switch { display: inline-flex; border: 1px solid var(--control-border); border-radius: 5px; overflow: hidden; }
+.setting-switch .check { position: relative; gap: 0.45em; padding: 0.3rem 0.85rem; color: var(--muted); cursor: pointer; }
+.setting-switch .check + .check { border-left: 1px solid var(--control-border); }
+.setting-switch .check input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.setting-switch .check::before { content: ""; width: 0.6em; height: 0.6em; border: 1.5px solid var(--control-border); border-radius: 50%; }
+.setting-switch .check:has(input:checked) { background: var(--surface-2); color: var(--text); font-weight: 600; }
+.setting-switch .check:has(input:checked)::before { border-color: var(--over); background: var(--over); }
+.setting-switch .check:first-child:has(input:checked)::before { border-color: var(--done); background: var(--done); box-shadow: 0 0 0 3px color-mix(in srgb, var(--done) 22%, transparent); }
+.setting-switch .check:has(input:focus-visible) { outline: 2px solid var(--link); outline-offset: -2px; }
+.setting-switch .check:has(input:disabled) { opacity: 0.55; cursor: default; }
+.setting-control form { margin: 0; }
+/* An open confirmation takes the row's width, its button still at the right. */
+.setting-control .confirm[open], .setting-actions .confirm[open] { flex: 1 1 100%; text-align: right; }
+/* The filters read as tabs: the one in use is underlined in the accent. */
+nav.filters { gap: 0.25rem 1.5rem; border-bottom: 1px solid var(--border); }
+nav.filters a { padding: 0.35rem 0; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
+nav.filters a:hover { color: var(--text); }
+nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--text); font-weight: 600; }
+/* A group's name stays in view while its settings scroll under it. */
+.main h2:has(+ .settings) { position: sticky; top: 0; z-index: 1; margin: 1.5rem 0 0; padding: 0.6rem 0 0.5rem; background: var(--bg); }
+.setting-control input[type="text"] { width: 15rem; }
+
+/* Overview */
+.overview-details { margin: 0 0 0.75rem; padding-left: 1.25rem; }
