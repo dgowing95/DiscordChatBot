@@ -222,6 +222,24 @@ def use_guild(guild_id):
         current_guild.reset(token)
 
 
+def scope_interactions(parsers: dict) -> None:
+    """Wraps discord.py's INTERACTION_CREATE parser so each slash command,
+    autocomplete, button and modal runs for its server. discord.py creates
+    their tasks inside that synchronous parser call, and a task copies the
+    context of whoever creates it (settings_startup_tests.py pins this
+    against the installed discord.py)."""
+    original = parsers["INTERACTION_CREATE"]
+    if getattr(original, "_guild_scope", False):
+        return
+
+    def scoped(data):
+        with use_guild(data.get("guild_id")):
+            return original(data)
+
+    scoped._guild_scope = True
+    parsers["INTERACTION_CREATE"] = scoped
+
+
 def pin_new_work(guild_id=_UNSET) -> None:
     """Fixes every `new work` setting for the current context at its value
     now, so a job keeps the limits it started with. Call it once, in the

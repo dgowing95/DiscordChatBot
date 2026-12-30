@@ -1,7 +1,6 @@
 """Queue items and execution of schedules and matched rule groups."""
 import asyncio
 import logging
-import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,10 +11,12 @@ import discord
 from classes.automation_policy import matches, settings, validate_schedule
 from classes.automation_store import AutomationStore, PREFIX
 from classes.message_queue import get_channel_lock
-from classes.response_filter import filter_response as clean_response, chunk_for_discord, format_thinking_for_discord
+from classes.response_filter import (
+    filter_response as clean_response, chunk_for_discord, format_thinking_for_discord, show_thinking,
+)
 from classes.text_llm_handler import TextLLMHandler
 from classes.metrics import inc_automation, observe_automation_wait, observe_automation_execution
-from classes import blocklist, voice_gate
+from classes import blocklist, runtime_settings, voice_gate
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +92,9 @@ async def match_message(message, queue):
 
 
 async def poll_schedules(queue):
-    if not settings()["enabled"]:
+    # The global switch; each due row below is then read with its server's
+    # own settings (quotas, the minimum interval).
+    if not settings(runtime_settings.env(None))["enabled"]:
         return
     store = AutomationStore()
     await store.purge_terminal()
@@ -100,49 +103,50 @@ async def poll_schedules(queue):
             inc_automation("schedule", "skipped")
             return
         guild, ident = member.split(":", 1)
-        if voice_gate.active(guild):
-            # In a voice call: left due, so it runs once the bot leaves.
-            continue
-        row = await store.get(guild, ident)
-        if not row or row["status"] != "enabled":
-            await store.redis.zrem(f"{PREFIX}:due", member)
-            continue
-        if (blocklist.is_blocked(row.get("editor_id"))
-                or (row.get("followup") and blocklist.is_blocked(row.get("creator_id")))):
-            # Suspended quietly, with no card: it would run (and a follow-up
-            # would mention) a blocked user. Anyone else can resume it.
-            await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
-            # A neutral detail: /schedule shows it to the whole channel.
-            await store.finish(row, "suspended", "It can no longer run as configured")
-            inc_automation("schedule", "suspended")
-            continue
-        if row["timing"]["type"] != "once":
-            try:
-                validate_schedule(row["timing"], row["timezone"], settings()["min_hours"], datetime.now(timezone.utc))
-            except ValueError as exc:
-                await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
-                await store.finish(row, "suspended", str(exc))
+        with runtime_settings.use_guild(guild):
+            if voice_gate.active(guild):
+                # In a voice call: left due, so it runs once the bot leaves.
                 continue
-        occurrence = str(row["next_run"])
-        if await store.redis.exists(f"{PREFIX}:busy:{guild}:{ident}"):
-            continue
-        marker = f"{PREFIX}:started:{guild}:{ident}:{occurrence}"
-        if await store.redis.exists(marker):
-            await store.finish(row, "interrupted", "Process stopped after this occurrence started")
-            inc_automation("schedule", "interrupted")
-            continue
-        claim = await store.claim(row, occurrence)
-        if claim:
-            job = AutomationJob([row], [claim], None, time.monotonic())
-            try:
-                queue.put_nowait(job)
-            except asyncio.QueueFull:
-                await store.cancel_claim(claim)
-                inc_automation("schedule", "skipped")
-                return
-            job.renewal_task = asyncio.create_task(_renew(job))
-            inc_automation("schedule", "admitted")
-            logger.info("Admitted schedule=%s occurrence=%s", row["id"], occurrence)
+            row = await store.get(guild, ident)
+            if not row or row["status"] != "enabled":
+                await store.redis.zrem(f"{PREFIX}:due", member)
+                continue
+            if (blocklist.is_blocked(row.get("editor_id"))
+                    or (row.get("followup") and blocklist.is_blocked(row.get("creator_id")))):
+                # Suspended quietly, with no card: it would run (and a follow-up
+                # would mention) a blocked user. Anyone else can resume it.
+                await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
+                # A neutral detail: /schedule shows it to the whole channel.
+                await store.finish(row, "suspended", "It can no longer run as configured")
+                inc_automation("schedule", "suspended")
+                continue
+            if row["timing"]["type"] != "once":
+                try:
+                    validate_schedule(row["timing"], row["timezone"], settings()["min_hours"], datetime.now(timezone.utc))
+                except ValueError as exc:
+                    await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
+                    await store.finish(row, "suspended", str(exc))
+                    continue
+            occurrence = str(row["next_run"])
+            if await store.redis.exists(f"{PREFIX}:busy:{guild}:{ident}"):
+                continue
+            marker = f"{PREFIX}:started:{guild}:{ident}:{occurrence}"
+            if await store.redis.exists(marker):
+                await store.finish(row, "interrupted", "Process stopped after this occurrence started")
+                inc_automation("schedule", "interrupted")
+                continue
+            claim = await store.claim(row, occurrence)
+            if claim:
+                job = AutomationJob([row], [claim], None, time.monotonic())
+                try:
+                    queue.put_nowait(job)
+                except asyncio.QueueFull:
+                    await store.cancel_claim(claim)
+                    inc_automation("schedule", "skipped")
+                    return
+                job.renewal_task = asyncio.create_task(_renew(job))
+                inc_automation("schedule", "admitted")
+                logger.info("Admitted schedule=%s occurrence=%s", row["id"], occurrence)
 
 
 async def discard(job) -> None:
@@ -248,7 +252,7 @@ async def execute(job, client):
                 send_started = True
                 for chunk in chunk_for_discord(output):
                     await channel.send(chunk)
-                if handler.reasoning and os.getenv("SHOW_THINKING", "0").lower() in ("1", "true"):
+                if handler.reasoning and show_thinking():
                     for chunk in format_thinking_for_discord(handler.reasoning):
                         await channel.send(chunk)
         for row in rows:

@@ -42,7 +42,7 @@ import re
 import secrets
 import time
 
-from classes import llm_lanes, metrics, skill_format, tool_cards
+from classes import llm_lanes, metrics, runtime_settings, skill_format, tool_cards
 from classes.llm_roles import BRAIN, role_config
 from classes.response_filter import strip_thinking
 from classes.side_llm import SideLLM
@@ -384,11 +384,14 @@ class Curator:
         """One round: the live-skill gauge, and a pass for each due server."""
         total = 0
         for guild in guild_ids:
-            await self.curate(guild)
-            try:  # after the pass, so its retires are counted
-                total += await self.store.count_live(guild)
-            except Exception as e:
-                logger.warning(f"Skills: could not count guild {guild}'s skills: {e}")
+            with runtime_settings.use_guild(guild):
+                if not skill_format.enabled():
+                    continue  # switched off there: no pass, nothing counted
+                await self.curate(guild)
+                try:  # after the pass, so its retires are counted
+                    total += await self.store.count_live(guild)
+                except Exception as e:
+                    logger.warning(f"Skills: could not count guild {guild}'s skills: {e}")
         metrics.set_skills_live(total)
 
     async def run_forever(self, guild_ids) -> None:

@@ -31,8 +31,9 @@ MessageHandler.handle_message() in message_handler.py):
 """
 
 import asyncio
-import os
 import time
+
+from classes import runtime_settings
 
 DEFAULT_QUEUE_WORKERS = 2
 DEFAULT_QUEUE_MAX_SIZE = 10
@@ -67,9 +68,10 @@ MAX_SOURCE_CHARS = 120
 # the dev stack, 2026-11-03).
 
 
-def _env_positive_int(name: str, default: int) -> int:
-    """Env var `name` as an int >= 1; `default` when unset/empty/invalid."""
-    raw = os.environ.get(name, "").strip()
+def _env_positive_int(name: str, default: int, env=None) -> int:
+    """Setting `name` as an int >= 1; `default` when unset/empty/invalid."""
+    env = runtime_settings.env() if env is None else env
+    raw = env.get(name, "").strip()
     if not raw:
         return default
     try:
@@ -79,21 +81,23 @@ def _env_positive_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
-def queue_workers() -> int:
+def queue_workers(env=None) -> int:
     """Queue worker tasks to run (QUEUE_WORKERS, default 2, min 1).
 
     Each worker handles one message at a time, so a message stuck in a slow
     tool (the brain / image generation) no longer blocks messages from other
     channels. Same-channel chunk sends stay ordered via get_channel_lock().
     """
-    return _env_positive_int("QUEUE_WORKERS", DEFAULT_QUEUE_WORKERS)
+    env = runtime_settings.env() if env is None else env
+    return _env_positive_int("QUEUE_WORKERS", DEFAULT_QUEUE_WORKERS, env)
 
 
-def queue_max_size() -> int:
+def queue_max_size(env=None) -> int:
     """Max messages waiting on the bounded queue (QUEUE_MAX_SIZE, default 10,
     min 1). Once full, on_message() drops new messages instead of letting
     the queue grow unbounded."""
-    return _env_positive_int("QUEUE_MAX_SIZE", DEFAULT_QUEUE_MAX_SIZE)
+    env = runtime_settings.env() if env is None else env
+    return _env_positive_int("QUEUE_MAX_SIZE", DEFAULT_QUEUE_MAX_SIZE, env)
 
 
 def make_message_queue() -> asyncio.Queue:

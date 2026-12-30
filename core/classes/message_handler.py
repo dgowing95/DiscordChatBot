@@ -1,5 +1,5 @@
 import logging
-import asyncio, re, json, time, os, io, base64
+import asyncio, re, json, time, io, base64
 import contextlib
 import random
 import aiohttp
@@ -46,6 +46,7 @@ from classes.response_filter import (
     chunk_for_discord,
     filter_response as clean_response,
     format_thinking_for_discord,
+    show_thinking,
 )
 from classes.metrics import (
     inc_attachment_cache_lookup,
@@ -73,10 +74,6 @@ DOWNLOAD_TIMEOUT_SECONDS = 30
 # every image the same, whatever its data).
 _PLACEHOLDER_IMAGE = {"type": "input_image", "image_url": ""}
 
-# 1/0: send the model's <think> reasoning to Discord, collapsed behind a
-# spoiler-hidden code block (default: off — the reasoning is dropped).
-# Set to 1/true to send it as spoiler-hidden follow-up message(s).
-SHOW_THINKING = os.environ.get("SHOW_THINKING", "0").lower() not in ("0", "false")
 
 # Formats Ollama's image decoder can actually handle (Go's image/* + a few extras).
 # Anything else (e.g. WebP) is re-encoded to PNG before being sent.
@@ -579,7 +576,7 @@ class MessageHandler:
         # Read the attribute directly (no getattr default) so dropping it
         # from TextLLMHandler breaks a test instead of silently killing the
         # feature again.
-        thinking = ollama.reasoning if SHOW_THINKING else ""
+        thinking = ollama.reasoning if show_thinking() else ""
         # The brain works inline (no thread): its files are already in this
         # channel, and the reply goes here too.
         target_channel = self.message.channel

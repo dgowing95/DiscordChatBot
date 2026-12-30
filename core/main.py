@@ -19,6 +19,7 @@ from classes.image_generation import (
     image_generation_enabled,
 )
 from classes import attachment_cache, blocklist, brain_inbox, help_catalog, thread_inbox, settings_check, whats_new
+from classes import runtime_settings, settings_registry, settings_sync
 from classes import card, card_kit as K, tool_cards
 from classes.redis_client import text_client
 from classes import automation_runner, skill_format, voice_gate
@@ -70,9 +71,30 @@ intents.message_content = True
 class Bot(discord.Client):
     async def setup_hook(self):
         install_sigterm_handler(self, asyncio.get_running_loop())
+        if runtime_settings.dashboard_enabled():
+            # Before the gate below and the gateway: the block list and the
+            # limits must be the stored ones from the first event on.
+            await self._load_stored_settings()
+            # Installed before the gate, so the gate is the outer wrapper and
+            # a blocked user is dropped before anything else happens.
+            runtime_settings.scope_interactions(self._connection.parsers)
         # A blocked user's slash commands, buttons and modals are dropped
         # before discord.py sees them (classes/blocklist.py).
         blocklist.gate_interactions(self._connection.parsers)
+
+    async def _load_stored_settings(self):
+        """The dashboard's settings (classes/settings_sync.py): the first
+        load, then the task that keeps them current. Raises StartupFailed,
+        which ends the process (see __main__)."""
+        global message_queue
+        register_settings_hooks()
+        sync = await settings_sync.start()
+        # The queue was built at import, before there was a stored
+        # QUEUE_MAX_SIZE to size it with; nothing has been put on it yet.
+        message_queue = make_message_queue()
+        # Not in background_tasks: on_ready starts its loops only while that
+        # list is empty.
+        self.settings_task = asyncio.get_running_loop().create_task(sync.run_forever())
 
     async def close(self):
         # super().close() always runs: if our own shutdown raised, the gateway
@@ -83,10 +105,13 @@ class Bot(discord.Client):
             await super().close()
 
     async def _shut_down(self):
-        for task in getattr(self, "background_tasks", []):
+        tasks = list(getattr(self, "background_tasks", []))
+        if getattr(self, "settings_task", None):
+            tasks.append(self.settings_task)
+        for task in tasks:
             task.cancel()
-        if getattr(self, "background_tasks", None):
-            await asyncio.gather(*self.background_tasks, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         while not message_queue.empty():
             item = message_queue.get_nowait()
             if isinstance(item, WorkflowDone):
@@ -150,6 +175,55 @@ message_queue = make_message_queue()
 # How often the LLM server's per-slot context is re-read, so a restart or a
 # changed --ctx-size/--parallel reaches the history token budget and the gauge.
 SLOT_CONTEXT_REFRESH_SECONDS = 300
+
+
+# Hook tasks still running, so none is garbage-collected half way.
+_hook_tasks: set = set()
+
+
+def _in_background(run):
+    """An on-change hook that does `await run()` in a task of its own: the
+    reload that calls hooks has a time limit (settings_sync.run_forever),
+    which a slow LLM server or voice sidecar must not trip."""
+    async def _logged():
+        try:
+            await run()
+        except Exception:
+            logger.exception("A settings hook failed")
+
+    def hook():
+        task = asyncio.get_running_loop().create_task(_logged())
+        _hook_tasks.add(task)
+        task.add_done_callback(_hook_tasks.discard)
+
+    return hook
+
+
+async def refresh_voice_ignore_lists():
+    from classes import voice_session
+    await voice_session.refresh_ignore_lists()
+
+
+async def resize_lanes():
+    await TextLLMHandler.refresh_slot_context()
+
+
+def top_up_workers():
+    """A raised QUEUE_WORKERS starts the missing workers now. A lowered one
+    needs nothing: a worker above the number exits when it comes back for its
+    next item. Before on_ready there is no pool to top up."""
+    if not getattr(client, "workers_started", False):
+        return
+    while queue_policy.pool_workers() < queue_policy.target_workers():
+        start_worker()
+
+
+def register_settings_hooks() -> None:
+    """What a changed setting needs beyond its new value (settings_registry's
+    HOOK_* names)."""
+    settings_sync.on_change(settings_registry.HOOK_BLOCKLIST, _in_background(refresh_voice_ignore_lists))
+    settings_sync.on_change(settings_registry.HOOK_LANES, _in_background(resize_lanes))
+    settings_sync.on_change(settings_registry.HOOK_QUEUE_WORKERS, top_up_workers)
 
 
 async def refresh_slot_context_forever():
@@ -302,9 +376,12 @@ async def on_ready():
         # earlier process left behind.
         from classes.workspace_manager import workspaces
         client.background_tasks.append(client.loop.create_task(workspaces().run_forever()))
-        if automation_settings()["enabled"]:
+        # With the dashboard on a switch can change while running, so both
+        # loops always start and each tick checks its switch.
+        dashboard = runtime_settings.dashboard_enabled()
+        if dashboard or automation_settings()["enabled"]:
             client.background_tasks.append(client.loop.create_task(schedule_forever()))
-        if skill_format.enabled():
+        if dashboard or skill_format.enabled():
             # The daily skills tidy-up (classes/skill_curator.py), which also
             # keeps the live-skills gauge; it checks SKILLS_CURATOR_ENABLED.
             from classes.skill_curator import Curator
@@ -325,9 +402,12 @@ async def on_ready():
         from classes.voice_commands import LeaveButton
         client.add_dynamic_items(LeaveButton)
         client.background_tasks.append(client.loop.create_task(workflows.interrupt_all(client)))
-        if voice_settings()["enabled"]:
+        # What the chart installed (the real environment), not the stored
+        # switch: a switch that is off now may be turned on later.
+        voice = voice_settings(os.environ)
+        if voice["enabled"]:
             from classes.voice_bridge import start_bridge
-            bridge = start_bridge(voice_settings()["bridge_url"], client, voice_settings()["bridge_token"])
+            bridge = start_bridge(voice["bridge_url"], client, voice["bridge_token"])
             client.background_tasks.append(client.loop.create_task(bridge.run_forever()))
     # Start the worker pool immediately so the bot still consumes messages
     # even if the model check or command sync fails (e.g. server not up yet
@@ -384,6 +464,11 @@ async def on_message(message):
     # that could react, reply or record (classes/blocklist.py).
     if blocklist.author_blocked(message):
         return
+    with runtime_settings.use_guild(message.guild.id if message.guild else None):
+        await _receive_message(message)
+
+
+async def _receive_message(message):
     # Every poll, the bot's own included, is recorded so check_polls can
     # find it after it scrolls out of the history window (no-op otherwise).
     await remember_poll(message)
@@ -718,68 +803,84 @@ async def _process_messages():
             return
         message = await message_queue.get()
         set_message_queue_size(message_queue.qsize())
-        if isinstance(message, WorkflowDone):
-            try:
-                # No text in a guild that is in a voice call: tried again
-                # once the call ends.
-                if voice_gate.active(message.workflow.guild_id):
-                    workflows_defer_done(message)
-                else:
-                    await workflows_reply_done(message, client)
-            finally:
-                message_queue.task_done()
-            continue
-        if isinstance(message, automation_runner.AutomationJob):
-            try:
-                # Its guild went into a voice call while it waited.
-                if voice_gate.active(message.records[0]["guild_id"]):
-                    await automation_runner.discard(message)
-                else:
-                    await automation_runner.execute(message, client)
-            finally:
-                message_queue.task_done()
-            continue
-        if message.guild is not None and voice_gate.active(message.guild.id):
-            # Queued before the bot joined a call here; dropped, not delayed:
-            # answered after the call it would be stale.
-            pop_enqueued(message.id)
-            message_queue.task_done()
-            logger.info("Dropping a queued message: the bot is in a voice call in that guild")
-            continue
-        handler = MessageHandler(message, client)
+        # A worker starts in an empty context, so each item brings its server,
+        # which is gone again before the next one.
+        with runtime_settings.use_guild(_item_guild_id(message)):
+            await _process_item(message)
 
-        # Every queued message already passed should_handle_message() in
-        # on_message, so handle it directly.
-        guild_id = message.guild.id if message.guild else 0
-        logger.info("Picking up message from queue")
-        # None when the message was not enqueued through on_message: then
-        # there is nothing to measure, and no zero is recorded in its place.
-        enqueued_at = pop_enqueued(message.id)
-        if enqueued_at is not None:
-            observe_queue_wait(guild_id, time.monotonic() - enqueued_at)
-        outcome = "exception"
+
+def _item_guild_id(item):
+    """The server a queue item is for."""
+    if isinstance(item, WorkflowDone):
+        return item.workflow.guild_id
+    if isinstance(item, automation_runner.AutomationJob):
+        return item.records[0]["guild_id"]
+    return item.guild.id if item.guild else None
+
+
+async def _process_item(message):
+    if isinstance(message, WorkflowDone):
         try:
-            # The per-channel lock is SCOPED inside handle_message to the two
-            # fast phases (build + send) — see classes/message_queue.py — so
-            # the worker loop itself never serializes channels or
-            # same-channel messages around the LLM run. The typing indicator
-            # spans the whole handle, so the channel keeps showing "typing"
-            # during the (unlocked) LLM/tool phase.
-            async with message.channel.typing():
-                await handler.handle_message()
-            outcome = getattr(handler, "outcome", "replied")
-            # Only after a real reply: not after the ❌ of a failed run.
-            if outcome == "replied":
-                await maybe_announce_whats_new(message)
-            inc_messages_processed(guild_id)
+            # No text in a guild that is in a voice call: tried again
+            # once the call ends.
+            if voice_gate.active(message.workflow.guild_id):
+                workflows_defer_done(message)
+            else:
+                await workflows_reply_done(message, client)
+        finally:
             message_queue.task_done()
-            logger.info("Done with message from queue")
-        except Exception as e:
-            logger.warning("Error handling message: " + str(e))
+        return
+    if isinstance(message, automation_runner.AutomationJob):
+        try:
+            # Its guild went into a voice call while it waited.
+            if voice_gate.active(message.records[0]["guild_id"]):
+                await automation_runner.discard(message)
+            else:
+                await automation_runner.execute(message, client)
+        finally:
             message_queue.task_done()
-            logger.info("Done with message from queue")
-        if enqueued_at is not None:
-            observe_reply_latency(guild_id, outcome, time.monotonic() - enqueued_at)
+        return
+    if message.guild is not None and voice_gate.active(message.guild.id):
+        # Queued before the bot joined a call here; dropped, not delayed:
+        # answered after the call it would be stale.
+        pop_enqueued(message.id)
+        message_queue.task_done()
+        logger.info("Dropping a queued message: the bot is in a voice call in that guild")
+        return
+    handler = MessageHandler(message, client)
+
+    # Every queued message already passed should_handle_message() in
+    # on_message, so handle it directly.
+    guild_id = message.guild.id if message.guild else 0
+    logger.info("Picking up message from queue")
+    # None when the message was not enqueued through on_message: then
+    # there is nothing to measure, and no zero is recorded in its place.
+    enqueued_at = pop_enqueued(message.id)
+    if enqueued_at is not None:
+        observe_queue_wait(guild_id, time.monotonic() - enqueued_at)
+    outcome = "exception"
+    try:
+        # The per-channel lock is SCOPED inside handle_message to the two
+        # fast phases (build + send) — see classes/message_queue.py — so
+        # the worker loop itself never serializes channels or
+        # same-channel messages around the LLM run. The typing indicator
+        # spans the whole handle, so the channel keeps showing "typing"
+        # during the (unlocked) LLM/tool phase.
+        async with message.channel.typing():
+            await handler.handle_message()
+        outcome = getattr(handler, "outcome", "replied")
+        # Only after a real reply: not after the ❌ of a failed run.
+        if outcome == "replied":
+            await maybe_announce_whats_new(message)
+        inc_messages_processed(guild_id)
+        message_queue.task_done()
+        logger.info("Done with message from queue")
+    except Exception as e:
+        logger.warning("Error handling message: " + str(e))
+        message_queue.task_done()
+        logger.info("Done with message from queue")
+    if enqueued_at is not None:
+        observe_reply_latency(guild_id, outcome, time.monotonic() - enqueued_at)
 
 
 async def schedule_forever():
@@ -814,4 +915,9 @@ if __name__ == "__main__":
         logger.error(docker_error)
         sys.exit(1)
     automation_settings()
-    client.run(os.environ['DISCORD_TOKEN'])
+    try:
+        client.run(os.environ['DISCORD_TOKEN'])
+    except settings_sync.StartupFailed as e:
+        # Raised out of setup_hook: discord.py closes the client, then this.
+        logger.error(e)
+        sys.exit(1)
