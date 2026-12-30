@@ -7,6 +7,8 @@ To run this pytest file from the command line, use:
 """
 import asyncio
 import json
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -134,6 +136,51 @@ async def test_a_cancelled_reader_does_not_cancel_the_load(monkeypatch):
     first.cancel()
     release.set()
     assert "A real sentence" in (await second).text
+
+
+@pytest.mark.asyncio
+async def test_pages_are_extracted_one_at_a_time_on_one_thread(monkeypatch):
+    """lxml crashes the process when trafilatura parses on two threads at
+    once (the module docstring): plain and rendered pages share one thread,
+    also when a reader is cancelled while its page is being parsed."""
+    threads, running, overlaps = set(), [], []
+    started = threading.Event()
+
+    def extract(html, url):
+        if running:
+            overlaps.append(url)
+        running.append(url)
+        threads.add(threading.get_ident())
+        started.set()
+        time.sleep(0.02)
+        running.remove(url)
+        return "Title", "Some text. " * 100
+
+    class Rendered:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def json(self):
+            return {"html": "<p>x</p>", "url": "https://example.com/rendered", "status": 200}
+
+    monkeypatch.setattr(wr, "_extract_html", extract)
+    monkeypatch.setattr(wr, "_get_internal_session",
+                        lambda: SimpleNamespace(post=lambda *a, **k: Rendered()))
+    monkeypatch.setenv("BROWSER_URL", "http://browser:8000")
+    _fake_get(monkeypatch, {"https://example.com/": _response(ARTICLE)})
+    cancelled = asyncio.create_task(wr._read_page("https://example.com/cancelled"))
+    while not started.is_set():
+        await asyncio.sleep(0)
+    cancelled.cancel()
+    await asyncio.gather(*(wr.read(f"https://example.com/{i}") for i in range(6)),
+                         *(wr._render(f"https://example.com/r{i}") for i in range(3)))
+    assert overlaps == []
+    assert len(threads) == 1
 
 
 @pytest.mark.asyncio

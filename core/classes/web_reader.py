@@ -21,6 +21,16 @@ The order, for one URL:
 Every outside request goes through one session whose resolver only returns
 public addresses, and every redirect hop is checked for a private IP
 literal (aiohttp skips the resolver for those). See web_policy for why.
+
+Pages are extracted one at a time, on one thread kept for it (_extractor),
+because doing it on several crashed the whole bot ("double free or
+corruption", in E2E when two workflow helpers searched at once). trafilatura
+parses every page with one shared lxml parser, and a thread whose first use
+of lxml is a parser another thread has used takes over that thread's libxml2
+string dictionary (lxml's _getThreadDict). That dictionary has no lock, so
+the two threads corrupt the heap when they work at the same time. lxml 6.2.1
+still does it. So nothing else in this process may use lxml or trafilatura:
+go through _extract.
 """
 import asyncio
 import json
@@ -28,6 +38,7 @@ import logging
 import socket
 import time
 from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
@@ -179,7 +190,7 @@ def _extract_html(html, url: str) -> tuple:
     """(title, text) of an HTML page. trafilatura keeps the main text and
     drops menus, footers and cookie banners; for pages it finds no article
     in (a listing, a store front), the whole visible text is used instead.
-    CPU-bound: run off the event loop."""
+    CPU-bound and not thread-safe: call it through _extract."""
     import trafilatura
     from bs4 import BeautifulSoup
     text = trafilatura.extract(html, url=url, favor_recall=True, include_comments=True,
@@ -199,6 +210,18 @@ def _extract_html(html, url: str) -> tuple:
         if not title and soup.title and soup.title.string:
             title = soup.title.string.strip()
     return title.strip(), text.strip()
+
+
+# One thread, not a lock around to_thread: a cancelled reader must not let the
+# next page in while its own is still being parsed, and pages that wait here
+# hold none of the default pool's threads.
+_extractor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="page-extract")
+
+
+async def _extract(html, url: str) -> tuple:
+    """_extract_html off the event loop, one page at a time (the module
+    docstring says why)."""
+    return await asyncio.get_running_loop().run_in_executor(_extractor, _extract_html, html, url)
 
 
 def _page(title: str, url: str, text: str, source: str) -> Page:
@@ -227,7 +250,7 @@ async def _render(url: str):
     if int(data.get("status") or 0) >= 400:
         logger.info(f"browser render of {url} got HTTP {data.get('status')}")
         return None
-    title, text = await asyncio.to_thread(_extract_html, data.get("html") or "", data.get("url") or url)
+    title, text = await _extract(data.get("html") or "", data.get("url") or url)
     return (title or data.get("title") or "").strip(), text, data.get("url") or url
 
 
@@ -249,7 +272,7 @@ async def _read_page(url: str) -> Page:
             "an image" if kind.startswith("image/") else (
                 "a video" if kind.startswith("video/") else f"a {kind} file"))
         raise FetchError("unsupported", f"That link is {what}, which can't be read as text.")
-    title, text = await asyncio.to_thread(_extract_html, response.body, response.url)
+    title, text = await _extract(response.body, response.url)
     thin = needs_browser(text, config["browser_min_chars"])
     # An error page is only worth rendering when the error may be a bot check
     # that a real browser passes; a 404 or a 500 renders as the same error.
