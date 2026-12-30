@@ -5,8 +5,8 @@ the bot is doing, behind a Discord login. It is its own small service (`dashboar
 the chart when `dashboard.enabled` is true. With it off, nothing about the bot changes.
 
 This guide is for whoever runs the bot. It covers what exists so far: signing in, the Overview, the
-servers, the global settings, the blocked users and the feature requests. More pages come with
-later releases.
+running work, the servers, the global settings, the blocked users and the feature requests. More
+pages come with later releases.
 
 ## What it can and cannot reach
 
@@ -127,13 +127,67 @@ queue, and how busy the brain and the LLM server are. Below that, what needs you
 | Redis has no password | Set `redis.password` (see "Redis" below) |
 | The bot is not reporting | Changes are still saved, and apply when it is back |
 
+**Running now** says how many brain calls and workflows are running and how long the longest has
+been going, with a link to Running work.
+
 The last few changes made in the dashboard are listed at the bottom.
+
+### Running work
+
+Every brain call (the bot doing a job for a reply) and workflow (a big job in its own thread)
+running now, in every server, the longest running first. The list refreshes every 5 seconds. It
+shows the 200 longest-running and says how many more there are.
+
+Each one shows:
+
+- The server and the channel (the channel's id, not its name yet).
+- Who asked: their id, or their name if the bot looked it up in the last day. **automatic** means
+  nobody is named.
+- What kind it is (chat, automatic, voice call or workflow) and its state.
+- The request, shortened.
+- How long it has been running, and its turns and tokens so far.
+- For a brain call, a line on what it is doing now, when there is one.
+
+**The request is not always a person's words.** For a brain call it is what the bot asked its
+brain to do, written by the model. For a workflow it is the brain's text, or what someone typed
+after `/task`. The line on what it is doing is written by a model too, or comes from a search.
+
+**Cancel** stops one of them. Press **Cancel**, then **Yes, stop it**.
+
+| What it is doing | What Cancel does |
+|---|---|
+| A brain call that is still waiting for a free slot or the workspace, or reading files from the chat | Ends it at once. Nothing was done |
+| A brain call that is working, or waiting for an answer in Discord | Stops it. What it made so far is posted, and its question is closed |
+| A brain call that is posting its files | Nothing: it is left to finish |
+| A brain call that handed its job to a workflow | Nothing: cancel the workflow's own row |
+| A workflow | Stops it, whether it is planning, waiting or working. The files it made are kept |
+
+**What the server sees.** It is told that an admin stopped it, never who.
+
+- For a brain call the bot still replies, and is told to say an admin stopped it. If the
+  "Working on it" card was up, it turns into **Stopped** with "An admin stopped it."
+- For a workflow the plan in the thread reads **Cancelled**, a last card says "It was stopped:
+  an admin stopped it." with what was found so far, its files are copied to the channel that
+  asked, and the bot replies there.
+
+After a press the page says what happened, and for which server:
+
+| Message | What it means, and what to do |
+|---|---|
+| Stopped | It is being stopped. The row goes once it has tidied up |
+| It is already posting its files, so it was left to finish | Nothing to do: it ends by itself |
+| It had already finished | Nothing to do |
+| It had already handed the job to a workflow, which was not stopped | Cancel the workflow's row if you want the job stopped |
+| The bot did not answer | This press will not take effect later. Look at the list and check that core is running; if the row is still there, press again |
+| The bot could not stop it | Look at core's log, then press again |
+| The bot is not reporting, so nothing was sent | See "The bot is not reporting" below |
+| The answer could not be read, so it may have been stopped | Look at the list: if the row is still there after a few seconds, press again |
 
 ### Servers
 
-Every server the bot is in, with its member count and how many settings it has of its own
-(overrides). A server marked **left** still has something stored, but the bot no longer reports
-it. Open a server for its two tabs.
+Every server the bot is in, with its member count, how many settings it has of its own
+(overrides) and how much work is running there now (a link to Running work). A server marked
+**left** still has something stored, but the bot no longer reports it. Open a server for its two tabs.
 
 **Settings** lists the settings a server can have its own value of.
 
@@ -229,6 +283,11 @@ kubectl logs deploy/<release>-dashboard-deployment -n <namespace> | grep audit
 Refused sign-ins are kept in a short list of their own, so a flood of them cannot push real changes
 out.
 
+Every press of **Cancel** on Running work is in the record, as `brain.cancel` or
+`workflow.cancel`: who pressed it, when, the run's id, server, kind, channel and user, and what it
+came to (`stopped`, `posting`, `finished`, `workflow`, `no answer`, `failed`, `not sent` or
+`unknown`). The request's text is not recorded.
+
 A server's own settings, its personality and chat values and the answers to feature requests are
 in the record too. Of a long personality only the first 200 characters of the old and new text
 are kept.
@@ -295,6 +354,8 @@ restart it.
 | Discord says the redirect is invalid | Add `<baseUrl>/auth/callback` to the login application, exactly |
 | Signed out straight after signing in | The address in the browser is not `dashboard.baseUrl`, or it is not HTTPS |
 | "The bot is not reporting" | Core is down, was not restarted after the switch, or cannot reach Redis |
+| Running work says its list is out of date, and has no Cancel | The bot is not reporting, so nothing can be cancelled from here. See the row above |
+| A job does not stop: "already posting its files" | It is left to finish, so that its files arrive. It ends by itself |
 | Saved, but the bot did not change | Look at when the setting applies; a restart one waits for core's next start |
 | Core exits at startup after a change made with `redis-cli` | A settings key must stay a hash: `HSET`, never `SET`. Delete the key you made and restart core |
 | One server has lost its own settings, and core's log says it is ignoring a key | That server's key is not a hash. The bot keeps the server's own values it last loaded until it restarts, then the server has none. Delete the key and set them again |

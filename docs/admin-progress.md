@@ -13,7 +13,7 @@ Status is one of: not started, in progress, in review, done.
 | 1. Settings in core, no UI | done | #271 | 2026-12-30 |
 | 2. The dashboard, login and global settings | done | #272 | 2026-12-30 |
 | 3. Per-server settings and feature requests | in review | #282 | |
-| 4. Running work and cancel | not started | | |
+| 4. Running work and cancel | in review | #TBD | |
 | 5. Schedules and rules | not started | | |
 | 6. Workflows and workspaces | not started | | |
 | 7. Skills and memories | not started | | |
@@ -336,21 +336,53 @@ Notes for later phases:
 
 ## Phase 4: Running work and cancel
 
-- [ ] `brain_runs.py`: every brain call registered with its state (section 9)
-- [ ] The `runs` status (section 7)
-- [ ] `brain.cancel`: a partial report with its files while running, a failed report while
+- [x] `brain_runs.py`: every brain call registered with its state (section 9)
+- [x] The `runs` status (section 7)
+- [x] `brain.cancel`: a partial report with its files while running, a failed report while
       waiting, left alone while posting files (section 9)
-- [ ] An admin's cancel told apart from a shutdown (section 9)
-- [ ] `ask_brain` refuses for the rest of a reply after an admin's stop (section 9)
-- [ ] `workflow.cancel` through `request_cancel` (section 9)
-- [ ] Running work page, and running work on the Overview and the Servers list (6.3)
-- [ ] Tests against the real `Runner` with `ScriptedModel`: cancel while running, while waiting
+- [x] An admin's cancel told apart from a shutdown (section 9)
+- [x] `ask_brain` refuses for the rest of a reply after an admin's stop (section 9)
+- [x] `workflow.cancel` through `request_cancel` (section 9)
+- [x] Running work page, and running work on the Overview and the Servers list (6.3)
+- [x] Tests against the real `Runner` with `ScriptedModel`: cancel while running, while waiting
       for a slot, in an automatic run; a stale command is dropped
-- [ ] `AGENTS.md` and `docs/admin.md` updated
+- [x] `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **More places end with a failed report** than the plan's two waits: reading the chat's files and
+  setting up the call's folder too.
+- **`ask_user`'s wait has no handle of its own** (section 9 asks for one): it is inside the agent
+  run's task, so cancelling that ends it and closes the question.
+- **A fourth outcome, `workflow`,** for a brain call that had already handed its job to a workflow:
+  nothing is stopped, and the workflow has its own row.
+- **A run that is not listed is still sent** while the bot reports. Core answers `finished`.
+- **A workflow can be stopped as it starts**: a cancelled start gives the server's slot back and
+  starts nothing.
+- **An old bug, found by review, is fixed here:** a resumed workspace container did not count as
+  changed, so an idle stop could remove it without saving. After a core restart, files were lost if
+  nothing ran in it.
+- **The page draws the 200 longest-running** and names from Redis are cut to 100 characters.
+- **The row has less than 6.3 lists:** the channel is its id (names come in phase 5), a person is
+  their id unless the bot looked their name up in the last day, and a workflow has a state but no
+  status line.
+- **The permission names** `runs.read` / `runs.cancel` were chosen here.
+- **Known and not fixed, on purpose:**
+  - A second cancel landing inside the slot's release leaves the server's workflow slot taken until
+    its claim expires (10 minutes), or until the bot's next start when its record was already saved.
+  - A hand-made `/running?press=...` link shows a notice for something that did not just happen
+    (display only).
+  - A cancelled start can leave its starter card or thread in Discord.
+
+Notes for later phases:
+
+- **`dashboard/published.py` is the one reader** of the servers' list and the running work.
+- **A timer-redrawn part with a confirm box** needs `hx-preserve` and a stable `id` on the box.
+- **`can()` gets the run's server at cancel time**, so a server's own admins could be added there.
+- **Phase 6's Workflows tab** can send `workflow.cancel`, which reaches the workflows of the running
+  core process.
+- **New audit actions:** `brain.cancel` and `workflow.cancel`, with the outcome in `new`. Their
+  wording is `_CANCEL_WORDS` in `views/overview.py`.
 
 ## Phase 5: Schedules and rules
 
