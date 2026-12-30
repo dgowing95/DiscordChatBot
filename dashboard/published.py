@@ -11,6 +11,7 @@ from dashboard import redis_store
 
 # A workflow stays listed for a moment in one of these; nothing is left to stop.
 ENDED_STATES = ("done", "partial", "failed", "cancelled", "interrupted")
+NAME_MAX = 100  # Discord's own limit on a server's name
 
 
 def number(value) -> int | None:
@@ -26,7 +27,7 @@ async def servers() -> dict:
     for guild_id, text in stored.items():
         entry = admin_protocol.load(text)
         if entry is not None:
-            found[guild_id] = {"name": str(entry.get("name") or guild_id),
+            found[guild_id] = {"name": str(entry.get("name") or guild_id)[:NAME_MAX],
                                "members": number(entry.get("members"))}
     return found
 

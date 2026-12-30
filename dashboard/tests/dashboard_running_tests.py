@@ -10,7 +10,7 @@ import pytest
 
 from classes import admin_protocol
 
-from dashboard import commands
+from dashboard import auth, commands
 from dashboard.views import running
 
 CORE = "dcb:admin:v1:test:core"
@@ -86,6 +86,14 @@ def press(client, run_id, htmx=True):
     return client.post(f"/running/{run_id}/cancel", headers={"HX-Request": "true"} if htmx else {})
 
 
+def down(monkeypatch, redis, *names):
+    async def fail(*args, **kwargs):
+        raise ConnectionError("down")
+
+    for name in names:
+        monkeypatch.setattr(redis, name, fail)
+
+
 # --- the list ---------------------------------------------------------------------
 def test_nothing_running(client, redis):
     html = page(client)
@@ -151,18 +159,30 @@ def test_wrong_shapes_are_skipped(client, redis):
         assert text not in html
 
 
-@pytest.mark.parametrize("started", [-1e308, 1e308, 0])
+@pytest.mark.parametrize("started", [-1e308, 1e308, 0, 800_000_000, 2_900_000_000])
 def test_an_impossible_start_time(client, redis, started):
     put_run(redis, started=started)
-    assert "draw a chart" in page(client)
-    assert page(client, "/")
+    html = page(client)
+    assert "draw a chart" in html and "running for" not in html
+    assert "The longest has been running" not in page(client, "/")
+
+
+def test_long_names_are_cut(client, redis, clock):
+    do(redis.hset("dcb:admin:v1:test:guilds", GUILD, admin_protocol.guild_entry("s" * 5000, "", 5)))
+    do(redis.hset("dcb:admin:v1:test:users", USER, admin_protocol.user_entry("u" * 5000, now=clock())))
+    put_run(redis)
+    for path in ("/running", "/"):
+        html = page(client, path)
+        assert "s" * 101 not in html and "u" * 101 not in html
+    assert "s" * 100 in page(client) and "u" * 100 in page(client)
 
 
 def test_five_hundred_runs(client, redis, clock):
     for number in range(500):
         put_run(redis, f"{number:032x}", request=f"job {number:03}", started=clock() - 500 + number)
     html = page(client)
-    assert html.count("Yes, stop it") == 500 and html.index("job 000") < html.index("job 499")
+    assert html.count("Yes, stop it") == 200 and html.index("job 000") < html.index("job 199")
+    assert "job 200" not in html and "Not shown: 300 more." in html
     assert "500 brain calls." in page(client, "/")
 
 
@@ -238,11 +258,14 @@ def test_other_boxes_stay(client, redis, bot):
     ({"outcome": "exploded"}, "failed", "The bot could not stop it", "the bot could not"),
     ({}, "failed", "The bot could not stop it", "the bot could not"),
     (False, "failed", "The bot could not stop it", "the bot could not"),
+    ("refused", "failed", "The bot could not stop it", "the bot could not"),
 ])
 def test_each_outcome(client, redis, bot, answer, outcome, words, changed):
     put_run(redis)
     if answer is False:
         bot["answer"] = admin_protocol.result(False, "The bot could not do that")
+    elif answer == "refused":
+        bot["answer"] = admin_protocol.result(False, "x", {"outcome": "stopped"})
     elif answer is not None:
         bot["answer"] = admin_protocol.result(True, "x", answer)
     reply = press(client, BRAIN)
@@ -254,12 +277,19 @@ def test_each_outcome(client, redis, bot, answer, outcome, words, changed):
     assert changed in html and "in Zeta" in html
 
 
-def test_a_run_that_is_gone(client, redis, bot):
+def test_a_run_that_is_not_listed_is_still_sent(client, redis, bot, admin_id):
+    bot["outcome"]("stopped")
     reply = press(client, BRAIN)
-    assert reply.status_code == 200 and "It had already finished." in reply.text
-    assert STREAM not in redis.data
+    assert reply.status_code == 200 and "Stopped." in reply.text and "That was" not in reply.text
+    assert sent(redis) == [("brain.cancel", {"run": BRAIN}, admin_id)]
     [entry] = audited(redis)
-    assert (entry["new"], entry["target"], entry["guild"], entry["detail"]) == ("finished", BRAIN, "", "")
+    assert (entry["new"], entry["target"], entry["guild"], entry["detail"]) == ("stopped", BRAIN, "", "")
+
+
+def test_nothing_unlisted_is_sent_to_a_silent_bot(client, redis, bot):
+    do(redis.delete(CORE))
+    assert "nothing was sent" in press(client, BRAIN).text
+    assert STREAM not in redis.data and audited(redis)[0]["new"] == "not sent"
 
 
 def test_nothing_is_sent_to_a_silent_bot(client, redis, bot):
@@ -270,12 +300,104 @@ def test_nothing_is_sent_to_a_silent_bot(client, redis, bot):
     assert audited(redis)[0]["new"] == "not sent"
 
 
-def test_a_plain_form_gets_the_page(client, redis, bot):
+def test_a_plain_form_is_redirected(client, redis, bot):
     put_run(redis)
     bot["outcome"]("stopped")
     reply = press(client, BRAIN, htmx=False)
-    assert reply.status_code == 200 and "<title>Running work" in reply.text
-    assert "Stopped. That was the brain call in Zeta." in reply.text and "hx-swap-oob" not in reply.text
+    assert reply.status_code == 303
+    assert reply.headers["location"] == f"/running?press=stopped&work=brain&server={GUILD}"
+    html = page(client, reply.headers["location"])
+    assert "<title>Running work" in html and "Stopped. That was the brain call in Zeta." in html
+    assert "hx-swap-oob" not in html and len(sent(redis)) == 1
+
+
+def test_only_known_words_come_from_the_address(client, redis):
+    assert 'class="notice' not in page(client, "/running?press=hello&work=brain&server=1")
+    html = page(client, "/running?press=stopped&work=brain&server=<b>")
+    assert "in an unknown server." in html and "<b>" not in html
+    assert "That was" not in page(client, "/running?press=stopped&work=other")
+
+
+@pytest.mark.parametrize("htmx", [True, False])
+def test_the_answer_cannot_be_read(client, redis, bot, monkeypatch, caplog, htmx):
+    put_run(redis)
+
+    async def fail(seconds):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(commands, "sleep", fail)
+    reply = press(client, BRAIN, htmx=htmx)
+    assert reply.status_code == (200 if htmx else 303)
+    html = reply.text if htmx else page(client, reply.headers["location"])
+    assert "The answer could not be read, so it may have been stopped." in html
+    assert len(sent(redis)) == 1
+    [entry] = audited(redis)
+    assert entry["new"] == "unknown"
+    assert "may have been stopped" in page(client, "/overview/live")
+
+
+@pytest.mark.parametrize("htmx", [True, False])
+def test_redis_goes_after_the_command(client, redis, bot, monkeypatch, caplog, htmx):
+    put_run(redis)
+    real = redis.xadd
+
+    async def xadd_then_down(*args, **kwargs):
+        await real(*args, **kwargs)
+        down(monkeypatch, redis, "xadd", "hgetall", "hget")
+        # get stays for the session, but not for the command's answer
+        real_get = redis.get
+
+        async def get(name):
+            if ":result:" in name or name == CORE:
+                raise ConnectionError("down")
+            return await real_get(name)
+
+        monkeypatch.setattr(redis, "get", get)
+
+    monkeypatch.setattr(redis, "xadd", xadd_then_down)
+    with caplog.at_level("INFO"):
+        reply = press(client, BRAIN, htmx=htmx)
+    assert reply.status_code == 200 and "it may have been stopped" in reply.text
+    assert "Nothing is running." not in reply.text
+    assert ("could not be read just now" in reply.text) is not htmx
+    lines = [r for r in caplog.records if r.name == "dashboard.audit" and "brain.cancel" in r.getMessage()]
+    assert len(lines) == 1 and '"new": "unknown"' in lines[0].getMessage()
+    monkeypatch.undo()
+    assert len(do(redis.xrange(STREAM))) == 1
+
+
+def test_an_audit_write_that_fails_is_not_an_error(client, redis, bot, monkeypatch, caplog):
+    put_run(redis)
+    bot["outcome"]("stopped")
+    real = redis.xadd
+
+    async def xadd(name, *args, **kwargs):
+        if name == AUDIT:
+            raise ConnectionError("down")
+        return await real(name, *args, **kwargs)
+
+    monkeypatch.setattr(redis, "xadd", xadd)
+    with caplog.at_level("INFO"):
+        reply = press(client, BRAIN)
+    assert reply.status_code == 200 and "Stopped." in reply.text
+    assert sum(r.name == "dashboard.audit" for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("guild, asked", [(GUILD, GUILD), ("123", None), ("", None)])
+def test_can_is_asked_about_the_runs_server(client, redis, bot, monkeypatch, guild, asked):
+    put_run(redis, guild=guild)
+    bot["outcome"]("stopped")
+    calls = []
+    monkeypatch.setattr(auth, "can", lambda user, action, guild_id=None: calls.append((action, guild_id)) or True)
+    assert press(client, BRAIN).status_code == 200
+    assert calls == [("runs.cancel", None), ("runs.cancel", asked)]
+
+
+def test_a_refusal_for_that_server_sends_nothing(client, redis, bot, monkeypatch):
+    put_run(redis)
+    monkeypatch.setattr(auth, "can", lambda user, action, guild_id=None: guild_id != GUILD)
+    assert press(client, BRAIN).status_code == 403
+    assert STREAM not in redis.data and AUDIT not in redis.data
 
 
 @pytest.mark.parametrize("run_id", ["x", "a" * 31, "a" * 33, "b" * 9, "b" * 11, "A" * 32, "g" * 10,
@@ -297,7 +419,7 @@ def test_the_plain_form_carries_the_token(client, redis, bot):
     bot["outcome"]("stopped")
     token = re.search(r'name="csrf" value="([^"]+)"', page(client)).group(1)
     del client.headers["X-CSRF-Token"]
-    assert client.post(f"/running/{BRAIN}/cancel", data={"csrf": token}).status_code == 200
+    assert client.post(f"/running/{BRAIN}/cancel", data={"csrf": token}).status_code == 303
     assert len(sent(redis)) == 1
 
 

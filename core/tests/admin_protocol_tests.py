@@ -111,3 +111,13 @@ def test_a_run_entry_round_trips_and_long_text_is_cut():
 ])
 def test_a_run_entry_of_the_wrong_shape_is_not_parsed(change):
     assert ap.parse_run(json.dumps({**_run_entry(), **change})) is None
+
+
+@pytest.mark.parametrize("run_id, kind, fits", [
+    ("a" * 32, "chat", True), ("a" * 32, "automatic", True), ("a" * 32, "voice", True),
+    ("b" * 10, "workflow", True), ("a" * 32, "workflow", False), ("b" * 10, "chat", False),
+    ("b" * 10, "automatic", False), ("b" * 10, "voice", False),
+])
+def test_a_runs_kind_fits_its_id(run_id, kind, fits):
+    entry = {**_run_entry(), "id": run_id, "kind": kind}
+    assert (ap.parse_run(json.dumps(entry)) is not None) is fits

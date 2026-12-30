@@ -221,15 +221,20 @@ def run_entry(*, id: str, kind: str, guild, channel, user, request: str, started
 
 def parse_run(text) -> dict | None:
     """A `runs` field for the dashboard, or None for anything of the wrong
-    shape. Long text is cut."""
+    shape, a kind that does not fit its id's shape included: the id decides
+    which command cancels it. Long text is cut."""
     entry = load(text)
     if entry is None:
         return None
     run_id = entry.get("id")
-    if not isinstance(run_id, str) or not (_COMMAND_ID_RE.fullmatch(run_id)
-                                           or _WORKFLOW_ID_RE.fullmatch(run_id)):
+    if not isinstance(run_id, str):
+        return None
+    workflow = bool(_WORKFLOW_ID_RE.fullmatch(run_id))
+    if not (workflow or _COMMAND_ID_RE.fullmatch(run_id)):
         return None
     if entry.get("kind") not in RUN_KINDS or entry.get("state") not in RUN_STATES:
+        return None
+    if (entry["kind"] == "workflow") != workflow:
         return None
     out = {"id": run_id, "kind": entry["kind"], "state": entry["state"]}
     for name in ("guild", "channel", "user"):

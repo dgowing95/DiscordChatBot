@@ -226,6 +226,7 @@ _CANCEL_WORDS = {
     "no answer": "tried to stop {}; the bot did not answer",
     "failed": "tried to stop {}; the bot could not",
     "not sent": "tried to stop {} while the bot was not reporting",
+    "unknown": "pressed Cancel on {}; the answer could not be read, so it may have been stopped",
 }
 
 

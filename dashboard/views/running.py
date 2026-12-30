@@ -5,34 +5,52 @@ workflow running now, and the Cancel button.
 when core's state is gone the list is marked as out of date and offers no
 Cancel.
 
+**Only the longest running are drawn**, ROWS_MAX of them, and the page says
+how many more there are.
+
 **Cancel waits for the answer** in the request itself (dashboard/commands.py).
 Waiting holds no thread, only this one browser request, and a cancel normally
 answers in under a second. "Did not answer" means it will not happen later.
 Every press is one audit entry, `brain.cancel` or `workflow.cancel`, with the
-outcome in `new`. The request's text is not logged: it comes from a server's
+outcome in `new`: also when the answer could not be read ("unknown"), since
+the bot may have carried the command out. The request's text is not logged: it comes from a server's
 conversation (the bot's own wording of what was asked, or the words given to
 /task), not from the operator.
+
+A plain form post is answered with a redirect, so that a reload does not press
+again. The address carries only the outcome's code, the kind of work and the
+server's id; the words are looked up when the page is drawn.
 
 The list redraws every 5 seconds. Each row's confirm box has `hx-preserve`, so
 one that is open stays open.
 """
+import logging
 import re
 from datetime import datetime, timezone
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
 
 from classes import admin_protocol
 
-from dashboard import audit, commands, published, redis_store
+from dashboard import audit, auth, commands, published, redis_store
 from dashboard.app import render
 from dashboard.auth import User, require
 from dashboard.views.blocked import fresh_name
 
 router = APIRouter()
+log = logging.getLogger("dashboard.running")
+
+ROWS_MAX = 200
 
 # The id's shape says which command cancels it (admin_protocol).
 _BRAIN_ID = re.compile(r"[0-9a-f]{32}")
 _WORKFLOW_ID = re.compile(r"[0-9a-f]{10}")
+_SERVER_ID = re.compile(r"[1-9][0-9]{4,24}")
+
+# The kind of work a press was about -> what the notice calls it.
+_WORK = {"brain": "brain call", "workflow": "workflow"}
 
 KINDS = {"chat": "Chat", "automatic": "Automatic", "voice": "Voice call", "workflow": "Workflow"}
 
@@ -65,6 +83,8 @@ OUTCOMES = {
     "no answer": (f"{commands.NO_ANSWER}. This press will not take effect later", "error"),
     "failed": ("The bot could not stop it", "error"),
     "not sent": ("The bot is not reporting, so nothing was sent", "warn"),
+    "unknown": ("The answer could not be read, so it may have been stopped. "
+                "Look at the list to see", "warn"),
 }
 _FROM_CORE = admin_protocol.CANCEL_OUTCOMES
 assert set(_FROM_CORE) <= set(OUTCOMES), "an outcome core can answer has no words here"
@@ -116,14 +136,15 @@ async def _context(handled: str = "") -> dict:
     servers = await published.servers()
     names = await redis_store.redis().hgetall(redis_store.key(admin_protocol.USERS))
     rows = []
-    for run in runs:
+    for run in runs[:ROWS_MAX]:
         label, colour = STATES[run["state"]]
         rows.append({
             "id": run["id"],
             "server": servers.get(run["guild"], {}).get("name") or run["guild"] or "Unknown server",
             # Only the id is published: phase 5 brings channel names.
             "channel": run["channel"],
-            "who": (fresh_name(names.get(run["user"])) or run["user"]) if run["user"] else "automatic",
+            "who": ((fresh_name(names.get(run["user"]))[:published.NAME_MAX] or run["user"])
+                    if run["user"] else "automatic"),
             "kind": KINDS[run["kind"]],
             "request": run["request"],
             "age": duration(run["started"]),
@@ -135,35 +156,68 @@ async def _context(handled: str = "") -> dict:
             "tokens": f"{run['tokens']:,} token{'' if run['tokens'] == 1 else 's'}",
             "cancel": not stale and run["state"] not in published.ENDED_STATES and run["id"] != handled,
         })
-    return {"rows": rows, "stale": stale}
+    return {"rows": rows, "stale": stale, "more": max(0, len(runs) - ROWS_MAX)}
 
 
 async def _press(request: Request, user: User, run_id: str, kind: str) -> tuple[str, dict | None]:
-    """Sends the cancel if there is something to send it to, and records the
-    press. (the outcome, the run as it was published)."""
+    """Sends the cancel, unless the bot is not reporting, and records the
+    press. A run that is not listed is sent too: core's list is written again
+    after a Redis outage, so only core can say it has finished. (the outcome,
+    the run as it was published)."""
     run = await published.run(run_id)
+    # The server comes from Redis: anything but an id counts as no server.
+    guild = run["guild"] if run and _SERVER_ID.fullmatch(run["guild"]) else None
+    if not auth.can(user, "runs.cancel", guild):
+        raise HTTPException(403)
     if await redis_store.get_json(redis_store.key(admin_protocol.CORE)) is None:
         outcome = "not sent"
-    elif run is None:
-        outcome = "finished"
     else:
-        answer = await commands.send(kind, {"run": run_id}, user.id)
-        outcome = answer["data"].get("outcome")
-        if not answer["ok"] and answer["text"] == commands.NO_ANSWER:
-            outcome = "no answer"
-        elif not answer["ok"] or outcome not in _FROM_CORE:
-            outcome = "failed"
+        try:
+            answer = await commands.send(kind, {"run": run_id}, user.id)
+        except Exception:
+            # The bot may have the command already: the press is still recorded.
+            log.exception("could not read the answer to %s %s", kind, run_id)
+            outcome = "unknown"
+        else:
+            outcome = answer["data"].get("outcome")
+            if not answer["ok"] and answer["text"] == commands.NO_ANSWER:
+                outcome = "no answer"
+            elif not answer["ok"] or outcome not in _FROM_CORE:
+                outcome = "failed"
     detail = ""
     if run is not None:
         detail = f"{run['kind']}, channel {run['channel']}, user {run['user'] or 'none'}"
-    await audit.record(request, kind, target=run_id, guild=run["guild"] if run else "",
-                       new=outcome, detail=detail)
+    try:
+        await audit.record(request, kind, target=run_id, guild=run["guild"] if run else "",
+                           new=outcome, detail=detail)
+    except Exception:
+        # record() writes its log line first, so the press is on record there.
+        log.exception("could not add %s %s to the audit log", kind, run_id)
     return outcome, run
 
 
+async def _notice(outcome: str, work: str, guild: str) -> dict:
+    """What the page says about a press; {} for an outcome that is not one.
+    `work` is a key of _WORK, or "" when the run was not listed."""
+    if outcome not in OUTCOMES:
+        return {}
+    text, level = OUTCOMES[outcome]
+    text += "."
+    if work in _WORK:
+        try:
+            server = (await published.servers()).get(guild, {}).get("name")
+        except Exception:
+            server = None
+        if not server:
+            server = guild if _SERVER_ID.fullmatch(guild) else "an unknown server"
+        text += f" That was the {_WORK[work]} in {server}."
+    return {"notice": text, "level": level}
+
+
 @router.get("/running")
-async def running(request: Request, user: User = Depends(require("runs.read"))):
-    return render(request, "running.html", **await _context())
+async def running(request: Request, press: str = "", work: str = "", server: str = "",
+                  user: User = Depends(require("runs.read"))):
+    return render(request, "running.html", **await _notice(press, work, server), **await _context())
 
 
 @router.get("/running/live")
@@ -180,12 +234,21 @@ async def cancel(request: Request, run_id: str, user: User = Depends(require("ru
     else:
         raise HTTPException(404)
     outcome, run = await _press(request, user, run_id, kind)
-    text, level = OUTCOMES[outcome]
-    text += "."
-    if run is not None:
-        servers = await published.servers()
-        server = servers.get(run["guild"], {}).get("name") or run["guild"] or "an unknown server"
-        text += f" That was the {'workflow' if run['kind'] == 'workflow' else 'brain call'} in {server}."
+    work = "" if run is None else "workflow" if run["kind"] == "workflow" else "brain"
+    guild = run["guild"] if run and _SERVER_ID.fullmatch(run["guild"]) else ""
     htmx = bool(request.headers.get("hx-request"))
-    return render(request, "partials/running_result.html" if htmx else "running.html",
-                  notice=text, level=level, oob=htmx, **await _context(run_id))
+    # The press is made: from here a Redis that fails costs the list, not the
+    # answer.
+    try:
+        context = await _context(run_id)
+    except Exception:
+        log.exception("could not read the running work after %s %s", kind, run_id)
+        context = None
+    if htmx:
+        template = "partials/running_result.html" if context else "partials/running_notice.html"
+        return render(request, template, oob=True, **await _notice(outcome, work, guild), **context or {})
+    if context is None:
+        return render(request, "running.html", unread=True, **await _notice(outcome, work, guild))
+    query = {"press": outcome, "work": work, "server": guild}
+    return RedirectResponse("/running?" + urlencode({k: v for k, v in query.items() if v}),
+                            status_code=303)

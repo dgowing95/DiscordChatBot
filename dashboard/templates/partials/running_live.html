@@ -1,4 +1,7 @@
 <div id="running-live" hx-get="/running/live" hx-trigger="every 5s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if unread %}
+  <div class="notice notice-warn"><p>The list could not be read just now.</p></div>
+  {% else %}
   {% if stale %}
   <div class="notice notice-warn"><p>The bot has not reported in, so this list is out of date and nothing can be cancelled from here.</p></div>
   {% endif %}
@@ -41,5 +44,9 @@
   <p class="empty">No running work was on record.</p>
   {% else %}
   <p class="empty">Nothing is running.</p>
+  {% endif %}
+  {% if more %}
+  <p class="muted">Only the longest running are shown. Not shown: {{ more }} more.</p>
+  {% endif %}
   {% endif %}
 </div>

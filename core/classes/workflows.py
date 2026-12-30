@@ -473,10 +473,12 @@ def _store():
 
 
 @contextlib.asynccontextmanager
-async def _slot_given_back_on_cancel(store, guild_id, workflow_id):
+async def _slot_given_back_on_cancel(store, guild_id, workflow_id, brain_run=None, saved=()):
     """A start that is cancelled (an admin stops the brain call, or a
     shutdown) frees the server's slot, which would otherwise stay taken until
-    its claim ran out."""
+    its claim ran out. An admin's stop also marks a record already being saved
+    (`saved`) cancelled; a shutdown leaves it live, so that the next start
+    says it was interrupted."""
     try:
         yield
     except asyncio.CancelledError:
@@ -484,6 +486,12 @@ async def _slot_given_back_on_cancel(store, guild_id, workflow_id):
             await store.release(guild_id, workflow_id)
         except Exception as e:
             logger.warning(f"Workflow: could not give back a slot: {e}")
+        # After the release, so a second cancel here cannot keep the slot.
+        if saved and brain_run is not None and brain_run.stopped_by_admin:
+            try:
+                await store.save({**saved[0], "state": wp.CANCELLED})
+            except Exception as e:
+                logger.warning(f"Workflow: could not save its record: {e}")
         raise
 
 
@@ -518,7 +526,9 @@ async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str =
                                        "now. Try again later. Say so.")
     store = _store()
     workflow_id = uuid.uuid4().hex[:10]
-    async with _slot_given_back_on_cancel(store, guild_id, workflow_id):
+    saved = []  # the record, from when its first save begins
+    async with _slot_given_back_on_cancel(store, guild_id, workflow_id, ctx.get("brain_run"),
+                                          saved):
         try:
             claimed = await store.claim(guild_id, workflow_id, wp.max_per_guild())
         except Exception as e:
@@ -547,6 +557,7 @@ async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str =
             "state": wp.PLANNING, "plan": None, "steps": {}, "turns": 0,
             "created_at": time.time(), "instance": instance(),
         }
+        saved.append(record)
         try:
             await store.save(record)
         except Exception as e:
