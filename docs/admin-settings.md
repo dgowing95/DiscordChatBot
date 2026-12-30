@@ -241,7 +241,7 @@ The dashboard checks these at least as strictly as the commands do: reply chance
 | The content guard's connection | `contentGuard.apiKey`, `baseUrl`, `model`, `maxRetries`, `retryBackoff`, `cacheTtlSeconds`, `debug` | The key is a secret and the endpoint is a connection. The rest tune that endpoint. Only the on/off switch is in the dashboard. |
 | Other pods | `llamacpp.*`, `strata.*`, the rest of `diffusion.*` (model, steps, size, guidance, offload, quantize, queue, seed, negative prompt, long prompts, GPU pinning), `browser.*`, and for voice: `image`, `bridgePort`, `speechPort`, `silenceMs`, `defaultVoice`, `stt*`, `tts*`, `queueSize` | Read by a container other than core, at its start. `voice.defaultVoice` and the browser's `timeout` and `settleSeconds` are read by core too, and both readers must agree. |
 | Kubernetes | `image`, `nameOverride`, `fullnameOverride`, `pvc.*`, every `*Resources`, `metrics.*`, and the new `dashboard.*` and `redis.*` | They describe the deployment, not the bot's behaviour. |
-| No chart key | `LOG_LEVEL`, `LLM_EXTRA_HEADERS`, `IMAGE_GEN_TIMEOUT`, `APP_VERSION`, `VOICE_DEBUG`, `WORKFLOW_DEV_INJECT`, `VOICE_DEV_INJECT`, and `WORKSPACE_INSTANCE` (the chart sets it from the namespace and release name) | Set by the platform, or for development only. |
+| No chart key | `LOG_LEVEL`, `LLM_EXTRA_HEADERS`, `IMAGE_GEN_TIMEOUT`, `APP_VERSION`, `VOICE_BRIDGE_TOKEN`, `VOICE_DEBUG`, `WORKFLOW_DEV_INJECT`, `VOICE_DEV_INJECT`, and `WORKSPACE_INSTANCE` (the chart sets it from the namespace and release name) | Set by the platform, or for development only. |
 
 ## Suggested additions
 

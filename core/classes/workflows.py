@@ -85,6 +85,13 @@ Why things are the way they are:
   answered.
 - **A restart interrupts**: resume is out of scope. At startup every live
   workflow becomes INTERRUPTED and its thread is told (interrupt_all).
+- **Its server's settings, and its limits taken once**
+  (classes/runtime_settings.py): settings can change while the bot runs. The
+  task's empty context is given the workflow's server and has the `new work`
+  settings pinned (_enter_server), before the task starts, so every agent,
+  helper and tool in it reads that server's values as they were. The workflow
+  also keeps that snapshot (Workflow.settings, read with _limits), for its
+  methods, which may be called from outside that context. Never persisted.
 """
 import asyncio
 import contextvars
@@ -94,12 +101,13 @@ import logging
 import posixpath
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 
 import discord
 
-from classes import brain_result, llm_lanes, token_usage, workspace_lifecycle
+from classes import brain_result, llm_lanes, runtime_settings, token_usage
 from classes import workflow_policy as wp
 from classes.brain_result import BrainReport
 from classes import card as cards, card_kit as K
@@ -359,6 +367,8 @@ class Workflow:
     question_id: int | None = None
     question_after: int = 0
     question: asyncio.Future | None = None
+    # The settings as they were when it started (_limits).
+    settings: Mapping | None = None
 
     @property
     def id(self) -> str:
@@ -381,13 +391,13 @@ class Workflow:
         return self.record.get("thread_url", "")
 
     def deadline(self) -> float:
-        return self.started + wp.timeout()
+        return self.started + wp.timeout(_limits(self))
 
     def seconds_left(self) -> float:
         return max(0.0, self.deadline() - time.monotonic())
 
     def turns_left(self) -> int:
-        return max(0, wp.max_turns() - self.turns)
+        return max(0, wp.max_turns(_limits(self)) - self.turns)
 
     def add_tokens(self, tokens: int) -> None:
         self.tokens += tokens
@@ -395,7 +405,7 @@ class Workflow:
     def over_tokens(self, reserve: int = 0) -> bool:
         """Past WORKFLOW_MAX_TOKENS, or past it less `reserve` (_held_tokens:
         where the steps stop, so the check and the final report have some)."""
-        limit = wp.max_tokens()
+        limit = wp.max_tokens(_limits(self))
         return bool(limit) and self.tokens >= limit - reserve
 
     def add_cost(self, dollars: float) -> None:
@@ -403,7 +413,7 @@ class Workflow:
 
     def over_cost(self, reserve: float = 0.0) -> bool:
         """Past WORKFLOW_MAX_COST, or past it less `reserve` (_held_cost)."""
-        limit = wp.max_cost()
+        limit = wp.max_cost(_limits(self))
         return bool(limit) and self.cost >= limit - reserve
 
     def over_budget(self, held: bool = False) -> bool:
@@ -411,6 +421,20 @@ class Workflow:
         short of them by what the check and the final report keep."""
         return (self.over_tokens(_held_tokens(self) if held else 0)
                 or self.over_cost(_held_cost(self) if held else 0.0))
+
+
+def _limits(wf) -> Mapping:
+    """The settings `wf` started with, for reading its limits. Without a
+    snapshot, the settings of the current context."""
+    settings = getattr(wf, "settings", None)
+    return runtime_settings.env() if settings is None else settings
+
+
+def _enter_server(guild_id) -> None:
+    """Run in a new workflow's context: its server, with the `new work`
+    settings fixed as they are now."""
+    runtime_settings.current_guild.set(int(guild_id))
+    runtime_settings.pin_new_work()
 
 
 # workflow id -> its handle, while it runs in this process.
@@ -467,7 +491,9 @@ async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str =
     requester = ctx.get("user_id")
     if not guild_id or not requester:
         return StartResult(False, text="A workflow needs a server and a person who asked.")
-    if len(_RUNNING) >= max(1, workspace_lifecycle.max_warm() - 1):
+    from classes.workspace_manager import workspaces
+    # The manager's own number: it keeps the one it was built with.
+    if len(_RUNNING) >= max(1, workspaces().max_warm - 1):
         return StartResult(False, text="The bot is running as many workflows as it can right "
                                        "now. Try again later. Say so.")
     store = _store()
@@ -507,10 +533,15 @@ async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str =
         await store.release(guild_id, workflow_id)
         return StartResult(False, text="The bot could not start a workflow right now. Say so.")
     wf = Workflow(record=record, ctx=_run_context(ctx, record, thread), thread=thread,
-                  origin_channel=ctx.get("channel"))
+                  origin_channel=ctx.get("channel"),
+                  settings=runtime_settings.env(guild_id))
     _RUNNING[workflow_id] = wf
     # An empty context: nothing of the caller's (its lane, its run) leaks in.
-    wf.task = asyncio.get_running_loop().create_task(_run(wf), context=contextvars.Context())
+    # Its server and pin go in now, with the snapshot above: the task only
+    # starts later, and the settings may have changed by then.
+    context = contextvars.Context()
+    context.run(_enter_server, guild_id)
+    wf.task = asyncio.get_running_loop().create_task(_run(wf), context=context)
     metrics.set_workflows_running(len(_RUNNING))
     logger.info(f"Workflow {workflow_id}: started ({trigger}) in {thread.jump_url}")
     return StartResult(True, thread_url=thread.jump_url)
@@ -684,7 +715,8 @@ async def _body(wf: Workflow) -> tuple[str, BrainReport]:
     async with _acquire_workspace(wf.guild_id) as lease:
         wf.lease = lease
         wf.ctx.update({"session": lease.session, "workspace_root": lease.root})
-        return await asyncio.wait_for(_work(wf), wp.timeout() + FINISH_RESERVE_SECONDS + 60)
+        return await asyncio.wait_for(
+            _work(wf), wp.timeout(_limits(wf)) + FINISH_RESERVE_SECONDS + 60)
 
 
 async def _work(wf: Workflow) -> tuple[str, BrainReport]:
@@ -756,29 +788,29 @@ async def _work(wf: Workflow) -> tuple[str, BrainReport]:
     return wp.PARTIAL, report
 
 
-def _verify_reserve_seconds() -> int:
+def _verify_reserve_seconds(wf: Workflow) -> int:
     """A job set to a short time keeps a fifth instead."""
-    return min(VERIFY_RESERVE_SECONDS, wp.timeout() // 5)
+    return min(VERIFY_RESERVE_SECONDS, wp.timeout(_limits(wf)) // 5)
 
 
 def _step_reserve_seconds(wf: Workflow) -> float:
     """The seconds helpers leave for the check and the final report."""
-    return FINISH_RESERVE_SECONDS + _verify_reserve_seconds() // (2 if wf.checked else 1)
+    return FINISH_RESERVE_SECONDS + _verify_reserve_seconds(wf) // (2 if wf.checked else 1)
 
 
 def _held_turns(wf: Workflow) -> int:
     """The turns helpers leave for the check and the final report."""
-    return wp.turn_reserve() // (2 if wf.checked else 1)
+    return wp.turn_reserve(_limits(wf)) // (2 if wf.checked else 1)
 
 
 def _held_tokens(wf: Workflow) -> int:
     """The tokens helpers leave for the check and the final report."""
-    return wp.token_reserve() // (2 if wf.checked else 1)
+    return wp.token_reserve(_limits(wf)) // (2 if wf.checked else 1)
 
 
 def _held_cost(wf: Workflow) -> float:
     """The dollars helpers leave for the check and the final report."""
-    return wp.cost_reserve() / (2 if wf.checked else 1)
+    return wp.cost_reserve(_limits(wf)) / (2 if wf.checked else 1)
 
 
 def _waiting_steps(wf: Workflow) -> int:
@@ -792,7 +824,7 @@ def _helpers_at_once() -> int:
     beside chat's. Two helpers turn about on one slot would each lose the
     other's cached prompt on every call, so they would both crawl."""
     from classes.llm_roles import SUBAGENT, role_config
-    limit = wp.subagent_max_concurrent()
+    limit = wp.subagent_max_concurrent(runtime_settings.env())
     lanes = llm_lanes.lanes_for(role_config(SUBAGENT).host_key)
     return limit if lanes is None else max(1, min(limit, lanes.slots - lanes.chat_reserved))
 
@@ -918,7 +950,7 @@ async def _agent_run(wf: Workflow, agent, task: str, *, max_turns: int, lane: st
     from classes.loop_guard import LoopGuard
     from classes.text_llm_handler import ToolMetricsHooks
 
-    guard = LoopGuard(brain_policy.repeat_limit())
+    guard = LoopGuard(brain_policy.repeat_limit(_limits(wf)))
     hooks = brain.BrainHooks(ToolMetricsHooks(wf.guild_id, caller=caller), progress or RunHooks(),
                              guard)
     # Helpers run on the subagent role's server, the manager on the brain's.
@@ -929,8 +961,8 @@ async def _agent_run(wf: Workflow, agent, task: str, *, max_turns: int, lane: st
         run_config = brain._run_config(wf.lease, guard, hooks.context_watch)
     else:
         run_config = RunConfig(
-            call_model_input_filter=brain.input_filter(guard, brain_policy.trim_keep_recent(),
-                                                       hooks.context_watch),
+            call_model_input_filter=brain.input_filter(
+                guard, brain_policy.trim_keep_recent(_limits(wf)), hooks.context_watch),
             group_id=f"workflow-{wf.id}")
     used = [0, 0.0]  # this run's tokens and dollars
     # What is left of its share: wf.tokens and wf.cost grow as it spends, so
@@ -968,20 +1000,21 @@ async def _agent_run(wf: Workflow, agent, task: str, *, max_turns: int, lane: st
     share = 0
     cost_share = 0.0
     spent = None
-    if holds_back and (wp.max_tokens() or wp.max_cost()):
+    token_limit, cost_limit = wp.max_tokens(_limits(wf)), wp.max_cost(_limits(wf))
+    if holds_back and (token_limit or cost_limit):
         waiting = _waiting_steps(wf)
-        if wp.max_tokens():
-            share = int(wp.run_share(wp.max_tokens() - _held_tokens(wf) - wf.tokens
+        if token_limit:
+            share = int(wp.run_share(token_limit - _held_tokens(wf) - wf.tokens
                                      - wf.token_promised, wf.sharing, waiting))
-        if wp.max_cost():
-            cost_share = wp.run_share(wp.max_cost() - _held_cost(wf) - wf.cost
+        if cost_limit:
+            cost_share = wp.run_share(cost_limit - _held_cost(wf) - wf.cost
                                       - wf.cost_promised, wf.sharing, waiting)
 
         def spent():
             return (wf.over_budget(held=True)
-                    or (bool(wp.max_tokens()) and used[0] >= share)
-                    or (bool(wp.max_cost()) and used[1] >= cost_share))
-    elif workspace and (wp.max_tokens() or wp.max_cost()):
+                    or (bool(token_limit) and used[0] >= share)
+                    or (bool(cost_limit) and used[1] >= cost_share))
+    elif workspace and (token_limit or cost_limit):
         # The check may use the reserves, but not past the limits themselves.
         def spent():
             return wf.over_budget()
@@ -1183,7 +1216,7 @@ def _model_settings(role: str, effort: str | None = None):
     one that uses it all is stopped at a limit (laned_model.OutputCapped)."""
     from agents import ModelSettings
     from classes.llm_roles import SUBAGENT, role_config
-    cap = wp.subagent_max_output_tokens() if role == SUBAGENT else 0
+    cap = wp.subagent_max_output_tokens(runtime_settings.env()) if role == SUBAGENT else 0
     return ModelSettings(temperature=0.5,
                          reasoning={"effort": effort or role_config(role).reasoning_effort},
                          max_tokens=cap or None)
@@ -1235,7 +1268,8 @@ def _subagent(role: str):
         tool_use_behavior={"stop_at_tool_names": ["submit_verdict" if role == wp.VERIFIER
                                                   else "report"]},
         model_settings=_model_settings(
-            SUBAGENT, wp.researcher_effort() if role == wp.RESEARCHER else None))
+            SUBAGENT, wp.researcher_effort(runtime_settings.env())
+            if role == wp.RESEARCHER else None))
 
 
 def asked_in(wf: Workflow) -> str:
@@ -1312,7 +1346,7 @@ async def _approve(wf: Workflow) -> bool:
         metrics.inc_workflow_plan_approval("dev")
         await _set_state(wf, "approve")
         return True
-    seconds = wp.plan_approval_seconds()
+    seconds = wp.plan_approval_seconds(_limits(wf))
     until = None  # when the posted plan's wait ends; None = post it
     # Says where the plan is: the rewording call cannot see it, and told only
     # "my plan" a small model asked for the plan or refused (seen on Strata).
@@ -1366,7 +1400,7 @@ async def _approve(wf: Workflow) -> bool:
             return False
         # An edit: the requester's message in the thread. A refused one keeps
         # the plan's wait running: writing again must not extend it.
-        if max(wf.revisions, wf.failed_revisions) >= wp.plan_revisions():
+        if max(wf.revisions, wf.failed_revisions) >= wp.plan_revisions(_limits(wf)):
             wf.ledger.record_decision([event.seq], "declined", "No more changes.")
             await _post_card(wf.thread, K.heads_up(
                 "📝 No more changes", "That's as many changes as I can make to the plan. "
@@ -1572,7 +1606,7 @@ async def _run_step(wf: Workflow, step: wp.Step, retry: str | None = None) -> No
     if quiet:
         progress = HelperProgress(wf.thread, wp.step_label(wf.plan, step),
                                   title=wp.step_title(step), brief=step.brief,
-                                  max_turns=wp.subagent_max_turns())
+                                  max_turns=wp.subagent_max_turns(_limits(wf)))
         await progress.start()
     else:
         progress = BrainProgressHooks(wf.thread, step.brief, label=wp.step_label(wf.plan, step),
@@ -1666,7 +1700,8 @@ async def _step_attempt(wf: Workflow, step: wp.Step, progress,
     parts.append(workflow_steering.said_text(wf, step.id))
     agent = _subagent(step.role)
     outcome = await _agent_run(wf, agent, "\n\n".join(filter(None, parts)),
-                               max_turns=wp.subagent_max_turns(), lane=llm_lanes.SUBAGENT,
+                               max_turns=wp.subagent_max_turns(_limits(wf)),
+                               lane=llm_lanes.SUBAGENT,
                                workspace=True, progress=progress, caller="workflow_subagent",
                                ctx=ctx, steer=(len(wf.steering), step.id), wrap_up=True)
     _keep_shared(wf, ctx)
@@ -1750,7 +1785,8 @@ async def ask_requester(wf: Workflow, question: str, options=None, label: str = 
     def _wait_left():
         if wf.cancel_reason:
             return None
-        return min(wp.ask_timeout(), wf.seconds_left() - _step_reserve_seconds(wf))
+        return min(wp.ask_timeout(_limits(wf)),
+                   wf.seconds_left() - _step_reserve_seconds(wf))
 
     def _asked(message, future):
         # From here _watch takes the requester's next thread message as the answer.
@@ -1885,7 +1921,8 @@ def _revised_steps(wf: Workflow, items) -> tuple[wp.Plan | None, bool]:
     plan, problems = wp.validate_plan(
         {"goal": wf.plan.goal, "steps": steps, "deliverables": wf.plan.deliverables,
          "notes": wf.plan.notes, "title": wf.plan.title},
-        max_steps=max(1, wp.max_steps() - len(wf.results)), request=wf.record["request"])
+        max_steps=max(1, wp.max_steps(_limits(wf)) - len(wf.results)),
+        request=wf.record["request"])
     if plan is None:
         logger.info(f"Workflow {wf.id}: new steps not usable: {problems}")
         return None, True
@@ -2043,21 +2080,22 @@ async def _skill_review(wf: Workflow, report: BrainReport) -> None:
     from classes.skill_store import SkillStore
     from classes.tool_cards import trim
     try:
-        if (wf.skill_reviewed or wf.plan is None
-                or wf.record.get("state") not in (wp.DONE, wp.PARTIAL)
-                or not skill_reflection.should_reflect(status=report.status,
-                                                       tool_calls=wf.tool_calls,
-                                                       skill_saved=False)):
-            return
-        wf.skill_reviewed = True
-        existing = [skill["name"] for skill in await SkillStore().list(wf.guild_id)]
-        trail = "The plan:\n" + wp.plan_text(wf.plan) + "\n\nWhat each step reported:\n"
-        skill_reflection.start([skill_reflection.build_review(
-            request=wf.record["request"], status=report.status, facts=report.facts,
-            transcript=trim(trail + _results_text(wf), skill_reflection.TRANSCRIPT_CHARS),
-            skills_used=[], used_bodies={}, existing_names=existing,
-            channel=wf.origin_channel or wf.thread, guild_id=wf.guild_id,
-            user_id=wf.requester_id, job_id=f"c{wf.thread.id}-w{wf.id}")])
+        with runtime_settings.use_guild(wf.guild_id):
+            if (wf.skill_reviewed or wf.plan is None
+                    or wf.record.get("state") not in (wp.DONE, wp.PARTIAL)
+                    or not skill_reflection.should_reflect(status=report.status,
+                                                           tool_calls=wf.tool_calls,
+                                                           skill_saved=False)):
+                return
+            wf.skill_reviewed = True
+            existing = [skill["name"] for skill in await SkillStore().list(wf.guild_id)]
+            trail = "The plan:\n" + wp.plan_text(wf.plan) + "\n\nWhat each step reported:\n"
+            skill_reflection.start([skill_reflection.build_review(
+                request=wf.record["request"], status=report.status, facts=report.facts,
+                transcript=trim(trail + _results_text(wf), skill_reflection.TRANSCRIPT_CHARS),
+                skills_used=[], used_bodies={}, existing_names=existing,
+                channel=wf.origin_channel or wf.thread, guild_id=wf.guild_id,
+                user_id=wf.requester_id, job_id=f"c{wf.thread.id}-w{wf.id}")])
     except Exception as e:
         logger.warning(f"Workflow {wf.id}: could not start a skill review: {e}")
 
@@ -2086,28 +2124,29 @@ async def reply_done(item: WorkflowDone, client) -> None:
     from classes.text_llm_handler import TextLLMHandler
 
     wf = item.workflow
-    channel = wf.origin_channel
-    if channel is None:
+    with runtime_settings.use_guild(wf.guild_id):
+        channel = wf.origin_channel
+        if channel is None:
+            await _skill_review(wf, item.report)
+            return
+        try:
+            handler = TextLLMHandler([{"role": "user", "content": completion_prompt(wf, item.report)}],
+                                     wf.guild_id, None, client=client, actor_id=wf.requester_id,
+                                     channel=channel, automatic=True, no_tools=True)
+            async with channel.typing():
+                result = await handler.generate()
+            if not result or result == "Error":
+                raise RuntimeError("the persona's run failed")
+            output = clean_response(result, mention=str(client.user.id))
+            async with get_channel_lock(channel.id):
+                for chunk in chunk_for_discord(output):
+                    await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
+                        users=True, roles=False, everyone=False))
+        except Exception as e:
+            logger.warning(f"Workflow {wf.id}: the completion reply failed ({e}); a plain note "
+                           "instead")
+            await _plain_done(wf)
         await _skill_review(wf, item.report)
-        return
-    try:
-        handler = TextLLMHandler([{"role": "user", "content": completion_prompt(wf, item.report)}],
-                                 wf.guild_id, None, client=client, actor_id=wf.requester_id,
-                                 channel=channel, automatic=True, no_tools=True)
-        async with channel.typing():
-            result = await handler.generate()
-        if not result or result == "Error":
-            raise RuntimeError("the persona's run failed")
-        output = clean_response(result, mention=str(client.user.id))
-        async with get_channel_lock(channel.id):
-            for chunk in chunk_for_discord(output):
-                await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
-                    users=True, roles=False, everyone=False))
-    except Exception as e:
-        logger.warning(f"Workflow {wf.id}: the completion reply failed ({e}); a plain note "
-                       "instead")
-        await _plain_done(wf)
-    await _skill_review(wf, item.report)
 
 
 # --- buttons ----------------------------------------------------------------------

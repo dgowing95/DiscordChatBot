@@ -3,7 +3,9 @@
 Each server (guild) has one long-lived Docker container, its workspace, which
 workspace_manager.py starts, snapshots and stops. This module is the part of
 that with no I/O: the WORKSPACE_* settings, and a per-guild state machine
-that says what the manager must do next.
+that says what the manager must do next. A reader given no env reads the
+current settings (runtime_settings.env()), so a stored value applies on the
+next read.
 
     COLD --acquire--> STARTING --started--> WARM <-- release (refcount 0: CLEANING, then idle)
       ^                  | start_failed       | idle deadline / LRU eviction / reset
@@ -26,8 +28,9 @@ Rules worth knowing before changing them:
     workspace nobody changed is never snapshotted twice. A pre-warm's
     release (changed=False) leaves it: it only started the container.
 """
-import os
 from dataclasses import dataclass
+
+from classes import runtime_settings
 
 # --- settings ---------------------------------------------------------------
 
@@ -50,8 +53,9 @@ LAYOUT = (SHARED_DIR, JOBS_DIR, SKILLS_DIR)
 
 
 def _env_str(name: str, env=None) -> str:
-    """A setting, stripped ("" when unset). env None = the process environment."""
-    return str((os.environ if env is None else env).get(name, "")).strip()
+    """A setting, stripped ("" when unset). env None = the current settings."""
+    env = runtime_settings.env() if env is None else env
+    return str(env.get(name, "")).strip()
 
 
 def _env_int(name: str, default: int, minimum: int = 0, env=None) -> int:

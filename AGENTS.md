@@ -36,6 +36,9 @@ core/                    # the bot (what runs in production)
     config_manager.py      # per-guild settings in Redis (system prompt, temperature, ...)
     redis_client.py        # the two shared, lazily built Redis clients (str + binary)
     settings_check.py      # P settings removed in v3, and the startup check that exits on them
+    settings_registry.py   # P the settings that can be stored in Redis: kind, bounds, scope, when a change applies; CHART_ONLY
+    runtime_settings.py    # P which value of a setting wins (server, global, env var): env(), current_guild
+    settings_sync.py       # loads stored settings from Redis, reloads on change, takes over from the chart, on-change hooks
     metrics.py             # P Prometheus metrics and the /metrics server
     common.py              # shared Discord helpers (QuietChannel, send_with_files)
     card_kit.py            # P the bot's cards: colours, blocks, splitting, markdown safety, readback
@@ -54,6 +57,7 @@ core/                    # the bot (what runs in production)
     brain_tools.py         # the one list of the brain's tools, gated per kind of run
     brain_result.py        # P BrainReport and what the persona is told
     brain_policy.py        # P BRAIN_* limits (questions, slots)
+    brain_slots.py         # P the brain's slots: a first-come limiter whose size can change while running
     brain_inbox.py         # P questions the brain is waiting on, one per question message
     brain_question.py      # the question in Discord (buttons) and ask(): the one flow of ask_user and ask_requester
     persona_voice.py       # the brain's questions and a manager's thread replies, in the persona's voice
@@ -126,7 +130,8 @@ voicesidecar/            # Node: Discord voice I/O (@discordjs/voice, DAVE); REA
 docs/                    # user guides (automations, events, voice) and upgrading-to-v3.md;
                          #   cards.md is for developers: how to build and extend the bot's cards;
                          #   admin-plan.md, admin-settings.md, admin-progress.md: the admin dashboard,
-                         #   built one phase per pull request (start at admin-plan.md's "How to work on this")
+                         #   built one phase per pull request (start at admin-plan.md's "How to work on this");
+                         #   runtime item 14 is what exists of it so far
 e2e/                     # end-to-end CI (README.md there)
 charts/dis-ai-bot/       # Helm chart: credentials in templates/secret.yaml, the rest in
                          #   configmap.yaml; llm.engine picks llamacpp.yaml (default) or strata.yaml
@@ -193,7 +198,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    oversized chunk that Discord rejects. Reasoning comes out of band (`reasoning_content`, which the SDK
    makes a `reasoning_item`; `extract_reasoning_items`) or, with `--reasoning-format none`, as inline
    think tags (`extract_thinking`). It is dropped, or with `SHOW_THINKING=1` sent as spoiler-hidden
-   follow-ups (`MAX_THINKING_CHUNKS`). A failed run returns the `"Error"` sentinel (a ❌), and its
+   follow-ups (`MAX_THINKING_CHUNKS`); the switch is read for each reply by its one parser,
+   `response_filter.show_thinking`. A failed run returns the `"Error"` sentinel (a ❌), and its
    reasoning is still recovered from the exception's `run_data` and sent.
 5. **Redis keys.** Per-guild settings under the `dcb` namespace; memories under
    `guild:<id>:user:<id>`.
@@ -243,7 +249,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    |---|---|---|---|
    | web, message search/read, polls, events, `change_personality` | yes | yes | yes |
    | memory, schedules / rules / follow-ups | yes | no | yes |
-   | `join_voice_channel` / `leave_voice_channel` (`VOICE_ENABLED`) | join | no | leave |
+   | `join_voice_channel` (`VOICE_ENABLED`) / `leave_voice_channel` (every voice turn: the switch only decides who may start a call) | join | no | leave |
    | `generate_image` (`IMAGE_GEN_ENABLED`) | yes | yes | yes |
    | `use_skill`, `save_skill`, `search_skills` (`SKILLS_ENABLED`) | yes | yes | yes |
    | `start_workflow` (`WORKFLOW_ENABLED`; never in a reply nobody asked for) | yes | no | no |
@@ -328,10 +334,18 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    **The server workspace** (`workspace_manager.py`, rules in `workspace_lifecycle.py`): one container
    per guild, labelled `dcb.role=workspace`, `dcb.guild` and `dcb.instance` (`WORKSPACE_INSTANCE`), so
    the reaper only removes its own.
-   - **Getting it**: warm in this process, else `DockerSandboxClient.resume` from the Redis record
-     `dcb:workspace:v1:guild:{id}` (survives a core restart), else a new container, filled from the
-     guild's snapshot if there is one. The session has **no SDK `RemoteSnapshot`**: with one, `start()`
-     after a resume restores the snapshot over the live files.
+   - **Getting it**: warm in this process, else the container named by the Redis record
+     `dcb:workspace:v1:guild:{id}` is resumed when the daemon still has it (survives a core restart),
+     else a new container, filled from the guild's snapshot if there is one. The session has **no SDK
+     `RemoteSnapshot`**: with one, `start()` after a resume restores the snapshot over the live files.
+   - **Nothing in a workspace record is trusted** (whoever can write to Redis could otherwise reach
+     any container on the node, or core's own files): only its container id is used, and only once
+     `Workspaces._recorded_container` has checked the container's `dcb.role`, `dcb.instance` and
+     `dcb.guild` labels; the session state given to the SDK is built from core's own values
+     (`_resume_state`), never the stored one. A container that fails the check is left alone (one
+     warning) and the server is treated as having none; a reset still deletes the record and snapshot.
+     One that no longer exists is never resumed: core creates its own and fills it from the snapshot.
+     New code that takes an id from a record must go through the check.
    - **Many calls share it** (a refcount). Nothing stops or resets it while a call holds it;
      `WORKSPACE_MAX_WARM` evicts the least recently used idle one or makes the new call wait (120 s).
      When the last call ends, everything it left running is killed.
@@ -382,6 +396,11 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       a spoken hold-on line, written by a side call (`HOLD_ON_PROMPT`) if the model wrote none.
     - **The cache is kept warm**: anchored history (`VOICE_HISTORY_*`) and a rate-limited `prefill()`
       per transcript with exactly a turn's prefix (pinned by `voice_prefill_tests.py`).
+    - **A call takes its settings when it starts** (`VoiceSession.settings`, the thinking switch
+      included), so a setting changed during a call applies to the next one. Its tasks start through
+      `_spawn`, from an empty context with only the server set (runtime item 14), and every method
+      called from outside sets the server (`_in_guild`). The block list stays a live read, and
+      `voice_session.refresh_ignore_lists()` sends a changed one to the sidecar for calls in progress.
     - Output (images, brain files) goes to a session thread off the channel the join came from.
       `original_message` is None in a voice turn: tools read `context["channel"]`, `user_id` and
       `request_text`.
@@ -456,10 +475,14 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       the reply ends long before the workflow does. Each helper runs on a copy (`_helper_ctx`), since two
       run at once; `_SHARED_KEYS` come back so the picture cap covers the whole job.
     - **Started from an empty `contextvars.Context`**, and every agent run sets its lane, so nothing of
-      the `ask_brain` call that started it leaks in.
+      the `ask_brain` call that started it leaks in. That context is given the workflow's server and
+      its limits as they are at the start (`_enter_server`, runtime item 14); `Workflow.settings` keeps
+      the same snapshot for reads from other tasks. Read a workflow's limit with `_limits(wf)`, never
+      with no argument, so a setting changed while it runs does not move its limits.
     - **No brain slot** (`BRAIN_MAX_CONCURRENT`): a workflow runs far longer than a brain call. It holds
       the server's workspace lease from approval to the end, so the workspace is never stopped or reset
-      under it, and at most `WORKSPACE_MAX_WARM` - 1 run per process, so other servers still get one.
+      under it, and at most `WORKSPACE_MAX_WARM` - 1 run per process (the workspace manager's number,
+      `workspaces().max_warm`), so other servers still get one.
       Before approval only the scouts hold it: nothing does while a person is waited on.
     - **Steering**: the workflow claims the thread's ledger (`thread_inbox.claim_run`, inside its own
       task), so `on_message` routes thread messages to it (📨). A bare "stop" from the requester, or
@@ -518,6 +541,65 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       stopped" instead of failing.
     - A completion reply for a guild in a voice call waits for the call to end (`defer_done`); a full
       queue is retried, then a plain note is posted.
+
+14. **Stored settings** (off unless `DASHBOARD_ENABLED`; the plan is `docs/admin-plan.md`, section 4,
+    and `docs/admin-progress.md` says what is built). The limits and feature switches listed in
+    `settings_registry.py` can be stored in Redis, for the whole bot or for one server, and then win
+    over the env vars. There is no dashboard yet: a value is changed by hand (the commands are in
+    `settings_sync.py`'s docstring).
+
+    | Concern | Where it lives |
+    |---|---|
+    | What is managed (kind, bounds, scope, when a change applies), and why everything else is not (`CHART_ONLY`) | `settings_registry.py` |
+    | Which value wins; `env()`; the current server; pinned and frozen values | `runtime_settings.py` |
+    | The Redis hashes, the import from the chart, reload on change, on-change hooks | `settings_sync.py` |
+    | The first load, the hooks, the loops | `main.py` (`Bot.setup_hook`, `register_settings_hooks`) |
+
+    - **With it off nothing changes**: `runtime_settings.env()` IS `os.environ`, no Redis key is read
+      and no task is started.
+    - **Every reader of a setting takes `env=None`** and reads `runtime_settings.env()` when given
+      none (the shape is in that module's docstring). Never `os.environ` in a reader, and never
+      `env=os.environ` as a default: it is bound at import and would skip stored values. Keep the
+      variable named `env` and pass it to helpers positionally, or `settings_docs_tests.py`'s walk no
+      longer finds the setting's name.
+    - **Which value wins**, per setting: the server's override (scope `server` only), the global value
+      in Redis, the env var, the reader's default. A stored value wins even when it is empty, `0` or
+      `false`; only an absent one falls through. One the registry refuses falls through too, except
+      the block list, which keeps its previous list (and at startup stops core), so a typo never
+      unblocks anyone. A feature with its own pods (voice, pictures) is on only when the chart
+      installed it as well.
+    - **Which server**: most readers have no server id to hand, so it is a context variable
+      (`runtime_settings.current_guild`), set where work for a server starts: `on_message`, a queue
+      worker for each item, the interaction parser (`scope_interactions`: discord.py creates every
+      command, button and modal task inside that call), each due schedule row, each server of the
+      skills tidy-up, a workflow's task (`workflows._enter_server`), every way into a `VoiceSession`.
+      **New work for a server must start under `runtime_settings.use_guild`**, or its readers quietly
+      get the global value. `settings_entry_points_tests.py` lists every entry point, event handler,
+      startup loop and empty-context task, and fails for one that is not listed.
+    - **When a change applies** (`applies` in the registry): `live` at the next read; `new work` for
+      jobs started after it (a workflow pins its limits, `pin_new_work`); `next call` for voice (a
+      `VoiceSession` reads its settings once); `restart` is fixed at the first load of the process,
+      and `restart_pending()` lists what is waiting.
+    - **Loading** (`settings_sync.py`): the first load runs in `Bot.setup_hook`, before the gateway
+      connects and before the interaction gate. It first copies each managed env var in as the
+      starting value (once per setting, never over a stored one) and records what the chart has now.
+      If Redis cannot be read, or the stored block list is invalid, core logs why and exits 1. After
+      that it reloads on a pub/sub message and checks a counter every 15 seconds. A Redis that drops,
+      or whose stored settings vanish, leaves the last loaded values in place (restart core to import
+      the chart's again). The queue is built again after the first load, so a stored `QUEUE_MAX_SIZE`
+      is used.
+    - **On-change hooks** (a setting names its hook in the registry; `main.register_settings_hooks`
+      says what each does): a changed block list is sent to the voice sidecar for calls in progress,
+      the lanes are resized, the worker pool is topped up. A hook that fails is logged and not
+      retried, and one the loop awaits is stopped after 30 seconds; the two slow ones run in a task
+      of their own (`main._in_background`), so they never hold the loop up.
+    - **Loops**: with it on, the schedule poll and the skills tidy-up always run and check their
+      switch on each tick; with it off they start only when enabled, as before. The voice bridge
+      follows the chart's `VOICE_ENABLED`, never the stored switch. Slash commands are still registered
+      once, from the global switches at startup.
+    - **A new setting** goes in `settings_registry.SETTINGS` (with its row in
+      `docs/admin-settings.md` and bounds no looser than its parser's) or in `CHART_ONLY` with the
+      reason. `settings_registry_tests.py` fails until it is in one of them.
 
 ### What's New notes (write these in every feature PR)
 
@@ -619,7 +701,9 @@ replacement and exit (`settings_check.py`), and an old values key fails `helm te
 (`templates/_removed.tpl`). Every rename goes in `settings_check.REMOVED`, `_removed.tpl` (values keys)
 and `docs/upgrading-to-v3.md` in the same PR. `settings_docs_tests.py` checks that every env var core
 reads has a row here and a line in `.env.example`, that every row is read by something, and that every
-`values.yaml` key is used by a template. Defaults are in brackets.
+`values.yaml` key is used by a template. `settings_registry_tests.py` checks that each one is also
+placed in `settings_registry.py`: managed (it can be stored in Redis, runtime item 14) or `CHART_ONLY`
+with the reason. Defaults are in brackets.
 
 | Var | Purpose |
 |---|---|
@@ -662,7 +746,7 @@ reads has a row here and a line in `.env.example`, that every row is read by som
 | `WHATS_NEW_ENABLED` | `0` stops the automatic What's New card; `/whats_new` still works [on]. Chart: `whatsNew.enabled` |
 | `APP_VERSION` | the release tag, baked into the core image by `release.yaml`; unset = no announcement |
 | `BLOCKED_USER_IDS` | comma-separated Discord user ids the bot ignores completely, in every server (none): their messages, interactions (dropped before discord.py, `blocklist.gate_interactions`) and speech get nothing (the voice sidecar is told to ignore them, and they do not keep the bot in a call), schedules/rules they last edited are suspended quietly, and their messages, files and poll votes are left out of what the bot reads, the message search tools included. An entry that is not an id exits at startup. Chart: `blockedUserIds`, a list of QUOTED ids (the render fails on a number, which YAML would round); the core pod has no config checksum, so a change needs a rollout restart |
-| `SHOW_THINKING` | `1` sends the model's reasoning as spoiler-hidden follow-ups [off]. Chart: `showThinking` |
+| `SHOW_THINKING` | `1` (or `true`, `yes`, `on`) sends the model's reasoning as spoiler-hidden follow-ups; anything else is off [off]. Chart: `showThinking` |
 | `DOUBLE_REPLY_CHANCE` | chance of offering two short messages from one generation [0.08; 0 = off]. Chart: `doubleReply.chance` |
 | `DOUBLE_REPLY_COOLDOWN_REPLIES` | replies per channel needed after a pair [10]; in-process only. Chart: `doubleReply.cooldownReplies` |
 | `AUTOMATIONS_ENABLED` | `0` stops schedules and rules and hides their commands and tools; entries are kept [on]. Chart: `automations.enabled` |
@@ -713,6 +797,7 @@ reads has a row here and a line in `.env.example`, that every row is read by som
 | `WORKSPACE_JOB_RETENTION_HOURS` | job folders older than this are deleted before each save [72]. Chart: `brain.workspace.jobRetentionHours` |
 | `WORKSPACE_MEMORY_LIMIT` / `WORKSPACE_CPU_LIMIT` / `WORKSPACE_PIDS_LIMIT` | per container: memory (`4g`; swap capped the same), CPUs, processes [512; 0 = none]; empty = no cap. Outside Kubernetes accounting. Chart: `brain.workspace.memoryLimit` / `cpuLimit` / `pidsLimit` |
 | `WORKSPACE_INSTANCE` | label on this bot's containers, so two bots on one daemon never remove each other's [`dcb-dev`]. The chart sets `<namespace>-<release name>` |
+| `DASHBOARD_ENABLED` | `1` makes core load the managed settings (`settings_registry.py`) from Redis, where they then win over the env vars; each env value is copied in once as the starting value (runtime item 14). Unset = env vars only, exactly as before [off]. Not in the chart yet: the dashboard itself comes in a later release, and until then a value is changed with `redis-cli` (see `settings_sync.py`) |
 | `WORKSPACE_PREWARM` | start a server's workspace when the bot is about to answer there [1; 0 = off]. Chart: `brain.workspace.prewarm` |
 | `BRAIN_MODEL` | the brain's model; empty = `LLM_MODEL`. Chart: `brain.model` |
 | `BRAIN_LLM_HOST` | the brain's server (core appends `/v1`), e.g. `https://openrouter.ai/api`; empty = `LLM_HOST`. Chart: `brain.llmHost` |
@@ -791,8 +876,8 @@ reads has a row here and a line in `.env.example`, that every row is read by som
 - **Prereq:** a Python 3.14 venv (what CI, the release gate and the core image use) with `pip install -r core/requirements-dev.txt`.
 - **Run** from the repo root, no arguments and no `PYTHONPATH`: `pytest`. This is exactly what CI runs
   (`tests.yaml`, and again as `release.yaml`'s gate), so a new test file is picked up with no list to
-  update. ~1500 tests, roughly 25 seconds. A new setting fails it until it has an env-table row and an
-  `.env.example` line.
+  update. ~2500 tests, roughly 45 seconds. A new setting fails it until it has an env-table row, an
+  `.env.example` line and a place in `settings_registry.py`.
 - The voice sidecar has its own `node:test` suite: `cd voicesidecar && npm ci && npm test` (a separate
   CI job).
 - **One import name:** tests import production modules as `classes.X`, as the app does (cwd `/app`).
@@ -803,6 +888,10 @@ reads has a row here and a line in `.env.example`, that every row is read by som
 - **Never write to `os.environ` in a test**; use `monkeypatch`. A leaked `REDIS_HOST` once made the whole
   suite seem to hang on Redis connect timeouts.
 - Stub Redis with fixtures and `unittest.mock`. Anything worth unit-testing goes in a pure module.
+- A test that needs stored settings calls `runtime_settings.load({...}, {guild_id: {...}})` itself and
+  sets the server with `runtime_settings.use_guild`; `conftest.py` clears both around every test, and
+  gives each test its own workspace manager. `workspace_docker_tests.py` runs the workspace manager
+  against a real Docker daemon and is skipped unless `WORKSPACE_TEST_DOCKER=1`.
 - Test the SDK boundary against the **real `Runner`** with `agents.testing.ScriptedModel`
   (`brain_tests.py`, `workflows_tests.py`, `max_turns_wrap_up_tests.py`) rather than mocking
   `Runner`, so an SDK upgrade that changes the boundary fails a test.

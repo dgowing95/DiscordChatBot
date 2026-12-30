@@ -30,10 +30,10 @@ import base64
 import io
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass
 
+from classes import runtime_settings
 from classes.llm_roles import side_job_config
 from classes.metrics import inc_image_review
 from classes.response_filter import strip_thinking
@@ -102,15 +102,17 @@ class ImageReview:
         return not self.missing
 
 
-def review_enabled() -> bool:
-    raw = os.environ.get("IMAGE_REVIEW_ENABLED", "1")
+def review_enabled(env=None) -> bool:
+    env = runtime_settings.env() if env is None else env
+    raw = env.get("IMAGE_REVIEW_ENABLED", "1")
     return raw.strip().lower() not in {"", "0", "false", "no", "off"}
 
 
-def review_retries() -> int:
+def review_retries(env=None) -> int:
     """Extra attempts after a miss (IMAGE_REVIEW_RETRIES), clamped to 0..MAX_RETRIES."""
+    env = runtime_settings.env() if env is None else env
     try:
-        value = int(os.environ.get("IMAGE_REVIEW_RETRIES", DEFAULT_RETRIES))
+        value = int(env.get("IMAGE_REVIEW_RETRIES", DEFAULT_RETRIES))
     except (TypeError, ValueError):
         return DEFAULT_RETRIES
     return max(0, min(MAX_RETRIES, value))

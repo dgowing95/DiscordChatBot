@@ -26,6 +26,8 @@ SDK's run items rather than importing them.
 import re
 from textwrap import wrap
 
+from classes import runtime_settings
+
 # Building the tag fragments as plain strings keeps this file easy to read
 # and lets us match the tag with or without the tab after the bracket.
 _T = "\\" + "t?"          # optional tab, as a regex escape sequence
@@ -44,6 +46,14 @@ _UNCLOSED_THINKING_RE = re.compile(OPEN + r"[\s\S]*$", re.IGNORECASE)
 _UNCLOSED_THINKING_CAPTURE_RE = re.compile(OPEN + r"([\s\S]*)$", re.IGNORECASE)
 # A close tag with no open tag: drop just the tag.
 _LONELY_CLOSE_TAG_RE = re.compile(CLOSE, re.IGNORECASE)
+
+
+def show_thinking(env=None) -> bool:
+    """SHOW_THINKING, the one parser of it: reasoning is only shown when this
+    is on. On for 1, true, yes or on (any case); off for anything else, unset
+    and blank included."""
+    env = runtime_settings.env() if env is None else env
+    return env.get("SHOW_THINKING", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def strip_thinking(text: str) -> str:

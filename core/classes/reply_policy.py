@@ -6,9 +6,10 @@ from their prompts. State is process-local; restarts/eviction reset cooldowns.
 """
 from collections import OrderedDict
 import math
-import os
 import random
 import re
+
+from classes import runtime_settings
 
 DEFAULT_CHANCE = 0.08
 DEFAULT_COOLDOWN = 10
@@ -24,9 +25,10 @@ INSTRUCTION = (
 )
 
 
-def double_reply_chance() -> float:
+def double_reply_chance(env=None) -> float:
+    env = runtime_settings.env() if env is None else env
     try:
-        value = float(os.environ.get("DOUBLE_REPLY_CHANCE", DEFAULT_CHANCE))
+        value = float(env.get("DOUBLE_REPLY_CHANCE", DEFAULT_CHANCE))
         if math.isfinite(value) and 0 <= value <= 1:
             return value
     except (ValueError, TypeError):
@@ -34,9 +36,10 @@ def double_reply_chance() -> float:
     return DEFAULT_CHANCE
 
 
-def cooldown_replies() -> int:
+def cooldown_replies(env=None) -> int:
+    env = runtime_settings.env() if env is None else env
     try:
-        value = int(os.environ.get("DOUBLE_REPLY_COOLDOWN_REPLIES", DEFAULT_COOLDOWN))
+        value = int(env.get("DOUBLE_REPLY_COOLDOWN_REPLIES", DEFAULT_COOLDOWN))
         if value >= 0:
             return value
     except (ValueError, TypeError):

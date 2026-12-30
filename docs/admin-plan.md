@@ -254,7 +254,11 @@ The readers that use `os.environ` directly get the same `env` argument: `automat
 `blocklist`, `history_policy`, `reply_policy`, `event_format`, `voice_policy`, `web_policy`,
 `research_format`, `image_generation`, `image_review`, `image_prompt`, `whats_new`,
 `message_queue`, `content_guard`, `workspace_inputs`, `text_llm_handler.persona_max_turns`, and both readers of `SHOW_THINKING` (`message_handler` and
-`automation_runner`, which parse it differently today and get one parser). Keep the argument
+`automation_runner`, which parsed it differently and now share one parser,
+`response_filter.show_thinking`: on for `1`, `true`, `yes` and `on`, off for anything else. This
+changes the bot with the dashboard off too: a blank value, `no` or `off` used to mean on in chat,
+and `yes` or `on` used to mean off in automatic runs. `admin-progress.md` lists the other two
+changes that do, the workspace check and a voice call's context). Keep the argument
 named `env`: the AST walk in `settings_docs_tests.py` finds setting names through it.
 
 **Which server.** Many readers have no server id to hand: `get_current_datetime()` (the timezone),
@@ -266,7 +270,10 @@ quietly use the global value. So the server is carried the way the lane is
 - `runtime_settings.current_guild` is a context variable, set where work for a server starts: a
   queue worker taking a message or an automation job, a voice turn, a workflow's task (which
   starts from an empty context, so it sets its own), a slash command or button, and a dashboard
-  request for a server's page.
+  request for a server's page. Slash commands, buttons and modals get it from a wrapper around
+  discord.py's interaction parser (`runtime_settings.scope_interactions`): discord.py creates each
+  one's task inside that call, so the task inherits it. A voice call's tasks start from an empty
+  context with only the server set (`VoiceSession._spawn`).
 - `runtime_settings.env()` with no argument resolves for that server, and globally when none is
   set. `env(guild_id)` is still there for code that handles several servers at once, such as the
   schedule poll.
@@ -287,6 +294,11 @@ Failure rules:
 - **Redis is down at startup, dashboard on**: core retries, then exits. It must not start with the
   wrong block list or limits.
 - **Redis drops later**: core keeps the last values it loaded.
+- **The stored settings vanish while core runs** (a flush, or a Redis restarted without its data):
+  core keeps the last values it loaded and logs an error. Loading the empty hash would put the
+  chart's block list back and unblock anyone blocked only in Redis. A restart of core imports the
+  chart's values again. If anything is written to the emptied hash, core loads it; the dashboard
+  must not save into a `global` hash that has lost its values (phase 2).
 - **A stored value is not valid**: that setting falls to the next step, core logs it, and the
   dashboard shows a warning. The block list is the exception: an invalid list keeps the previous
   list, so a typo never unblocks anyone. At startup there is no previous list, so core exits, as it
@@ -300,6 +312,10 @@ When core starts with `DASHBOARD_ENABLED` set:
 2. For every managed setting whose env var is set and has no global value yet, it copies the env
    value in (`HSETNX`) and records the origin as `chart`. "Set" includes set to empty: the chart
    renders an empty block list as `BLOCKED_USER_IDS: ""`, and that is imported as an empty list.
+   The value and its origin are written in one step (a script), so a dropped connection never
+   leaves a value without an origin. An env value the registry does not accept is not copied: it
+   is logged, and the reader keeps using the env var as it does today. A value with no origin was
+   set by hand.
 
 That is the import. It is per setting and safe to repeat: the first start imports everything, a later
 release imports only the settings it added, and nothing an operator changed is ever overwritten.
@@ -486,6 +502,10 @@ edit what the bot reads. Three things follow, and all three are part of the plan
    force-removes it (`_wipe`, `_remove_container_id`), without checking that it is one of its own.
    A forged record plus a reset would delete any container on the node. Core must check the
    container's `dcb.role`, `dcb.instance` and `dcb.guild` labels before it resumes or removes one.
+   The rest of the record is not trusted either: the sandbox SDK would act on a stored session
+   state (a forged one could copy a file from core's own disk into a workspace), so core takes
+   only the container id from the record and builds the state itself. A recorded container that
+   no longer exists is never resumed.
    This is worth fixing whether or not the dashboard is built, and it goes in phase 1.
 2. **Redis can have a password** (`redis.password` / `redis.existingSecret`, read by core and the
    dashboard as `REDIS_PASSWORD`), and a NetworkPolicy lets only core and the dashboard reach it.

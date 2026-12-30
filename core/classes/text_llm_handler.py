@@ -26,6 +26,7 @@ from openai.types.responses import ResponseCreatedEvent, ResponseTextDeltaEvent
 from classes.config_manager import configManager
 from classes.response_filter import extract_reasoning_items, extract_thinking, strip_tool_call_text
 from classes import llm_lanes
+from classes import runtime_settings
 from classes.laned_model import LanedModel
 from classes.llm_roles import PERSONA, distinct_hosts, parse_temperature, role_config
 from classes.reply_policy import INSTRUCTION as DOUBLE_REPLY_INSTRUCTION
@@ -48,10 +49,11 @@ set_tracing_disabled(True)
 DEFAULT_PERSONA_MAX_TURNS = 4
 
 
-def persona_max_turns() -> int:
+def persona_max_turns(env=None) -> int:
     """Max model turns for one reply (PERSONA_MAX_TURNS, default 4)."""
+    env = runtime_settings.env() if env is None else env
     try:
-        value = int(str(os.environ.get("PERSONA_MAX_TURNS")).strip())
+        value = int(str(env.get("PERSONA_MAX_TURNS")).strip())
         return value if value > 0 else DEFAULT_PERSONA_MAX_TURNS
     except (TypeError, ValueError):
         return DEFAULT_PERSONA_MAX_TURNS
@@ -353,8 +355,12 @@ class ToolMetricsHooks(RunHooks):
 _voice_latch = {"send_no_thinking": True}
 
 
-def voice_thinking_off() -> bool:
-    return not voice_policy.settings()["thinking"] and _voice_latch["send_no_thinking"]
+def voice_thinking_off(thinking: bool | None = None) -> bool:
+    """`thinking` is what the call started with (classes/voice_session.py);
+    None reads VOICE_THINKING now."""
+    if thinking is None:
+        thinking = voice_policy.settings()["thinking"]
+    return not thinking and _voice_latch["send_no_thinking"]
 
 
 def persona_tools() -> list:
@@ -398,7 +404,8 @@ class TextLLMHandler:
 
     def __init__(self, messages, guild_id, original_message, client=None,
                  actor_id=None, channel=None, automatic=False, voice=False, request_text=None,
-                 bot_name=None, followup=False, unprompted=False, no_tools=False):
+                 bot_name=None, followup=False, unprompted=False, no_tools=False,
+                 voice_thinking=None):
         self.original_message = original_message
         self.messages = messages
         self.guild_id = guild_id
@@ -430,6 +437,8 @@ class TextLLMHandler:
         self.request_text = request_text
         # The bot's display name, told to the model in a voice call.
         self.bot_name = bot_name
+        # VOICE_THINKING as the call started, so a change waits for the next.
+        self.voice_thinking = voice_thinking
         self.user_memory = None if automatic else UserMemory(self.actor_id, guild_id)
         # Filled in by generate(): the model's internal reasoning for this
         # run, which the caller sends to Discord behind a spoiler when
@@ -576,7 +585,7 @@ class TextLLMHandler:
         """`no_thinking` overrides the voice latch for one request (the
         retry without the option, before it is known to work)."""
         if no_thinking is None:
-            no_thinking = voice_thinking_off()
+            no_thinking = voice_thinking_off(getattr(self, "voice_thinking", None))
         settings = dict(
             temperature=self.options["temperature"],
             # No frequency_penalty: at 1.1 it pushed the model off tokens it

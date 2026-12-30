@@ -7,8 +7,9 @@ the caller; a problem comes back as text telling the model what to fix.
 """
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-import os
 import re
+
+from classes import runtime_settings
 
 UTC = timezone.utc
 
@@ -26,9 +27,10 @@ MAX_AHEAD = timedelta(days=366)
 DEFAULT_LENGTH = timedelta(hours=2)
 
 
-def events_enabled() -> bool:
+def events_enabled(env=None) -> bool:
     """EVENTS_ENABLED (default on); off removes the event tools."""
-    return os.getenv("EVENTS_ENABLED", "1").lower() not in ("0", "false", "off")
+    env = runtime_settings.env() if env is None else env
+    return env.get("EVENTS_ENABLED", "1").lower() not in ("0", "false", "off")
 
 
 def discord_timestamp(value: datetime, style: str = "F") -> str:

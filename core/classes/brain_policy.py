@@ -23,7 +23,7 @@ SAFETY_RULE is the one home of the rule every agent that does work is given
 the content guard checks only search, links and pictures
 (classes/content_guard.py). Each builder appends it to its prompt.
 """
-import os
+from classes import runtime_settings
 
 TIER_BRAIN = 2
 TIER_WORKFLOW = 3
@@ -56,53 +56,61 @@ def _env_int(name: str, default: int, env) -> int:
 
 
 def effective_tier(*, unprompted: bool = False, automatic: bool = False, voice: bool = False,
-                   env=os.environ) -> int:
+                   env=None) -> int:
     """The highest tier a brain call may use: 3 when it may start a
     workflow (classes/workflows.py), else 2. Never from a reply nobody asked
     for (F11), never in a voice turn (not yet: a call has no thread to
     follow), and never from an automatic run (a schedule, a rule or a
     follow-up): nobody is there to approve its plan."""
     from classes import workflow_policy
+    env = runtime_settings.env() if env is None else env
     if unprompted or voice or automatic or not workflow_policy.enabled(env):
         return TIER_BRAIN
     return TIER_WORKFLOW
 
 
-def brain_max_turns(env=os.environ) -> int:
+def brain_max_turns(env=None) -> int:
     """Model turns one brain call may take (BRAIN_MAX_TURNS, default 100)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("BRAIN_MAX_TURNS", DEFAULT_MAX_TURNS, env)
 
 
-def brain_timeout(env=os.environ) -> int:
+def brain_timeout(env=None) -> int:
     """Wall-clock seconds one brain call may take, lane waits included
     (BRAIN_TIMEOUT, default 1800)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("BRAIN_TIMEOUT", DEFAULT_TIMEOUT_SECONDS, env)
 
 
-def repeat_limit(env=os.environ) -> int:
+def repeat_limit(env=None) -> int:
     """Identical tool calls in a row before the loop guard steps in
     (BRAIN_REPEAT_LIMIT, default 3, at least 2)."""
+    env = runtime_settings.env() if env is None else env
     return max(2, _env_int("BRAIN_REPEAT_LIMIT", DEFAULT_REPEAT_LIMIT, env))
 
 
-def trim_keep_recent(env=os.environ) -> int:
+def trim_keep_recent(env=None) -> int:
     """Tool outputs kept whole in the brain's prompt; older ones are cut
     (BRAIN_TRIM_KEEP_RECENT, default 6)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("BRAIN_TRIM_KEEP_RECENT", DEFAULT_TRIM_KEEP_RECENT, env)
 
 
-def ask_timeout(env=os.environ) -> int:
+def ask_timeout(env=None) -> int:
     """Seconds ask_user waits for the requester's answer
     (BRAIN_ASK_TIMEOUT, default 120). Counted inside the call's timeout."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("BRAIN_ASK_TIMEOUT", DEFAULT_ASK_TIMEOUT_SECONDS, env)
 
 
-def max_concurrent(env=os.environ) -> int:
+def max_concurrent(env=None) -> int:
     """Brain calls at once in this process (BRAIN_MAX_CONCURRENT, default 3)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("BRAIN_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT, env)
 
 
-def queue_wait(env=os.environ) -> int:
+def queue_wait(env=None) -> int:
     """Seconds a brain call waits for a free slot before it is told the bot
     is busy (BRAIN_QUEUE_WAIT, default 120)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("BRAIN_QUEUE_WAIT", DEFAULT_QUEUE_WAIT_SECONDS, env)

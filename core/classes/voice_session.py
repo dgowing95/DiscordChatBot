@@ -30,9 +30,20 @@ order (_OrderedSpeech), so the answer never plays over its own "hold on".
 Between turns the history is prefilled into llama.cpp (TextLLMHandler.
 prefill), so a turn's prompt is already processed up to its last few tokens
 when the wake phrase is heard.
+
+A call belongs to one server, and everything it does runs with that server's
+settings (runtime_settings.current_guild): the methods called from outside set
+it, and the session's own tasks start from an empty context with only it set
+(_spawn). The session reads the VOICE_* settings once, as the call starts
+(self.settings): a change applies from the next call. The block list is not
+one of them: it is read on every check, and refresh_ignore_lists() tells the
+sidecar about a change.
 """
 import asyncio
+import contextvars
 import dataclasses
+import functools
+import inspect
 import json
 import logging
 import time
@@ -40,7 +51,7 @@ import uuid
 
 import discord
 
-from classes import blocklist, brain_inbox, voice_gate, voice_policy
+from classes import blocklist, brain_inbox, runtime_settings, voice_gate, voice_policy
 from classes.config_manager import configManager
 from classes import llm_lanes
 from classes.llm_roles import PERSONA, role_config
@@ -94,6 +105,22 @@ class VoiceError(Exception):
     """Why the bot cannot join; the message is shown to the user."""
 
 
+def _in_guild(method):
+    """A VoiceSession method runs for its server, whoever calls it."""
+    if inspect.iscoroutinefunction(method):
+        @functools.wraps(method)
+        async def run_async(self, *args, **kwargs):
+            with runtime_settings.use_guild(self.guild.id):
+                return await method(self, *args, **kwargs)
+        return run_async
+
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with runtime_settings.use_guild(self.guild.id):
+            return method(self, *args, **kwargs)
+    return run
+
+
 async def wake_phrase_for(guild) -> str:
     stored = await configManager().get_setting("voice_wake_word", guild.id)
     return stored or default_wake_phrase(getattr(guild.me, "display_name", "") or "")
@@ -101,6 +128,11 @@ async def wake_phrase_for(guild) -> str:
 
 async def start(client, voice_channel, text_channel, requested_by) -> "VoiceSession":
     """Join `voice_channel` and start a session; raises VoiceError."""
+    with runtime_settings.use_guild(voice_channel.guild.id):
+        return await _join(client, voice_channel, text_channel, requested_by)
+
+
+async def _join(client, voice_channel, text_channel, requested_by) -> "VoiceSession":
     if not voice_policy.settings()["enabled"]:
         raise VoiceError("Voice is switched off on this bot.")
     bridge = get_bridge()
@@ -137,6 +169,21 @@ async def start(client, voice_channel, text_channel, requested_by) -> "VoiceSess
         raise
     await session.begin()
     return session
+
+
+async def refresh_ignore_lists() -> int:
+    """The block list changed: every call in progress tells the sidecar who
+    to ignore, and leaves if only blocked users are left. Returns how many
+    calls' sidecar was told."""
+    reached = 0
+    for session in voice_gate.sessions():
+        try:
+            if await session._configure_sidecar():
+                reached += 1
+            session.members_changed()
+        except Exception:
+            logger.exception(f"Voice: could not update the ignore list in guild {session.guild.id}")
+    return reached
 
 
 async def _session_channel(text_channel, voice_channel):
@@ -208,7 +255,9 @@ class VoiceSession:
         self.voice_channel = voice_channel
         self.text_channel = None
         self.requested_by_id = getattr(requested_by, "id", None)
-        self.settings = voice_policy.settings()
+        # Read once: a changed VOICE_* setting applies from the next call.
+        with runtime_settings.use_guild(self.guild.id):
+            self.settings = voice_policy.settings()
         self.history = VoiceHistory(self.settings["history_limit"], self.settings["history_refresh"])
         # A phrase set with /voice wake_word; empty means "hey <name>".
         self.custom_wake_phrase = ""
@@ -247,18 +296,27 @@ class VoiceSession:
         phrase in a call already running (discord.py keeps guild.me current)."""
         return self.custom_wake_phrase or default_wake_phrase(self.bot_name)
 
+    def _spawn(self, coro) -> asyncio.Task:
+        """A task of the call's own. It starts from an empty context with only
+        the server set, so nothing of whoever happened to start it (a join
+        from inside a brain call, say) is carried into the call."""
+        context = contextvars.Context()
+        context.run(runtime_settings.current_guild.set, int(self.guild.id))
+        return asyncio.create_task(coro, context=context)
+
     # -- lifecycle ------------------------------------------------------------
 
+    @_in_guild
     async def begin(self) -> None:
         await self.refresh_settings()
-        self._worker = asyncio.create_task(self._run_turns())
+        self._worker = self._spawn(self._run_turns())
         from classes.voice_commands import call_card
         await self._post(call_card(
             self.voice_channel.mention, self.wake_phrase,
             f' Pictures and code results will appear here. Say "{self.wake_phrase}, leave" or use '
             "`/voice leave` to end the call."))
         # Not awaited: /voice join's reply should not wait on the LLM.
-        self._greeting_task = asyncio.create_task(self._greet())
+        self._greeting_task = self._spawn(self._greet())
         self.members_changed()
 
     async def _greet(self) -> None:
@@ -280,6 +338,7 @@ class VoiceSession:
             logger.info(f"Voice: greeting failed ({e}); using the plain one")
         return "Hi everyone!"
 
+    @_in_guild
     async def refresh_settings(self) -> None:
         """Re-read the per-guild voice settings."""
         config = configManager()
@@ -291,14 +350,17 @@ class VoiceSession:
             self.speed = 1.0
         await self._configure_sidecar()
 
-    async def _configure_sidecar(self) -> None:
+    @_in_guild
+    async def _configure_sidecar(self) -> bool:
+        """Sends the sidecar who to ignore; False when it could not be sent."""
         # Bots, and every blocked user (whether here yet or not): the sidecar
         # never transcribes them (classes/blocklist.py).
         ignored = {str(m.id) for m in self.voice_channel.members if m.bot}
         ignored |= {str(user_id) for user_id in blocklist.blocked_ids()}
-        await self.bridge.send({"type": "config", "guild_id": self.guild_key,
-                                "ignore_user_ids": sorted(ignored)})
+        return await self.bridge.send({"type": "config", "guild_id": self.guild_key,
+                                       "ignore_user_ids": sorted(ignored)})
 
+    @_in_guild
     async def end(self, note: str | None = None) -> None:
         """Leave the call. Safe to call more than once and from anywhere.
 
@@ -328,18 +390,20 @@ class VoiceSession:
                                                colour=card_kit.CLOSED))
         logger.info(f"Voice: session in guild {self.guild.id} ended ({note or 'asked'})")
 
+    @_in_guild
     def moved(self, channel) -> None:
         """Someone dragged the bot to another channel: the call goes with it."""
         if channel is not None and channel.id != self.voice_channel.id:
             self.voice_channel = channel
             # Kept: the loop only holds a weak reference to a task.
-            self._config_task = asyncio.create_task(self._configure_sidecar())
+            self._config_task = self._spawn(self._configure_sidecar())
         self.members_changed()
 
     def _listeners(self) -> list:
         return [m for m in self.voice_channel.members
                 if not m.bot and not blocklist.is_blocked(m.id)]
 
+    @_in_guild
     def members_changed(self) -> None:
         """Someone joined or left the call: leave once nobody is left. A
         blocked user does not count, or they could keep the bot (and with it
@@ -352,7 +416,7 @@ class VoiceSession:
                 self._idle_task.cancel()
                 self._idle_task = None
         elif self._idle_task is None or self._idle_task.done():
-            self._idle_task = asyncio.create_task(self._leave_when_alone())
+            self._idle_task = self._spawn(self._leave_when_alone())
 
     async def _leave_when_alone(self) -> None:
         await asyncio.sleep(self.settings["idle_leave_seconds"])
@@ -361,6 +425,7 @@ class VoiceSession:
 
     # -- hearing ----------------------------------------------------------------
 
+    @_in_guild
     async def on_utterance(self, message: dict) -> None:
         observe_voice_speech("stt", message.get("stt_seconds"))
         try:
@@ -371,6 +436,7 @@ class VoiceSession:
             return
         await self.heard(member.id, member.display_name, message.get("text") or "")
 
+    @_in_guild
     async def heard(self, user_id: int, name: str, text: str) -> None:
         """One transcribed utterance (also the dev-inject entry point)."""
         text = (text or "").strip()
@@ -453,6 +519,7 @@ class VoiceSession:
                 if event is not None:
                     event.set()
 
+    @_in_guild
     async def stop_speaking(self) -> None:
         """Stop talking (the turn's work, a brain call say, carries on)."""
         if self._current_turn is not None:
@@ -464,7 +531,8 @@ class VoiceSession:
     async def _run_turns(self) -> None:
         while True:
             user_id, text, heard_at = await self.turns.get()
-            if self.ending:
+            # Blocked since it was queued: not answered.
+            if self.ending or blocklist.is_blocked(user_id):
                 continue
             self.turn_running = True
             if self._prefill_task is not None:
@@ -530,7 +598,8 @@ class VoiceSession:
 
         handler = TextLLMHandler(self.history.messages(), self.guild.id, None, client=self.client,
                                  actor_id=user_id, channel=self.text_channel, voice=True,
-                                 request_text=text, bot_name=self.bot_name)
+                                 request_text=text, bot_name=self.bot_name,
+                                 voice_thinking=self.settings["thinking"])
         try:
             answer = await handler.generate_streamed(on_text, on_model_start, on_tool)
             for sentence in splitter.flush():
@@ -582,6 +651,7 @@ class VoiceSession:
         if not self.ending:
             await self.bridge.send({"type": "chime", "guild_id": self.guild_key})
 
+    @_in_guild
     async def speak_line(self, text: str) -> None:
         """Speak one line outside the turn's own speech (the brain's
         question to a speaker, classes/brain.py)."""
@@ -594,6 +664,7 @@ class VoiceSession:
         if not self.ending:
             await self._send_speech("line-" + uuid.uuid4().hex[:8], text)
 
+    @_in_guild
     async def speak_sample(self) -> None:
         await self._speak_line("This is how I sound now.")
 
@@ -606,7 +677,7 @@ class VoiceSession:
             # The running one reads the history when its delay is up, so it
             # already includes this utterance.
             return
-        self._prefill_task = asyncio.create_task(self._prefill_soon())
+        self._prefill_task = self._spawn(self._prefill_soon())
 
     async def _prefill_soon(self) -> None:
         from classes.text_llm_handler import TextLLMHandler
@@ -621,7 +692,8 @@ class VoiceSession:
         self._last_prefill = time.monotonic()
         handler = TextLLMHandler(self.history.messages(), self.guild.id, None, client=self.client,
                                  actor_id=self.requested_by_id or 0, channel=self.text_channel,
-                                 voice=True, bot_name=self.bot_name)
+                                 voice=True, bot_name=self.bot_name,
+                                 voice_thinking=self.settings["thinking"])
         try:
             await handler.prefill()
         except asyncio.CancelledError:

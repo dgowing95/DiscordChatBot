@@ -26,9 +26,10 @@ tell the user).
 brain.chat_input_files does the downloading and brain.run_brain the
 writing; core/tests/workspace_inputs_tests.py covers this module.
 """
-import os
 import re
 from collections import namedtuple
+
+from classes import runtime_settings
 
 INPUT_DIRNAME = "in"
 MAX_INPUT_FILES = 10
@@ -41,9 +42,10 @@ Candidate = namedtuple("Candidate", "name size ref")
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
-def max_input_bytes() -> int:
+def max_input_bytes(env=None) -> int:
+    env = runtime_settings.env() if env is None else env
     try:
-        value = int(os.environ.get("WORKSPACE_INPUT_MAX_BYTES", "").strip())
+        value = int(env.get("WORKSPACE_INPUT_MAX_BYTES", "").strip())
     except ValueError:
         return DEFAULT_MAX_BYTES
     return value if value > 0 else DEFAULT_MAX_BYTES

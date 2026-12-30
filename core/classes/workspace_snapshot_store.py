@@ -18,8 +18,8 @@ UserMemory decode every value to str, which would corrupt a tar).
 """
 import asyncio
 import io
-import os
 
+from classes import runtime_settings
 from classes.redis_client import binary_client
 
 DEFAULT_SNAPSHOT_MAX_BYTES = 50_000_000  # Redis here shares a PVC with settings/user-memory
@@ -38,16 +38,18 @@ def _positive_int(raw: str | None, default: int) -> int:
         return default
 
 
-def snapshot_max_bytes() -> int:
+def snapshot_max_bytes(env=None) -> int:
     """Max size of one stored workspace snapshot (WORKSPACE_SNAPSHOT_MAX_BYTES, default 50MB)."""
-    return _positive_int(os.environ.get("WORKSPACE_SNAPSHOT_MAX_BYTES"), DEFAULT_SNAPSHOT_MAX_BYTES)
+    env = runtime_settings.env() if env is None else env
+    return _positive_int(env.get("WORKSPACE_SNAPSHOT_MAX_BYTES"), DEFAULT_SNAPSHOT_MAX_BYTES)
 
 
-def snapshot_ttl_seconds() -> int:
+def snapshot_ttl_seconds(env=None) -> int:
     """How long an unused server's snapshot survives in Redis
     (WORKSPACE_SNAPSHOT_TTL_SECONDS, default 7 days)."""
+    env = runtime_settings.env() if env is None else env
     return _positive_int(
-        os.environ.get("WORKSPACE_SNAPSHOT_TTL_SECONDS"), DEFAULT_SNAPSHOT_TTL_SECONDS
+        env.get("WORKSPACE_SNAPSHOT_TTL_SECONDS"), DEFAULT_SNAPSHOT_TTL_SECONDS
     )
 
 

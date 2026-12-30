@@ -1,7 +1,7 @@
 """Shared fixtures for the whole suite."""
 import pytest
 
-from classes import llm_lanes
+from classes import llm_lanes, runtime_settings
 
 
 @pytest.fixture(autouse=True)
@@ -11,6 +11,30 @@ def _no_lanes_between_tests():
     llm_lanes.reset()
     yield
     llm_lanes.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_settings_between_tests():
+    """Settings a test loaded (runtime_settings.load), and the server or the
+    pinned limits it set, are process-wide: without this a later test would
+    read them in place of its own monkeypatched environment."""
+    runtime_settings.reset()
+    guild = runtime_settings.current_guild.set(None)
+    pinned = runtime_settings._pinned.set(None)
+    yield
+    runtime_settings._pinned.reset(pinned)
+    runtime_settings.current_guild.reset(guild)
+    runtime_settings.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_workspace_manager(monkeypatch):
+    """The workspace manager is built once per process and keeps the number of
+    warm workspaces it started with (WORKSPACE_MAX_WARM is a restart
+    setting). Each test gets its own, so one that sets the variable is not
+    reading a manager an earlier test built."""
+    from classes import workspace_manager
+    monkeypatch.setattr(workspace_manager, "_WORKSPACES", None)
 
 
 @pytest.fixture(autouse=True)

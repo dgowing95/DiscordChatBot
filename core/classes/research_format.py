@@ -36,10 +36,10 @@ Environment variables:
     RESEARCH_TIMEOUT        seconds to wait for the brief (default 90)
 """
 import math
-import os
 from collections import namedtuple
 from urllib.parse import urlsplit
 
+from classes import runtime_settings
 from classes.llm_roles import side_job_config
 
 SEARCH_RESULTS = 5
@@ -60,24 +60,26 @@ SYSTEM_PROMPT = """You write a short research brief from web sources. Another as
 - At most 200 words, plain text, no headings and no list of sources (one is added for you)."""
 
 
-def _positive(name, default, cast=int):
+def _positive(name, default, cast=int, env=None):
+    env = runtime_settings.env() if env is None else env
     try:
-        value = cast(str(os.environ.get(name, "")).strip())
+        value = cast(str(env.get(name, "")).strip())
     except ValueError:
         return default
     return value if value > 0 and math.isfinite(value) else default
 
 
-def settings() -> dict:
+def settings(env=None) -> dict:
     """Every RESEARCH_* setting, parsed. Read on each call so tests can
     monkeypatch them."""
-    raw = os.environ.get("RESEARCH_BRIEF_ENABLED", "1")
+    env = runtime_settings.env() if env is None else env
+    raw = env.get("RESEARCH_BRIEF_ENABLED", "1")
     return {
         "enabled": raw.strip().lower() not in {"", "0", "false", "no", "off"},
-        "pages": min(_positive("RESEARCH_PAGES", 3), MAX_PAGES),
-        "page_chars": _positive("RESEARCH_PAGE_CHARS", 6000),
-        "fetch_timeout": _positive("RESEARCH_FETCH_TIMEOUT", 25.0, float),
-        "timeout": _positive("RESEARCH_TIMEOUT", 90.0, float),
+        "pages": min(_positive("RESEARCH_PAGES", 3, int, env), MAX_PAGES),
+        "page_chars": _positive("RESEARCH_PAGE_CHARS", 6000, int, env),
+        "fetch_timeout": _positive("RESEARCH_FETCH_TIMEOUT", 25.0, float, env),
+        "timeout": _positive("RESEARCH_TIMEOUT", 90.0, float, env),
     }
 
 

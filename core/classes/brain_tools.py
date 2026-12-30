@@ -13,7 +13,7 @@ Which tools a call gets depends on what kind of run it is:
 | web, message search/read, polls, events, personality    | yes  | yes       | yes   |
 | memory, schedules / rules / follow-ups                  | yes  | no        | yes   |
 | join voice (VOICE_ENABLED)                              | yes  | no        | no    |
-| leave voice (VOICE_ENABLED)                             | no   | no        | yes   |
+| leave voice (always in a call)                          | no   | no        | yes   |
 | generate_image (IMAGE_GEN_ENABLED)                      | yes  | yes       | yes   |
 | skills: use_skill, save_skill, search_skills (SKILLS_ENABLED)           | yes  | yes       | yes   |
 | workspace: attach_file, save_messages_to_file, ask_user (+ Shell) | yes | yes | yes |
@@ -133,8 +133,12 @@ def brain_tools(*, automatic: bool = False, voice: bool = False, workflows: bool
     if not automatic:
         tools.extend((store_memory, remove_memory, clear_memories))
         tools.extend(automation_tools())
-        if voice_policy.settings()["enabled"]:
-            tools.append(leave_voice_channel if voice else join_voice_channel)
+        # VOICE_ENABLED decides who may start a call: a turn in one can
+        # always leave it, even when voice has been switched off since.
+        if voice:
+            tools.append(leave_voice_channel)
+        elif voice_policy.settings()["enabled"]:
+            tools.append(join_voice_channel)
     if image_generation_enabled():
         tools.append(generate_image)
     tools.extend((attach_file, save_messages_to_file, ask_user))

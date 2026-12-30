@@ -111,7 +111,7 @@ async def test_generate_instruction_preserves_personality_and_history(allowed):
 async def test_pair_plain_sends_pause_reasoning_and_cooldown():
     sends = []
     with patch("classes.message_handler.asyncio.sleep", AsyncMock()) as sleep, \
-         patch("classes.message_handler.SHOW_THINKING", True):
+         patch("classes.message_handler.show_thinking", return_value=True):
         handler = await _run_with_llm(
             _reasoning_llm("thought", "Damn\n<message_break>\nYeah it is"), 900, sends)
     assert sends[:2] == ["Damn", "Yeah it is"]

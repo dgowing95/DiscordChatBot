@@ -105,6 +105,29 @@ async def test_a_call_that_finds_every_slot_busy_is_told_the_bot_is_busy(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_changed_brain_max_concurrent_applies_to_the_next_call(monkeypatch):
+    monkeypatch.setenv("BRAIN_MAX_CONCURRENT", "1")
+    monkeypatch.setattr(brain_policy, "queue_wait", lambda env=None: 0.05)
+    release = asyncio.Event()
+
+    async def _slow(ctx, request, files, hooks_box):
+        await release.wait()
+        return brain_result.BrainReport(status=brain_result.DONE)
+
+    with patch.object(brain, "_run_brain", _slow):
+        first = asyncio.create_task(brain.run_brain({"voice": False}, "a"))
+        await asyncio.sleep(0)
+        assert (await brain.run_brain({"voice": False}, "b")).status == brain_result.FAILED
+        monkeypatch.setenv("BRAIN_MAX_CONCURRENT", "2")
+        second = asyncio.create_task(brain.run_brain({"voice": False}, "c"))
+        await asyncio.sleep(0)
+        assert brain._brain_slots().in_use == 2
+        release.set()
+        assert [r.status for r in await asyncio.gather(first, second)] == [brain_result.DONE] * 2
+    assert brain._brain_slots().in_use == 0
+
+
+@pytest.mark.asyncio
 async def test_a_brain_call_on_a_worker_starts_a_spare_and_a_voice_turn_does_not(monkeypatch):
     monkeypatch.setenv("QUEUE_WORKERS", "1")
     spawned = []

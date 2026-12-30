@@ -4,6 +4,7 @@ Run from the repo root: `pytest core/tests/workspace_lifecycle_tests.py`
 """
 import pytest
 
+from classes import runtime_settings
 from classes import workspace_lifecycle as wl
 from classes.workspace_lifecycle import (
     COLD, EVICT, SNAPSHOT, START, STOP, STOPPING, USE, WAIT, WARM, Lifecycle,
@@ -59,6 +60,12 @@ def test_names():
     assert wl.snapshot_id(42) == "guild-42"
     assert wl.labels(42, "dcb-dev") == {"dcb.role": "workspace", "dcb.guild": "42",
                                          "dcb.instance": "dcb-dev"}
+
+
+def test_a_reader_with_no_env_reads_the_current_settings(monkeypatch):
+    monkeypatch.setattr(runtime_settings, "env", lambda *a: {"WORKSPACE_JOB_RETENTION_HOURS": "9"})
+    assert wl.job_retention_hours() == 9
+    assert wl.job_retention_hours({}) == 72  # a mapping given is the one read
 
 
 # ---------------------- start, use, release ----------------------

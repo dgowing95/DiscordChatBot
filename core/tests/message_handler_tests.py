@@ -702,7 +702,7 @@ async def test_handle_message_sends_out_of_band_reasoning_as_spoiler():
     text. Reading it off the response string instead (as extract_thinking
     did) silently sent nothing at all."""
     sends = []
-    with patch("classes.message_handler.SHOW_THINKING", True):
+    with patch("classes.message_handler.show_thinking", return_value=True):
         await _run_with_llm(_reasoning_llm("i reasoned about it"), 300, sends)
 
     assert sends[0] == "the answer"
@@ -714,7 +714,7 @@ async def test_handle_message_sends_out_of_band_reasoning_as_spoiler():
 @pytest.mark.asyncio
 async def test_handle_message_sends_no_reasoning_when_show_thinking_off():
     sends = []
-    with patch("classes.message_handler.SHOW_THINKING", False):
+    with patch("classes.message_handler.show_thinking", return_value=False):
         await _run_with_llm(_reasoning_llm("i reasoned about it"), 301, sends)
 
     assert sends == ["the answer"]
@@ -723,7 +723,7 @@ async def test_handle_message_sends_no_reasoning_when_show_thinking_off():
 @pytest.mark.asyncio
 async def test_handle_message_sends_no_reasoning_when_model_did_not_think():
     sends = []
-    with patch("classes.message_handler.SHOW_THINKING", True):
+    with patch("classes.message_handler.show_thinking", return_value=True):
         await _run_with_llm(_reasoning_llm(""), 302, sends)
 
     assert sends == ["the answer"]
@@ -900,7 +900,7 @@ async def test_handle_message_sends_reasoning_even_when_the_run_failed():
             self.reasoning = "i was thinking when it broke"
             return "Error"
 
-    with patch("classes.message_handler.SHOW_THINKING", True):
+    with patch("classes.message_handler.show_thinking", return_value=True):
         handler = await _run_with_llm(_FailingLLM, 310, sends)
 
     handler.message.add_reaction.assert_awaited_with('❌')
@@ -919,7 +919,7 @@ async def test_handle_message_failed_run_with_no_reasoning_just_reacts():
         async def generate(self):
             return "Error"
 
-    with patch("classes.message_handler.SHOW_THINKING", True):
+    with patch("classes.message_handler.show_thinking", return_value=True):
         handler = await _run_with_llm(_FailingLLM, 311, sends)
 
     handler.message.add_reaction.assert_awaited_with('❌')

@@ -16,9 +16,10 @@ does, and a "How to use:" line) below it. Each feature becomes one section of
 the card. Text before the first heading and HTML comments are ignored, so an
 empty file, or one holding only the template comment, means "no features".
 """
-import os
 import re
 from pathlib import Path
+
+from classes import runtime_settings
 
 # Limits on the notes, from when they were an embed: a card would split a longer
 # one over messages, but they keep an announcement short (core/tests/whats_new_tests.py).
@@ -41,16 +42,18 @@ _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _cache: dict = {}
 
 
-def app_version() -> str:
+def app_version(env=None) -> str:
     """The release tag baked into the image at build time ("" when unknown,
     e.g. local compose or a PR verification build)."""
-    return os.environ.get("APP_VERSION", "").strip()
+    env = runtime_settings.env() if env is None else env
+    return env.get("APP_VERSION", "").strip()
 
 
-def whats_new_enabled() -> bool:
+def whats_new_enabled(env=None) -> bool:
     """WHATS_NEW_ENABLED (default on) switches the automatic announcement.
     /whats_new keeps working either way - it only answers when asked."""
-    raw = os.environ.get("WHATS_NEW_ENABLED", "1")
+    env = runtime_settings.env() if env is None else env
+    raw = env.get("WHATS_NEW_ENABLED", "1")
     return raw.strip().lower() not in {"", "0", "false", "no", "off"}
 
 
