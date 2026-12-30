@@ -76,7 +76,8 @@ def _outside(wf) -> dict:
     """The limits as a caller outside the workflow's context sees them."""
     assert runtime_settings.current_guild.get() is None
     wf.tokens, wf.turns = 0, 0
-    return {"seconds": wf.deadline() - wf.started, "turns": wf.turns_left()}
+    # Rounded: started + 1000 - started is not exactly 1000 for every clock value.
+    return {"seconds": round(wf.deadline() - wf.started, 6), "turns": wf.turns_left()}
 
 
 @pytest.mark.asyncio
@@ -100,7 +101,7 @@ async def test_a_workflow_keeps_the_limits_it_started_with(env, one_workspace_ma
     runtime_settings.load({}, {GUILD: CHANGED})
     await asyncio.wait_for(started.wait(), 10)
 
-    assert wf.deadline() - wf.started == 1000
+    assert wf.deadline() - wf.started == pytest.approx(1000)
     assert wf.turns_left() == 50 - wf.turns
     wf_tokens, wf_cost = wf.tokens, wf.cost
     wf.tokens, wf.cost = 1_000_000, 0.0
