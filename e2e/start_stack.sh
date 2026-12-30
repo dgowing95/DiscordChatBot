@@ -155,6 +155,9 @@ fi
   # a bot runs unless the chart switches it on. restart_core.sh starts core
   # again with it on for the one check that saves a setting.
   unset DASHBOARD_ENABLED
+  # A crash in native code (glibc's "double free") prints every thread's
+  # Python stack to core.log instead of dying with one line.
+  export PYTHONFAULTHANDLER=1
   # Settings v3 renamed or removed make core refuse to start
   # (classes/settings_check.py), so none may leak in from the runner's
   # environment. The list comes from core itself, so it never drifts.

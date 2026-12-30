@@ -431,6 +431,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       feeds, Steam's `appdetails`, else a plain GET read by trafilatura, with the browser service
       (`BROWSER_URL`) when that text is too thin. Cached in Redis (`dcb:webcache:v1:<sha256>`), one load
       per URL at a time; long pages come in parts (`WEB_FETCH_PART_CHARS`).
+      **Pages are extracted one at a time, on one thread** (`web_reader._extract`): lxml crashes the whole
+      process when trafilatura parses on several, so nothing else in core's process may use either.
     - **It never reaches private addresses**: one aiohttp session whose resolver drops non-public
       addresses, plus a check of every redirect hop for a private IP literal. Chromium's only way out is
       the browser service's egress proxy (`browserservice/egress_proxy.py`), because Playwright's route
