@@ -5,7 +5,7 @@
 # contributors to update it.
 [tool.pytest.ini_options]
 python_files = ["*_tests.py"]
-testpaths = ["core/tests", "diffusionservice/tests", "speechservice/tests", "browserservice/tests"]
+testpaths = ["core/tests", "diffusionservice/tests", "speechservice/tests", "browserservice/tests", "dashboard/tests"]
 # diffusionservice/tests holds generation_params_tests.py alone. The service's
 # main.py needs torch + diffusers, which core/requirements-dev.txt does not
 # install and CI therefore never has -- generation_params.py is stdlib-only
@@ -32,4 +32,10 @@ testpaths = ["core/tests", "diffusionservice/tests", "speechservice/tests", "bro
 # is a SECOND module object with its own globals), and sibling test helpers
 # are imported by bare module name -- `from response_filter_tests import ...`.
 # `grep -rn "core\.classes\|core\.tests" core/` should stay empty.
+#
+# The dashboard (dashboard/) is ONE package, imported as `dashboard.X` from
+# the repository root, and it imports core's modules as `classes.X` like
+# everything else. dashboard/tests/conftest.py appends the root to sys.path
+# (appended, as the other services do). dashboard/tests has no __init__.py, so
+# its test files need names no other test file has: `dashboard_*_tests.py`.
 pythonpath = ["core"]

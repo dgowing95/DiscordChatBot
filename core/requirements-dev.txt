@@ -7,3 +7,11 @@ pluggy==1.7.0
 pytest==9.2.0
 pytest-asyncio==1.5.0
 types-requests==2.33.0.20261006
+
+# The dashboard's packages (dashboard/requirements.txt), beyond what core
+# already pins: CI installs only this file, and the dashboard's tests run in
+# the same environment. Keep the versions equal to that file's.
+annotated-doc==0.0.7
+fastapi==0.170.7
+Jinja2==3.1.6
+MarkupSafe==3.0.4
