@@ -147,3 +147,10 @@ def test_a_bad_version_is_not_an_error(client, fake_redis, clock, version):
     asyncio.run(fake_redis.set("dcb:admin:v1:test:core", '{"at": %f, "version": %s}' % (clock.now, version)))
     reply = client.get("/bot-state")
     assert reply.status_code == 200 and "Online" in reply.text
+
+
+def test_a_page_asks_for_its_static_files_by_version(client):
+    """So an upgrade's pages never get the stylesheet a browser kept from before."""
+    html = client.get("/").text
+    assert 'href="/static/app.css?v=' in html and 'src="/static/htmx.min.js?v=' in html
+    assert client.get("/static/app.css?v=anything").status_code == 200

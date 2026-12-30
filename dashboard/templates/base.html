@@ -8,8 +8,10 @@
    proxy's 502 or 503 is not. #}
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"refreshOnHistoryMiss":true,"selfRequestsOnly":true,"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"4..","swap":true,"error":true},{"code":"500","swap":true,"error":true},{"code":"5..","swap":false,"error":true}]}'>
 <title>{% block title %}{{ title }}{% endblock %} - Bot admin</title>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/htmx.min.js" defer></script>
+{# The version in the address: a browser keeps these files for a while, and
+   after an upgrade the new pages must not get the old stylesheet. #}
+<link rel="stylesheet" href="/static/app.css?v={{ version|urlencode }}">
+<script src="/static/htmx.min.js?v={{ version|urlencode }}" defer></script>
 </head>
 <body{% if csrf %} hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'{% endif %}>
 {% if user %}

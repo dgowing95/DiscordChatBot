@@ -222,7 +222,9 @@ p { margin: 0 0 0.75rem; }
   border-top: 1px solid var(--border);
 }
 .setting:first-child { border-top: 0; }
-/* Reached by a link to it (#NAME), for example from the Overview. */
+/* Reached by a link to it (#NAME), for example from the Overview. The margin
+   keeps it clear of its group's name, which stays at the top of the window. */
+.setting { scroll-margin-top: 3.25rem; }
 .setting:target { box-shadow: inset 3px 0 0 var(--primary); background: color-mix(in srgb, var(--primary) 7%, transparent); }
 .setting-label { min-width: 0; }
 .setting-name { display: block; font-weight: 600; font-size: 1rem; }
@@ -379,10 +381,11 @@ textarea { width: 100%; min-height: 6rem; }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; visibility: visible; }
 
 /* A row that was just saved shows it: htmx marks what it swapped in for a
-   moment, and the tint fades once the mark goes. */
+   moment, and the tint fades once the mark goes. A refused save (the row
+   comes back with its error) gets none. */
 @media (prefers-reduced-motion: no-preference) {
   .setting { transition: background-color 1.4s ease-out; }
-  .setting.htmx-added { background-color: color-mix(in srgb, var(--done) 22%, transparent); transition: none; }
+  .setting.htmx-added:not(:has(.field-error)) { background-color: color-mix(in srgb, var(--done) 22%, transparent); transition: none; }
 }
 
 /* --- narrow screens: the menu folds away, rows stack ----------------------------- */
