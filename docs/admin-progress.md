@@ -132,44 +132,120 @@ Notes for later phases:
 
 ## Phase 2: The dashboard, login and global settings
 
-- [ ] The `dashboard/` service: FastAPI app, Jinja pages, HTMX served locally (section 3, 14)
-- [ ] Its image, built without sending the whole repository to the build (14)
-- [ ] Discord login: `state`, the admin list, PKCE if Discord accepts it (5.1; check and record
+- [x] The `dashboard/` service: FastAPI app, Jinja pages, HTMX served locally (section 3, 14)
+- [x] Its image, built without sending the whole repository to the build (14)
+- [x] Discord login: `state`, the admin list, PKCE if Discord accepts it (5.1; check and record
       the answer in the plan)
-- [ ] Sessions in Redis, stored hashed; idle and hard limits; the admin list checked on every
+- [x] Sessions in Redis, stored hashed; idle and hard limits; the admin list checked on every
       request (5.2)
-- [ ] `can(user, action, guild_id)` called by every route (5.3)
-- [ ] Hardening: CSRF token and `Origin` check, security headers and CSP, rate limits, trusted
+- [x] `can(user, action, guild_id)` called by every route (5.3)
+- [x] Hardening: CSRF token and `Origin` check, security headers and CSP, rate limits, trusted
       proxies, `no-store`, the separate list of refused sign-ins (5.4)
-- [ ] The dev login, refused unless `baseUrl` is localhost (5.4)
-- [ ] The dashboard resolves settings itself, with the `chart` hash as its env step (4.4)
-- [ ] Overview page (6.3)
-- [ ] Global settings page: save, "Use chart value", two operators editing at once (4.2, 6.3)
-- [ ] Chart changes panel: "Apply" and "Keep mine" (4.5)
-- [ ] Export and import of settings as JSON (6.3)
-- [ ] Blocked users page, with names and notes (6.3)
-- [ ] The audit log's writing side, and the same line in the pod's log (section 12)
-- [ ] Core: the `core`, `guilds` and `users` status (section 7)
-- [ ] Core: the command stream, with `user.lookup` (section 8)
-- [ ] Chart: `dashboard.*` values, Deployment and Service, Ingress, NetworkPolicy, the client
+- [x] The dev login, refused unless `baseUrl` is localhost (5.4)
+- [x] The dashboard resolves settings itself, with the `chart` hash as its env step (4.4)
+- [x] Overview page (6.3)
+- [x] Global settings page: save, "Use chart value", two operators editing at once (4.2, 6.3)
+- [x] Chart changes panel: "Apply" and "Keep mine" (4.5)
+- [x] Export and import of settings as JSON (6.3)
+- [x] Blocked users page, with names and notes (6.3)
+- [x] The audit log's writing side, and the same line in the pod's log (section 12)
+- [x] Core: the `core`, `guilds` and `users` status (section 7)
+- [x] Core: the command stream, with `user.lookup` (section 8)
+- [x] Chart: `dashboard.*` values, Deployment and Service, Ingress, NetworkPolicy, the client
       secret, `DASHBOARD_ENABLED` for core, the render checks, `NOTES.txt`, a comment on every
       managed key in `values.yaml` (section 13)
-- [ ] Chart: the optional Redis password, the Redis NetworkPolicy, and a `redisHost` default that
+- [x] Chart: the optional Redis password, the Redis NetworkPolicy, and a `redisHost` default that
       works for any release name (5.4, 13)
-- [ ] `docker-compose.yaml`: the `dashboard` service, published on `127.0.0.1` only (13)
-- [ ] CI and release: `release.yaml`, `verify-artifacts.yaml`, `tests.yaml`, `v3-dev-images.yaml`,
+- [x] `docker-compose.yaml`: the `dashboard` service, published on `127.0.0.1` only (13)
+- [x] CI and release: `release.yaml`, `verify-artifacts.yaml`, `tests.yaml`, `v3-dev-images.yaml`,
       `dependabot.yml`, `pyproject.toml`, `core/requirements-dev.txt` (14)
-- [ ] `dashboard_boundary_tests.py`, and `settings_docs_tests.py` scanning `dashboard/` (3, 14)
-- [ ] Tests: auth, every route refusing a signed-out request, validation on save
-- [ ] E2E: the dashboard starts, a signed-out page redirects to login, a saved setting reaches core
-- [ ] The check of whether a workspace container can reach Redis, with the result written in
+- [x] `dashboard_boundary_tests.py`, and `settings_docs_tests.py` scanning `dashboard/` (3, 14)
+- [x] Tests: auth, every route refusing a signed-out request, validation on save
+- [x] E2E: the dashboard starts, a signed-out page redirects to login, a saved setting reaches core
+- [x] The check of whether a workspace container can reach Redis, with the result written in
       `docs/admin.md` (5.4)
-- [ ] `docs/admin.md`: the operator's guide
-- [ ] `AGENTS.md`: layout, a runtime item for the dashboard, the env table
+- [x] `docs/admin.md`: the operator's guide
+- [x] `AGENTS.md`: layout, a runtime item for the dashboard, the env table
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **A Redis password is required with the dashboard on** (decided 2026-12-30, after the check
+  below), unless `redis.allowNoPassword` waives it. The plan had it optional. With the dashboard
+  off nothing is required. E2E runs with one.
+- **The check of what a workspace container can reach** (5.4) was run on a real cluster, with no
+  NetworkPolicy on Redis: a container on the node's Docker network, started the way a workspace is,
+  could open a connection to Redis at its Service address and at the pod's. `docs/admin.md` says
+  so, and that the password is what closes it. Not checked: the same with the Redis NetworkPolicy
+  in place (it is only rendered with the dashboard on).
+- **The image** is built from `dashboard/` with `core/` as a named build context, and takes the
+  versions of every package it shares with core from `core/requirements.txt` as pip constraints
+  (the plan had its own pins). `core/requirements-dev.txt` no longer holds the dashboard's
+  packages: tests install both files in one call.
+- **The `core` status** has `restart_pending` (saved against running, only for settings that
+  differ) and not the running value of every restart setting (section 7). The pages need no more.
+- **Sign-in limits** are stricter about who is counted alone than 5.4 says: a per-address limit
+  only for a public address the trusted proxy really passed on (IPv6 by /64), else one limit of
+  6000 per 5 minutes for everyone, and the callback is counted only once its `state` was accepted.
+  The first shape let a stranger lock the operators out.
+- **A command's answer is waited for 26 seconds**, not 15: core takes a command up to 15 seconds
+  old and gives its handler 10 (section 8 is updated).
+- **`user.lookup` is not audited**: it is a read for display. Every command that changes
+  something will be (section 8 says every command).
+- **Secrets**: the client secret and the Redis password each have a Secret of their own
+  (`<release>-dashboard-secret`, `<release>-redis-secret`), so the dashboard's pod never mounts
+  core's. Probes are `exec`, as the browser's are, since a NetworkPolicy guards the port.
+- **`redirect_slashes` is off** and `Referrer-Policy` is `same-origin`: FastAPI builds the slash
+  redirect from the `Host` header, and with `no-referrer` a browser sends `Origin: null` on a
+  plain form.
+- **Global settings**: a row shows the value core runs with, which for a chart value the registry
+  refuses is that raw text. "Changed here" lists stored values not set by the chart. A stored
+  value the chart does not set has "Use default", which removes it. Saving an unchanged value
+  writes nothing. An export leaves out stored values the registry refuses.
+- **Blocked users**: a block with no reason stores "No reason given" (an empty note is no note).
+  One audit entry per block, unblock or note edit. With no stored list the chart's list is
+  shown, and the first change starts from it.
+- **Also fixed in the chart**: a whole number of a million or more in a values file was rendered
+  in exponent form (`"2e+06"`), which core's parsers refuse.
+- **E2E now runs with stored settings on** (`DASHBOARD_ENABLED=1`, a Redis password), so the
+  dashboard-off path production runs by default is covered by the unit tests only.
+
+Notes for later phases:
+
+- **A new page**: a module in `dashboard/views/` listed in `views.ROUTERS`; every route takes
+  `require(action)` (`guild=True` reads the path's `guild_id`; `poll=True` on anything HTMX asks on
+  a timer); templates extend `base.html`; no inline script or style; the form is read after
+  `require`. `dashboard_routes_tests.py` walks the routes. Tests use the `client` fixture and
+  `fake_redis`; a Lua script needs a Python twin registered on the fake
+  (`dashboard/tests/settings_script.py` is the model, with the script's hash pinned).
+- **Settings are written only through `dashboard/settings_store.py`** (`save`, `use_chart_value`,
+  `set_note`; compare-and-set, origin, `rev`, `changed`, audit). Phase 3 adds the per-server
+  write beside it: `read(guilds=True)` already returns the overrides, and `resolved(stored,
+  guild_id)` already resolves for a server. `resolved()` loads `runtime_settings` under a lock and
+  resets it afterwards; code that wants `runtime_settings.env()` itself in the dashboard (phase 5,
+  for timezones) needs the values left loaded, which is a change there.
+- **A new command**: its name and argument check in `admin_protocol.COMMANDS_ALLOWED`, a handler
+  registered in `main._start_admin_tasks`, and the page writes the audit entry with the result.
+  The dashboard waits `COMMAND_MAX_AGE_SECONDS + HANDLER_TIMEOUT_SECONDS + 1`; a handler that
+  needs longer than 10 seconds needs that number raised for everyone.
+- **What the Overview leaves out until its phase**: running work (4), upcoming schedules (5).
+  The `core` JSON has room for them; `admin_status.core_status` is the one builder.
+- **`guilds` entries** are `{name, icon, members}` with `icon` a full CDN URL or `""`; `users`
+  entries are `{name, at}` and are a day fresh. Phase 3's server list reads them; phase 5 adds
+  channel names beside them.
+- **The audit stream's actions so far**: `sign-in`, `sign-out`, `settings.save`,
+  `settings.use_chart`, `settings.apply_chart`, `settings.keep_mine`, `settings.import`,
+  `settings.note`, `blocked.add`, `blocked.remove`, `blocked.note`. The Overview's wording for
+  each is in `views/overview.py`; phase 8's page should share it.
+- **Dependabot**: `/dashboard` (pip and docker) is not in the auto-merge allowlist. A bump of a
+  shared package comes through `/core` and reaches the dashboard's image by itself.
+- **Not checked**: the real Discord sign-in (only a stubbed one, and the dev login in a browser);
+  the NetworkPolicies and the `--requirepass` expansion on a cluster; a chunked upload against a
+  real server. The first real sign-in happens when the dashboard is first switched on.
+- **Checked by hand** (2026-12-30): the dashboard image, a Redis with a password and the bot
+  itself running together: a setting saved in a browser reached the bot, a second writer's change
+  was refused as a conflict by the real script, a blocked id's name came back through
+  `user.lookup`, and sign-out worked as a plain form.
+
 
 ## Phase 3: Per-server settings and feature requests
 

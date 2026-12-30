@@ -226,4 +226,5 @@ restart it.
 | Signed out straight after signing in | The address in the browser is not `dashboard.baseUrl`, or it is not HTTPS |
 | "The bot is not reporting" | Core is down, was not restarted after the switch, or cannot reach Redis |
 | Saved, but the bot did not change | Look at when the setting applies; a restart one waits for core's next start |
+| Core exits at startup after a change made with `redis-cli` | A settings key must stay a hash: `HSET`, never `SET`. Delete the key you made and restart core |
 | Everything was reset to the chart's values | Redis lost its data. The dashboard refuses to save into an emptied store: restart core, which copies the chart's values in again |
