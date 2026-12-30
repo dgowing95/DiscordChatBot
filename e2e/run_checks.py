@@ -574,6 +574,8 @@ class Run:
     async def clean_log_after_restart(self):
         """From the restart on: what core logs while it shuts down for the
         restart is in neither check, since a task cancelled there may log one."""
+        if RESTART_MARKER not in core_log():
+            raise CheckFailed("core was not restarted, so there is no log to check")
         return _no_traceback(after_restart())
 
 

@@ -351,6 +351,13 @@ def test_a_shorter_429_does_not_cut_a_longer_pause(fake_redis, clock, make_web):
     assert fake_redis.expires["dcb:admin:v1:test:token-pause"] == clock() + 300
 
 
+def test_a_longer_429_lengthens_a_pause(fake_redis, clock, make_web):
+    make_web()
+    asyncio.run(auth.pause_token_requests(5))
+    asyncio.run(auth.pause_token_requests(300))
+    assert fake_redis.expires["dcb:admin:v1:test:token-pause"] == clock() + 300
+
+
 def test_no_token_request_past_the_cap(anon, discord, monkeypatch):
     monkeypatch.setattr(auth, "RATE_TOKENS", 1)
     assert _sign_in_try(anon).status_code == 303

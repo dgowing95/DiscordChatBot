@@ -287,9 +287,11 @@ async def token_request_allowed() -> bool:
 
 
 async def pause_token_requests(seconds: int) -> None:
-    """No worker asks for a token until then. A longer pause stays."""
-    if await redis_store.redis().ttl(_pause_key()) < seconds:
-        await redis_store.redis().set(_pause_key(), "1", ex=seconds)
+    """No worker asks for a token until then. A longer pause stays: each of
+    the two commands is atomic (EXPIRE ... GT only ever lengthens), so two
+    429s at once cannot leave the shorter one."""
+    if not await redis_store.redis().set(_pause_key(), "1", ex=seconds, nx=True):
+        await redis_store.redis().expire(_pause_key(), seconds, gt=True)
 
 
 def _retry_after(reply: httpx2.Response) -> int:

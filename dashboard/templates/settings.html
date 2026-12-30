@@ -8,7 +8,7 @@
 
 {% for kind, text in notices %}<div class="notice {{ kind }}" role="alert">{{ text }}</div>{% endfor %}
 {% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
-{% if guard_off %}<div class="notice notice-warn">The content guard is off: web searches, links and picture requests are not checked.</div>{% endif %}
+{% include "partials/guard_notice.html" %}
 
 {% include "partials/chart_changes.html" %}
 

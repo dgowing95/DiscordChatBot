@@ -503,7 +503,7 @@ async def _answer(request: Request, user: User, name: str, saved: store.Saved, t
         return _page(request, page, errors=errors, typed=typed_values, status_code=status)
     return render(request, "partials/setting_saved.html", status_code=status,
                   item=page.item(name, errors.get(name, ""), typed_values.get(name)),
-                  changes=page.chart_changes())
+                  changes=page.chart_changes(), guard_off=store.guard_off(page.stored))
 
 
 @router.post("/settings/{name}")

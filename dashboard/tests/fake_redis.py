@@ -81,8 +81,11 @@ class FakeRedis:
     async def exists(self, *names):
         return sum(self._get(name) is not None for name in names)
 
-    async def expire(self, name, seconds):
+    async def expire(self, name, seconds, gt=False):
         if self._get(name) is None:
+            return False
+        # GT: only ever later; a key with no expiry counts as never ending.
+        if gt and self.expires.get(_text(name), float("inf")) >= self.clock() + seconds:
             return False
         self.expires[_text(name)] = self.clock() + seconds
         self._changed(_text(name))

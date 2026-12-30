@@ -189,6 +189,21 @@ def test_turning_the_guard_off_needs_a_confirmation(client, started):
     assert "The content guard is off" in client.get("/settings").text
 
 
+def test_the_pages_guard_warning_follows_a_row_save(client, started):
+    """The warning is outside the row a save redraws, so the answer carries it."""
+    warning = "The content guard is off: web searches"
+    page = client.get("/settings").text
+    assert '<div id="guard-notice">' in page and warning not in page
+
+    reply = post(client, "CONTENT_GUARD_ENABLED", "0", "1", headers=HX, extra={"confirm": "1"})
+    notice = reply.text.split('<div id="guard-notice" hx-swap-oob="true">')[1]
+    assert warning in notice
+
+    reply = post(client, "CONTENT_GUARD_ENABLED", "1", "0", headers=HX)
+    notice = reply.text.split('<div id="guard-notice" hx-swap-oob="true">')[1]
+    assert reply.status_code == 200 and "The content guard is off" not in notice
+
+
 def test_the_charts_value_cannot_turn_the_guard_off_unconfirmed(client, started):
     put(started, "chart", CONTENT_GUARD_ENABLED="0")
     assert post(client, "CONTENT_GUARD_ENABLED", expected="1", path="/chart").status_code == 422

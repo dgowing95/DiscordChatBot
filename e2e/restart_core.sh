@@ -9,7 +9,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT/.e2e"
 LOGS="$ROOT/e2e/logs"
 
-pid=$(awk '$1 == "core" { pid = $2 } END { print pid }' "$LOGS/pids")
+pid=""
+if [ -f "$LOGS/pids" ]; then
+  pid=$(awk '$1 == "core" { pid = $2 } END { print pid }' "$LOGS/pids")
+fi
 if [ -z "$pid" ] || [ ! -f "$WORK/core-env" ]; then
   echo "core was not started by start_stack.sh" >&2; exit 1
 fi
@@ -32,12 +35,12 @@ done
 # run_checks.py reads the log from this line on.
 printf '\n=== core restarted with the dashboard on ===\n' >> "$LOGS/core.log"
 (
-  # The environment start_stack.sh gave core, credentials included.
-  set +u
-  . "$WORK/core-env"
-  set -u
-  export DASHBOARD_ENABLED=1
-  cd "$ROOT/core" && exec setsid "$WORK/core/bin/python" -W ignore -u main.py >> "$LOGS/core.log" 2>&1
+  # The environment start_stack.sh gave core, credentials included, and
+  # nothing else (env -i): a setting v3 removed that the caller still has
+  # exported was taken out there, and would stop core here.
+  # shellcheck disable=SC2016
+  exec env -i "$BASH" -c '. "$1" && export DASHBOARD_ENABLED=1 && cd "$2" && exec setsid "$3" -W ignore -u main.py' \
+    restart_core "$WORK/core-env" "$ROOT/core" "$WORK/core/bin/python" >> "$LOGS/core.log" 2>&1
 ) &
 echo "core $!" >> "$LOGS/pids"
 echo "core restarted with the dashboard on"
