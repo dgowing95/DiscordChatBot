@@ -35,6 +35,16 @@ caller tells the model the workspace is unavailable.
 Labels on every container: dcb.role=workspace, dcb.guild, dcb.instance
 (WORKSPACE_INSTANCE), so the reaper only ever removes its own containers and
 two bots on one daemon never remove each other's.
+
+A container id read from Redis is not trusted: whoever can write there could
+name ANY container on the node. Before the id reaches the daemon or the SDK,
+_recorded_container checks those three labels against this server and this
+instance; a container that fails is never resumed, removed or looked at again,
+and the server is treated as having none. A record naming a container the
+daemon no longer has is not resumed either: the SDK would make a new one from
+the stored state (its image, network mode, manifest), so core makes its own
+(_create). A new path that takes an id from a record must go through the check. Ids from the reaper's label filter, or of a
+container this process made, are already known to be ours.
 """
 import asyncio
 import contextlib
@@ -64,6 +74,10 @@ PREWARM_WAIT_SECONDS = 30
 class WorkspaceUnavailable(Exception):
     """The server's workspace could not be got: Docker is down, or every
     warm workspace stayed busy for the caller's whole timeout."""
+
+
+class _ForeignContainer(Exception):
+    """A record names a container that is not this server's workspace."""
 
 
 # --- Docker client and limits -------------------------------------------------
@@ -298,6 +312,11 @@ class Workspaces:
             self._redis = text_client()
         return self._redis
 
+    @property
+    def max_warm(self) -> int:
+        """WORKSPACE_MAX_WARM as this process started with it."""
+        return self.lifecycle.max_warm
+
     def _instance(self) -> str:
         return wl.instance(self._env)
 
@@ -307,6 +326,44 @@ class Workspaces:
     async def _notify(self) -> None:
         async with self._changed:
             self._changed.notify_all()
+
+    # --- containers named by a record -------------------------------------
+
+    async def _recorded_container(self, guild: str, container_id: str):
+        """THE check for a container id that came from Redis. The container when
+        it carries this server's workspace labels, None when the daemon no
+        longer has it. Any other container raises _ForeignContainer; a daemon
+        that cannot answer raises its own error, so nothing is done to an
+        unchecked container."""
+        from docker.errors import NotFound
+
+        def _get():
+            try:
+                return self.docker.containers.get(container_id)
+            except NotFound:
+                return None
+        container = await asyncio.to_thread(_get)
+        if container is None:
+            return None
+        found = getattr(container, "labels", None) or {}
+        if any(found.get(k) != v for k, v in wl.labels(guild, self._instance()).items()):
+            logger.warning(f"Workspace: guild {guild}'s record names container {container_id}, "
+                           f"which is not that server's workspace; leaving it alone")
+            raise _ForeignContainer(container_id)
+        return container
+
+    async def _resume_recorded(self, guild: str, record: dict):
+        """A started session on the record's container; None when the daemon no
+        longer has it, since resume() would then build one from the stored
+        state. The id checked is the one in the session state, which is the one
+        the SDK attaches to."""
+        client = self.sandbox_client
+        state = client.deserialize_session_state(record["state"])
+        if await self._recorded_container(guild, state.container_id) is None:
+            return None
+        session = await client.resume(state)
+        await session.start()
+        return session
 
     # --- records ------------------------------------------------------------
 
@@ -474,10 +531,11 @@ class Workspaces:
         if record and record.get("instance") == self._instance() and record.get("state"):
             if record.get("image") == image:
                 try:
-                    session = await client.resume(client.deserialize_session_state(record["state"]))
-                    await session.start()
-                    if session.state.container_id == record.get("container_id"):
+                    session = await self._resume_recorded(guild, record)
+                    if session and session.state.container_id == record.get("container_id"):
                         kind = "resumed"
+                except _ForeignContainer:
+                    pass  # already logged: as if the record had no container
                 except Exception as e:
                     logger.warning(f"Workspace: could not resume guild {guild}'s container, "
                                    f"making a new one: {e}")
@@ -671,7 +729,7 @@ class Workspaces:
                     await self._delete_container(workspace.session)
             record = await self._load_record(guild)
             if record and record.get("container_id"):
-                await self._remove_container_id(record["container_id"])
+                await self._remove_recorded(guild, record["container_id"])
             await self._delete_record(guild)
             with contextlib.suppress(Exception):
                 await self.store.delete(wl.snapshot_id(guild))
@@ -681,7 +739,16 @@ class Workspaces:
             await self._notify()
         logger.info(f"Workspace: guild {guild} reset")
 
+    async def _remove_recorded(self, guild: str, container_id: str) -> None:
+        """Removes the container a record names, if it is this server's."""
+        with contextlib.suppress(Exception):
+            container = await self._recorded_container(guild, container_id)
+            if container is not None:
+                await asyncio.to_thread(container.remove, force=True)
+
     async def _remove_container_id(self, container_id: str) -> bool:
+        """Only for an id from the reaper's own label filter; one from a record
+        goes to _remove_recorded."""
         def _remove():
             try:
                 self.docker.containers.get(container_id).remove(force=True)
@@ -690,24 +757,32 @@ class Workspaces:
                 return False
         return await asyncio.to_thread(_remove)
 
-    async def _retire(self, guild: str, record: dict) -> None:
+    async def _retire(self, guild: str, record: dict) -> bool:
         """Snapshot and remove a container this process is not using (left
-        by an earlier process, or on the old image). Best-effort."""
+        by an earlier process, or on the old image). Best-effort. False when
+        there was none to retire: gone, or not ours."""
         try:
-            client = self.sandbox_client
-            session = await client.resume(client.deserialize_session_state(record["state"]))
-            await session.start()
+            session = await self._resume_recorded(guild, record)
+            if session is None:  # gone: nothing to save or remove
+                await self._save_record(guild, container_id=None, state=None)
+                return False
             if session.state.container_id != record.get("container_id"):
-                # Gone already: resume made a new, empty one. Nothing to save.
+                # Not the one the record names (it went after the check, say). Nothing to save.
                 await self._delete_container(session)
                 await self._save_record(guild, container_id=None, state=None)
-                return
-            workspace = GuildWorkspace(guild, session, client, await self._root(session))
+                return True
+            workspace = GuildWorkspace(guild, session, self.sandbox_client,
+                                       await self._root(session))
             async with workspace.ops:
                 saved = await self._snapshot_locked(workspace)
                 await self._put_away(guild, session, saved)
+        except _ForeignContainer:
+            # Forgotten, or the reaper would try it again on every tick.
+            await self._save_record(guild, container_id=None, state=None)
+            return False
         except Exception as e:
             logger.warning(f"Workspace: could not retire guild {guild}'s old container: {e}")
+        return True
 
     # --- background --------------------------------------------------------
 
@@ -749,8 +824,8 @@ class Workspaces:
             if (live is None and running and idle_for > self.lifecycle.idle
                     and self.lifecycle.claim_cold(guild)):
                 try:
-                    await self._retire(guild, record)
-                    removed += 1
+                    if await self._retire(guild, record):
+                        removed += 1
                 finally:
                     if self.lifecycle.stopped(guild):
                         await self._wipe(guild)  # asked for while it was retired
@@ -796,13 +871,12 @@ class Workspaces:
 
     # --- /workspace status -------------------------------------------------
 
-    async def _container_running(self, container_id) -> bool:
-        def _check():
-            return self.docker.containers.get(container_id).status == "running"
+    async def _container_running(self, guild: str, container_id) -> bool:
         try:
-            return await asyncio.to_thread(_check)
+            container = await self._recorded_container(guild, container_id)
         except Exception:
             return False
+        return container is not None and container.status == "running"
 
     async def status(self, guild_id) -> dict:
         guild = str(guild_id)
@@ -825,7 +899,7 @@ class Workspaces:
         # from before a core restart: the next task re-attaches to it.
         waiting = False
         if workspace is None and record.get("container_id"):
-            waiting = await self._container_running(record["container_id"])
+            waiting = await self._container_running(guild, record["container_id"])
         return {
             "warm": workspace is not None,
             "waiting": waiting,

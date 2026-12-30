@@ -14,7 +14,9 @@ import itertools
 from types import SimpleNamespace
 
 import pytest
+from docker.errors import NotFound
 
+from classes import runtime_settings
 from classes import workspace_manager as wm
 from classes.workspace_manager import Workspaces, WorkspaceUnavailable
 from classes.workspace_snapshot_store import SnapshotTooLargeError
@@ -131,7 +133,7 @@ class FakeDaemon:
 
     def _get(self, cid):
         if cid not in self.containers:
-            raise LookupError(cid)
+            raise NotFound(cid)
         daemon = self
 
         def remove(force=False):
@@ -140,6 +142,7 @@ class FakeDaemon:
         def stop(timeout=None):
             daemon.containers[cid]["status"] = "exited"
         return SimpleNamespace(id=cid, remove=remove, stop=stop,
+                               labels=daemon.containers[cid]["labels"],
                                status=daemon.containers[cid]["status"])
 
 
@@ -566,7 +569,6 @@ async def test_status_after_a_restart_sees_the_container_still_running():
     first = env.manager()
     await _use(first)
     record = await first._load_record("1")
-    env.daemon.containers[record["container_id"]] = {"labels": {}, "status": "running"}
     later = env.manager()  # a new core process: nothing warm in it yet
     status = await later.status("1")
     assert status["warm"] is False and status["waiting"] is True
@@ -769,3 +771,190 @@ async def test_a_failed_prewarm_is_only_logged():
         manager.prewarm(1)
         await asyncio.gather(*manager._prewarm_tasks)
     assert not manager.is_warm("1") and "1" not in manager._prewarming
+
+
+# ---------------------- forged records ----------------------
+
+_OURS = {"dcb.role": "workspace", "dcb.guild": "1", "dcb.instance": "test"}
+_FOREIGN = [
+    {},
+    {**_OURS, "dcb.instance": "prod"},
+    {**_OURS, "dcb.guild": "2"},
+    {**_OURS, "dcb.role": "database"},
+]
+
+
+def _forge(env, labels, *, image="python:3.14-slim", updated_at=0):
+    """Guild 1's record, written by someone else, naming container "victim"."""
+    env.daemon.containers["victim"] = {"labels": dict(labels), "status": "running", "image": image}
+    env.redis.data["dcb:workspace:v1:guild:1"] = json.dumps({
+        "instance": "test", "container_id": "victim", "image": image, "updated_at": updated_at,
+        "state": {"container_id": "victim", "labels": dict(_OURS), "image": image}})
+
+
+def _untouched(env):
+    assert env.daemon.containers["victim"]["status"] == "running"
+    assert "victim" not in env.client.resumed and "victim" not in env.client.deleted
+    assert not any(cid == "victim" for cid, _ in env.daemon.log)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labels", _FOREIGN)
+async def test_a_foreign_container_is_not_resumed(labels, caplog):
+    env = Env()
+    _forge(env, labels)
+    lease = await _use(env.manager())
+    assert lease.kind == "fresh"
+    _untouched(env)
+    assert env.record()["container_id"] == lease.session.state.container_id
+    assert "victim" in caplog.text and "guild 1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_id_in_the_session_state_is_checked_too():
+    """The SDK attaches to the state's id, whatever the record's own says."""
+    env = Env()
+    first = await _use(env.manager())
+    record = env.record()
+    env.daemon.containers["victim"] = {"labels": {}, "status": "running"}
+    record["state"]["container_id"] = "victim"
+    env.redis.data["dcb:workspace:v1:guild:1"] = json.dumps(record)
+    lease = await _use(env.manager())
+    assert lease.session.state.container_id not in ("victim", first.session.state.container_id)
+    _untouched(env)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labels", _FOREIGN)
+async def test_reset_wipes_the_record_but_not_a_foreign_container(labels):
+    env = Env()
+    _forge(env, labels)
+    env.store.data["guild-1"] = b"saved"
+    assert await env.manager().reset("1") == "now"
+    _untouched(env)
+    assert env.record() is None and "guild-1" not in env.store.data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labels", _FOREIGN)
+async def test_an_image_change_does_not_retire_a_foreign_container(labels):
+    env = Env(WORKSPACE_IMAGE="python:3.15-slim")
+    _forge(env, labels)  # the record's image is the old one
+    lease = await _use(env.manager())
+    assert lease.kind == "fresh"
+    _untouched(env)
+    assert "guild-1" not in env.store.data
+
+
+@pytest.mark.asyncio
+async def test_the_reaper_does_not_retire_a_foreign_container_and_forgets_it():
+    env = Env()
+    lease = await _use(env.manager())
+    mine = lease.session.state.container_id
+    record = env.record()
+    record["updated_at"] -= 1000
+    record["state"]["container_id"] = "victim"
+    env.daemon.containers["victim"] = {"labels": {}, "status": "running"}
+    env.redis.data["dcb:workspace:v1:guild:1"] = json.dumps(record)
+    manager = env.manager()
+    assert await manager.reap() == 0
+    _untouched(env)
+    assert env.record()["container_id"] is None and env.record()["state"] is None
+    assert manager.lifecycle.state("1").phase == "cold"
+    assert mine in env.daemon.containers  # the next tick takes it as an orphan
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_report_a_foreign_container_as_waiting():
+    env = Env()
+    _forge(env, {})
+    assert (await env.manager().status("1"))["waiting"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_cannot_say_means_nothing_is_removed():
+    env = Env()
+    _forge(env, _OURS)
+    manager = env.manager()
+    docker = manager._docker
+    manager._docker = SimpleNamespace(containers=SimpleNamespace(
+        get=lambda cid: (_ for _ in ()).throw(ConnectionError("no daemon")), list=docker.containers.list))
+    await manager.reset("1")
+    _untouched(env)
+
+
+# ---------------------- settings ----------------------
+
+@pytest.mark.asyncio
+async def test_max_warm_is_the_number_the_process_started_with(monkeypatch):
+    env = Env(WORKSPACE_MAX_WARM="3")
+    manager = env.manager()
+    env.env["WORKSPACE_MAX_WARM"] = "7"
+    assert manager.max_warm == 3
+
+
+@pytest.mark.asyncio
+async def test_stored_settings_are_seen_without_rebuilding_the_manager(monkeypatch):
+    env = Env()
+    for name in ("WORKSPACE_PREWARM", "WORKSPACE_JOB_RETENTION_HOURS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WORKSPACE_INSTANCE", "test")
+    manager = Workspaces(sandbox_client=env.client, docker_client=env.daemon.docker,
+                         store=env.store, redis=env.redis, clock=env.clock)
+    lease = await _use(manager)
+    report = runtime_settings.load({"WORKSPACE_PREWARM": "0", "WORKSPACE_JOB_RETENTION_HOURS": "2"})
+    assert not report.unknown and not report.invalid
+    manager.prewarm(2)
+    assert not manager._prewarm_tasks
+    assert await manager.snapshot("1") is True
+    assert any("-mmin +120" in c for c in lease.session.commands)
+
+
+# ---------------------- a record whose container is gone ----------------------
+
+@pytest.mark.asyncio
+async def test_a_missing_container_is_never_resumed_from_the_stored_state():
+    env = Env()
+    _forge(env, _OURS)
+    env.daemon.containers.pop("victim")
+    record = json.loads(env.redis.data["dcb:workspace:v1:guild:1"])
+    record["state"].update(image="someone/else:latest", labels={})
+    env.redis.data["dcb:workspace:v1:guild:1"] = json.dumps(record)
+    lease = await _use(env.manager())
+    assert env.client.resumed == []
+    assert lease.kind == "fresh"
+    made = env.daemon.containers[lease.session.state.container_id]
+    assert made == {"labels": _OURS, "status": "running", "image": "python:3.14-slim"}
+    assert env.record()["container_id"] == lease.session.state.container_id
+
+
+@pytest.mark.asyncio
+async def test_after_a_node_change_a_new_container_is_filled_without_a_resume():
+    env = Env()
+    first = await _use(env.manager())
+    env.store.data["guild-1"] = b"saved"
+    env.daemon.containers.pop(first.session.state.container_id)
+    lease = await _use(env.manager())
+    assert env.client.resumed == []
+    assert lease.kind == "snapshot" and lease.session.hydrated == [b"saved"]
+
+
+@pytest.mark.asyncio
+async def test_a_live_container_of_ours_is_still_resumed():
+    env = Env()
+    first = await _use(env.manager())
+    lease = await _use(env.manager())
+    assert env.client.resumed == [first.session.state.container_id]
+    assert lease.kind == "resumed" and len(env.client.created) == 1
+
+
+@pytest.mark.asyncio
+async def test_retiring_a_missing_container_only_forgets_it():
+    env = Env()
+    first = await _use(env.manager())
+    env.daemon.containers.pop(first.session.state.container_id)
+    manager = env.manager()
+    assert await manager._retire("1", env.record()) is False
+    assert env.client.resumed == [] and env.client.deleted == []
+    assert len(env.client.created) == 1
+    assert env.record()["container_id"] is None and env.record()["state"] is None
