@@ -440,3 +440,9 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 
 /* Overview */
 .overview-details { margin: 0 0 0.75rem; padding-left: 1.25rem; }
+
+/* Servers */
+.server-who { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.page-title .avatar { vertical-align: middle; margin-right: 0.25rem; }
+.setting-long { grid-template-columns: minmax(0, 1fr); }
+.setting-long .setting-control { align-items: flex-start; justify-content: flex-start; }

@@ -1,0 +1,40 @@
+{# One of a server's chat values. `item` is views/servers._chat_item(). The form
+   carries a digest of the stored text it was drawn with. An empty value goes
+   back to the bot's default. #}
+{% set name = item.name %}
+{% set field = item.field %}
+{% set action = "/servers/" ~ server.id ~ "/chat/" ~ name %}
+<div class="setting{% if field.kind == 'textarea' %} setting-long{% endif %}" id="chat-{{ name }}">
+  <div class="setting-label">
+    <label class="setting-name" for="value-{{ name }}">{{ field.label }}</label>
+    <span class="setting-env">{{ field.applies }}</span>
+    <span class="setting-help">{{ field.help }}</span>
+  </div>
+
+  <form class="setting-control" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#chat-{{ name }}" hx-swap="outerHTML">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="drawn" value="{{ item.drawn }}">
+    {% if field.kind == "textarea" %}
+    <textarea id="value-{{ name }}" name="value" rows="6"{% if item.error %} aria-invalid="true"{% endif %}>
+{{ item.value }}</textarea>
+    {% elif field.kind == "switch" %}
+    <span id="value-{{ name }}" class="setting-switch" role="radiogroup" aria-label="{{ field.label }}">
+      <label class="check"><input type="radio" name="value" value="1"{% if item.value == "1" %} checked{% endif %}> On</label>
+      <label class="check"><input type="radio" name="value" value="0"{% if item.value == "0" %} checked{% endif %}> Off</label>
+    </span>
+    {% elif field.kind == "number" %}
+    <input id="value-{{ name }}" type="number" name="value" value="{{ item.value }}" placeholder="Default"
+           min="{{ field.min }}" max="{{ field.max }}" step="{{ field.step }}"{% if item.error %} aria-invalid="true"{% endif %}>
+    {% else %}
+    <input id="value-{{ name }}" type="text" name="value" value="{{ item.value }}" placeholder="Default" maxlength="{{ field.max_chars }}"{% if item.error %} aria-invalid="true"{% endif %}>
+    {% endif %}
+    <button type="submit" class="button button-primary"{% if item.unreadable %} disabled{% endif %}>Save</button>
+  </form>
+
+  <div class="setting-origin">
+    <span>In use: {{ item.in_force }}</span>
+    {% if item.unreadable %}<span class="badge state-failed">{{ item.unreadable }}</span>{% endif %}
+  </div>
+
+  {% if item.error %}<p class="field-error" role="alert">{{ item.error }}</p>{% endif %}
+</div>

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-header">
+  <h1 class="page-title">Servers</h1>
+  <p class="page-lead">Open a server to give it its own settings, or to change how the bot talks there.</p>
+</header>
+
+{% if not reported %}<div class="notice notice-info">The bot has not reported its servers yet. It does when it is running with the dashboard on.</div>{% endif %}
+
+{% if servers %}
+<div class="card">
+  <ul class="items">
+    {% for server in servers %}
+    <li>
+      <span class="server-who">
+        {% if server.icon %}<img class="avatar" src="{{ server.icon }}" alt="" width="28" height="28">{% endif %}
+        <a href="/servers/{{ server.id }}">{{ server.name }}</a>
+        {% if server.left %}<span class="badge state-over">left</span>{% endif %}
+      </span>
+      <span class="muted">
+        {% if server.members is not none %}{{ server.members }} member{{ "" if server.members == 1 else "s" }} &middot; {% endif %}
+        {{ server.overrides }} override{{ "" if server.overrides == 1 else "s" }}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% else %}
+<p class="empty">No server yet. Add the bot to a server and it appears here.</p>
+{% endif %}
+{% endblock %}

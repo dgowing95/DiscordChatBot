@@ -378,7 +378,7 @@ def test_every_post_form_carries_the_csrf_field():
                 body = re.search(r"macro drawn_with\(\).*?endmacro", text, re.DOTALL).group(0)
                 assert 'name="csrf"' in body, path.name
             assert macro or 'name="csrf"' in form, f"{path.name}: {form[:200]}"
-    assert found == 12
+    assert found == 15
 
 
 # --- confirming applies only what was shown ----------------------------------------

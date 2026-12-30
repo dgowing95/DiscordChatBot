@@ -162,15 +162,7 @@ class _Page:
         self.locked = store.locked_reason(stored)
 
     def installed(self, name: str) -> bool:
-        """What core reported. Before it ever did, the chart's value: the same
-        rule runtime_settings applies to it."""
-        if name in self.features:
-            return bool(self.features[name])
-        raw = self.stored.chart.get(name)
-        if raw is None:
-            # A chart with nothing at all means the bot never started here.
-            return not self.stored.chart or registry.get(name).default == "1"
-        return raw.strip().lower() not in ("", "0", "false", "no", "off")
+        return store.installed(self.stored, self.features, name)
 
     def item(self, name: str, error: str = "", typed: str | None = None) -> dict:
         row = self.rows[name]

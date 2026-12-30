@@ -11,13 +11,14 @@ Everything read from Redis is untrusted: a wrong shape is skipped, never an
 error page, and all of it reaches the template as plain text.
 """
 import math
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
 
 from classes import admin_protocol, settings_registry as registry
 
-from dashboard import config, redis_store, settings_store
+from dashboard import chat_store, config, redis_store, settings_store
 from dashboard.app import render
 from dashboard.auth import User, require
 
@@ -117,6 +118,14 @@ def _warning(key: str, text: str, *, level: str = "warn", items=(), href: str = 
     return {"key": key, "text": text, "level": level, "items": list(items), "href": href, "link": link}
 
 
+def _server_href(guild: str, name: str) -> str:
+    """The server's row for a value of its own, "" when there is none."""
+    setting = registry.get(name)
+    if setting is None or setting.scope != registry.SERVER or not re.fullmatch(r"[1-9][0-9]{16,19}", guild):
+        return ""
+    return f"/servers/{guild}#{name}"
+
+
 def _invalid_values(core: dict | None, rows: list, servers: dict) -> list:
     """What core refused, and what the registry refuses now. The same value is
     in both once core has loaded it, so each (server, name) is listed once."""
@@ -134,9 +143,9 @@ def _invalid_values(core: dict | None, rows: list, servers: dict) -> list:
         label = _label(name)
         if guild is not None:
             server = servers.get(guild, {}).get("name", guild)
-            label += f" in {server} (a server's own value, which cannot be changed here yet)"
+            label += f" in {server}"
         text = f"{label}: {_cut(reason.removeprefix(f'{name}: '), REASON_SHOWN)}"
-        href = "" if guild is not None else "/blocked" if name == "BLOCKED_USER_IDS" else f"/settings#{name}" if registry.get(name) else "/settings"
+        href = _server_href(guild, name) if guild is not None else "/blocked" if name == "BLOCKED_USER_IDS" else f"/settings#{name}" if registry.get(name) else "/settings"
         items.append({"text": text, "href": href})
     return items
 
@@ -238,6 +247,14 @@ def _what(entry: dict) -> str:
         return f"imported {label}: {change}"
     if action == "settings.note":
         return f"{'changed' if new else 'removed'} the note on {label}"
+    if action == "settings.override":
+        return f"gave a server its own {label}: {change}"
+    if action == "settings.use_global":
+        return f"put {label} back to the global value"
+    if action == "chat.save":
+        field = chat_store.BY_NAME.get(target)
+        what = field.label.lower() if field else _cut(target)
+        return f"changed the {what}: " + (f"to {_cut(new)}" if new else "back to the default")
     note = f" ({_cut(entry['detail'])})" if entry.get("detail") else ""
     if action == "blocked.add":
         return f"blocked user {user}{note}"

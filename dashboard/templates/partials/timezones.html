@@ -1,0 +1,6 @@
+{# Suggestions for a timezone setting's box. #}
+<datalist id="timezones">
+  {% for zone in ("UTC", "Europe/London", "Europe/Paris", "Europe/Berlin", "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney") %}
+  <option value="{{ zone }}"></option>
+  {% endfor %}
+</datalist>

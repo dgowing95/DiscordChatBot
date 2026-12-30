@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: settings{% endblock %}
+{% block content %}
+{% set tab = "settings" %}
+{% set lead = "A setting uses the global value until this server is given its own." %}
+{% include "partials/server_header.html" %}
+{% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
+{% if unreadable %}<div class="notice notice-error">{{ unreadable }}</div>{% endif %}
+
+{% for group, items in groups.items() %}
+<h2>{{ group }}</h2>
+<div class="card settings">
+  {% for item in items %}
+  {% include "partials/server_setting_row.html" %}
+  {% endfor %}
+</div>
+{% endfor %}
+
+{% include "partials/timezones.html" %}
+{% endblock %}

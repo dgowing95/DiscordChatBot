@@ -35,11 +35,7 @@
 <p class="empty">No setting matches. <a href="/settings">Show all of them</a>.</p>
 {% endfor %}
 
-<datalist id="timezones">
-  {% for zone in ("UTC", "Europe/London", "Europe/Paris", "Europe/Berlin", "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney") %}
-  <option value="{{ zone }}"></option>
-  {% endfor %}
-</datalist>
+{% include "partials/timezones.html" %}
 
 <section class="card">
   <h2 class="card-title">Import</h2>
