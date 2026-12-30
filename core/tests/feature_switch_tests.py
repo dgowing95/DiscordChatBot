@@ -445,7 +445,9 @@ def test_an_approved_request_waits_to_be_switched_on():
     rs.load({"SKILLS_ENABLED": "0"})
     card = feature_commands.features_card(GUILD, {"skills": _approved(time.time())}, True)
     assert "Approved, waiting to be switched on" in _text(card) and "skills" not in _buttons(card)
-    # Still off a day later: it can be asked for again.
+    # Still off a few minutes later: it was switched off again, so it can be
+    # asked for again.
+    assert feature_commands.APPROVED_WAIT_SECONDS <= 600
     old = _approved(time.time() - feature_commands.APPROVED_WAIT_SECONDS - 1)
     card = feature_commands.features_card(GUILD, {"skills": old}, True)
     assert "Approved" not in _text(card) and "skills" in _buttons(card)

@@ -27,6 +27,7 @@ from dashboard import audit, redis_store
 
 NOTHING_DRAWN = "none"
 CONFLICT = "Someone else changed this since the page was drawn. Check the value now and try again."
+AUDIT_PERSONALITY_CHARS = 200     # of the old and of the new text
 UNREADABLE = "The key in Redis holds something else than text, so it cannot be read or changed here."
 _PLAIN_NUMBER = re.compile(r"-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 _WHOLE_NUMBER = re.compile(r"[0-9]{1,3}")
@@ -184,12 +185,18 @@ class Saved:
 def _unchanged(value: Value, new: str | None, typed: str) -> bool:
     """Whether saving would change nothing the bot does, so that pressing Save
     on an untouched field writes and audits nothing."""
-    if value.stored is not None and _lines(typed) == _lines(value.stored):
+    if _lines(typed) and value.stored is not None and _lines(typed) == _lines(value.stored):
         return True
     if value.field.name == cm.WORKSPACE_PROGRESS:
         now = value.legacy if value.stored is None else value.stored
         return cm.switch_is_on(now) == cm.switch_is_on(new)
     return new == value.stored or (new == "" and value.stored is None)
+
+
+def _audit_cut(text: str) -> str:
+    if len(text) <= AUDIT_PERSONALITY_CHARS:
+        return text
+    return f"{text[:AUDIT_PERSONALITY_CHARS]}... (cut, {len(text)} characters in all)"
 
 
 async def save(request: Request, guild_id: int, name: str, typed: str, *, drawn: str | None) -> Saved:
@@ -199,8 +206,9 @@ async def save(request: Request, guild_id: int, name: str, typed: str, *, drawn:
     if drawn != digest(value.stored):
         return Saved(False, CONFLICT, conflict=True)
     # Before the checks: a longer personality than the page takes, which the
-    # bot may have written itself, is left alone by an untouched Save.
-    if value.stored and _lines(typed) == _lines(value.stored):
+    # bot may have written itself, is left alone by an untouched Save. Blank
+    # text is empty, so it goes on and removes a stored value that is blank.
+    if _lines(typed) and value.stored and _lines(typed) == _lines(value.stored):
         return Saved(True)
     try:
         new = _parse(name, typed)
@@ -210,6 +218,9 @@ async def save(request: Request, guild_id: int, name: str, typed: str, *, drawn:
         return Saved(True)
     if not await _config().replace_setting(name, value.stored, new, guild_id):
         return Saved(False, CONFLICT, conflict=True)
-    await audit.record(request, "chat.save", target=name, old=value.stored or "", new=new or "",
+    old, kept = value.stored or "", new or ""
+    if name == cm.SYSTEM:     # the audit stream and the log need not hold all of it
+        old, kept = _audit_cut(old), _audit_cut(kept)
+    await audit.record(request, "chat.save", target=name, old=old, new=kept,
                        guild=str(guild_id), detail="" if new else "back to the default")
     return Saved(True)

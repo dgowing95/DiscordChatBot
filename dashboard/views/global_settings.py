@@ -27,7 +27,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 
-from classes import admin_protocol, settings_registry as registry
+from classes import admin_protocol, feature_requests, settings_registry as registry
 
 from dashboard import redis_store, settings_store as store
 from dashboard.app import render
@@ -48,6 +48,10 @@ IDS_SHOWN = 100           # of a block list's difference, with names and not fol
 APPLIES = {registry.LIVE: "applies at once", registry.NEW_WORK: "applies to new work",
            registry.NEXT_CALL: "applies to the next voice call",
            registry.RESTART: "applies after the bot restarts"}
+# The live switches that have slash commands, which follow more slowly
+# (classes/command_sync.py).
+COMMAND_SWITCHES = frozenset(f.switch for f in feature_requests.FEATURES.values() if f.commands)
+APPLIES_COMMANDS = "applies at once; slash commands can take about a minute to appear or go"
 FILTERS = (("", "All"), ("changed", "Changed here"), ("differs", "Differs from chart"),
            ("chart", "Chart changed"), ("restart", "Needs restart"))
 
@@ -55,6 +59,13 @@ FILTERS = (("", "All"), ("changed", "Changed here"), ("differs", "Differs from c
 # --- what a row shows ----------------------------------------------------------
 def _cut(text: str) -> str:
     return text if len(text) <= SHOWN_MAX else text[:SHOWN_MAX] + "..."
+
+
+def applies_text(setting: registry.Setting) -> str:
+    """When a saved value takes hold, in a row's words."""
+    if setting.applies == registry.LIVE and setting.name in COMMAND_SWITCHES:
+        return APPLIES_COMMANDS
+    return APPLIES[setting.applies]
 
 
 def _shown(setting: registry.Setting, text: str | None, *, as_core: bool = False) -> str:
@@ -177,7 +188,7 @@ class _Page:
             # A box cannot hold a chart text the registry refuses.
             value = "" if row.chart_refused else row.value
         item = {
-            "row": row, "name": name, "setting": setting, "applies": APPLIES[setting.applies],
+            "row": row, "name": name, "setting": setting, "applies": applies_text(setting),
             "origin": _origin_text(row, self.names),
             "in_force": _shown(setting, row.value) if row.value else "Default",
             "chart": _shown(setting, row.chart, as_core=True),

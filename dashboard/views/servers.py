@@ -23,7 +23,7 @@ from classes import admin_protocol, config_manager, settings_registry as registr
 from dashboard import chat_store, redis_store, settings_store as store
 from dashboard.app import render
 from dashboard.auth import User, require
-from dashboard.views.global_settings import APPLIES, _expected, _names, _origin_text, _shown
+from dashboard.views.global_settings import _expected, _names, _origin_text, _shown, applies_text
 
 router = APIRouter()
 
@@ -142,7 +142,7 @@ class _Settings:
             except registry.Invalid:
                 pass
         return {
-            "name": name, "setting": setting, "applies": APPLIES[setting.applies],
+            "name": name, "setting": setting, "applies": applies_text(setting),
             "stored": row.stored, "value": value, "invalid": row.invalid,
             "overridden": row.stored is not None,
             "in_force": _shown(setting, row.value) if row.value else "Default",
@@ -229,6 +229,9 @@ async def use_global(guild_id: str, name: str, request: Request,
 
 
 # --- Personality and chat ---------------------------------------------------------------
+CHAT_NOT_SHOWN = "The bot is not in this server, so its chat settings are not shown."
+
+
 async def _chat_item(guild_id: int, name: str, error: str = "", typed: str | None = None) -> dict:
     value = await chat_store.read(guild_id, name)
     field = value.field
@@ -247,10 +250,14 @@ async def _chat_item(guild_id: int, name: str, error: str = "", typed: str | Non
 async def _chat_page(request: Request, guild_id: str, *, errors: dict | None = None,
                      typed: dict | None = None, status_code: int = 200):
     errors, typed = errors or {}, typed or {}
-    items = [await _chat_item(int(guild_id), field.name, errors.get(field.name, ""), typed.get(field.name))
-             for field in chat_store.FIELDS]
+    server = await _server(guild_id)
+    # The chat keys are not per instance: for a server this bot is not in they
+    # may be another bot's, so they are not even read.
+    items = [] if server["gone"] else [
+        await _chat_item(int(guild_id), field.name, errors.get(field.name, ""), typed.get(field.name))
+        for field in chat_store.FIELDS]
     return render(request, "server_chat.html", status_code=status_code, title="Personality and chat",
-                  server=await _server(guild_id), items=items)
+                  server=server, items=items, not_shown=CHAT_NOT_SHOWN)
 
 
 @router.get("/servers/{guild_id}/chat")
@@ -266,6 +273,11 @@ async def save_chat(guild_id: str, name: str, request: Request,
     server = _guild_id(guild_id)
     if name not in chat_store.BY_NAME:
         raise HTTPException(404)
+    if (await _server(guild_id))["gone"]:
+        if not request.headers.get("hx-request"):
+            return await _chat_page(request, guild_id, status_code=409)
+        return render(request, "partials/chat_gone.html", status_code=409, name=name,
+                      not_shown=CHAT_NOT_SHOWN)
     form = await request.form()
     value = form.get("value")
     if not isinstance(value, str):

@@ -325,6 +325,7 @@ def test_empty_goes_back_to_the_default(client, started, name):
 
 @pytest.mark.parametrize("name, stored, typed", [
     ("system", "two\r\nlines", "two\r\nlines"),
+    ("system", None, "   "),
     pytest.param("system", "a" * 9000, "a" * 9000, id="long-personality"),
     ("temperature", "1", "1"),
     ("response_chance", None, ""),
@@ -386,3 +387,83 @@ def test_no_template_turns_escaping_off_or_holds_inline_code():
         for banned in ("|safe", "| safe", "style=", "<style"):
             assert banned not in text, f"{path.name}: {banned}"
         assert not re.search(r"<script(?![^>]*src=)", text), path.name
+
+
+# --- a server the bot is not in ------------------------------------------------------------
+NOT_SHOWN = "The bot is not in this server, so its chat settings are not shown."
+
+
+def test_the_chat_of_a_server_the_bot_left_is_not_shown(client, started):
+    run(started.set(f"dcb:{OTHER}:system", "another bot's words"))
+    page = client.get(f"/servers/{OTHER}/chat")
+    assert page.status_code == 200 and NOT_SHOWN in page.text
+    assert "another bot's words" not in page.text and drawn("another bot's words") not in page.text
+    assert f"/servers/{OTHER}/chat/" not in page.text and 'name="drawn"' not in page.text
+    assert "The bot is not in this server." in page.text and "until you change it" not in page.text
+    assert "until you change it" in client.get(f"/servers/{OTHER}").text
+
+
+@pytest.mark.parametrize("headers", [HX, {}])
+def test_a_chat_save_for_a_server_the_bot_left_is_refused(client, started, headers):
+    run(started.set(f"dcb:{OTHER}:system", "another bot's words"))
+    reply = client.post(f"/servers/{OTHER}/chat/system",
+                        data={"value": "mine", "drawn": drawn("another bot's words")}, headers=headers)
+    assert reply.status_code == 409 and NOT_SHOWN in reply.text
+    assert "another bot's words" not in reply.text and drawn("another bot's words") not in reply.text
+    assert run(started.get(f"dcb:{OTHER}:system")) == "another bot's words" and not audit_log(started)
+
+
+def test_the_overrides_of_a_server_the_bot_left_can_still_be_changed(client, started):
+    assert post(client, "SKILLS_ENABLED", "0", guild_id=OTHER, headers=HX).status_code == 200
+    assert overrides(started, OTHER) == {"SKILLS_ENABLED": "0"}
+
+
+def test_before_the_bot_reports_its_servers_the_chat_is_shown(client, started):
+    run(started.delete("dcb:admin:v1:test:guilds"))
+    assert f"/servers/{OTHER}/chat/system" in client.get(f"/servers/{OTHER}/chat").text
+
+
+# --- what a save records, and a save that lost ----------------------------------------------
+@pytest.mark.parametrize("headers", [HX, {}])
+def test_a_chat_save_that_lost_the_race_is_a_conflict(client, started, monkeypatch, headers):
+    async def lost(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(config_manager.configManager, "replace_setting", lost)
+    reply = say(client, "system", "mine", headers=headers)
+    assert reply.status_code == 409 and "Someone else changed this" in reply.text
+    assert not audit_log(started)
+
+
+def test_a_long_personality_is_cut_in_the_audit_entry(client, started):
+    old, new = "a" * 2000, "b" * 201
+    run(started.set(f"dcb:{GUILD}:system", old))
+    assert say(client, "system", new, old).status_code == 303
+    assert chat_value(started, "system") == new
+    (entry,) = audit_log(started)
+    assert entry["old"] == "a" * 200 + "... (cut, 2000 characters in all)"
+    assert entry["new"] == "b" * 200 + "... (cut, 201 characters in all)"
+
+
+@pytest.mark.parametrize("typed", ["", "  \r\n "])
+def test_blank_text_removes_a_blank_stored_personality(client, started, typed):
+    run(started.set(f"dcb:{GUILD}:system", "   "))
+    assert say(client, "system", typed, "   ").status_code == 303
+    assert chat_value(started, "system") is None
+    assert audit_log(started)[0]["detail"] == "back to the default"
+
+
+def test_blank_text_over_a_personality_removes_it(client, started):
+    run(started.set(f"dcb:{GUILD}:system", "kept"))
+    assert say(client, "system", "   ", "kept").status_code == 303
+    assert chat_value(started, "system") is None
+
+
+# --- when a switch takes hold ------------------------------------------------------------------
+@pytest.mark.parametrize("path", ["/settings", f"/servers/{GUILD}"])
+def test_switches_with_slash_commands_say_the_commands_take_longer(client, started, path):
+    page = client.get(path).text
+    slow = "slash commands can take about a minute"
+    assert slow in row_of(page, "SKILLS_ENABLED") and slow in row_of(page, "WORKFLOW_ENABLED")
+    for name in ("EVENTS_ENABLED", "VOICE_ENABLED", "SHOW_THINKING"):
+        assert slow not in row_of(page, name)

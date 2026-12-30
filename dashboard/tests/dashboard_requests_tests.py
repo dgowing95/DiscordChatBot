@@ -292,3 +292,57 @@ def test_a_refusal_that_could_not_be_saved(client, started, clock, monkeypatch):
     reply = press(client, "refuse", data, headers=HX)
     assert reply.status_code == 409 and "could not be saved" in reply.text
     nothing_done(started)
+
+
+# --- what a forged or late press must not do ---------------------------------------------
+def test_approve_acts_on_the_override_the_page_showed(client, started, clock):
+    ask(started, clock)
+    data = drawn(client.get("/requests").text, "approve")
+    put(started, "guild:" + GUILD, SKILLS_ENABLED="0")     # written after the page was drawn
+    reply = press(client, "approve", data, headers=HX)
+    assert reply.status_code == 409
+    assert override(started) == {"SKILLS_ENABLED": "0"} and audit_log(started) == []
+    assert stored(started).state == feature_requests.OPEN
+
+
+def test_a_feature_that_is_on_cannot_be_refused(client, started, clock):
+    ask(started, clock)
+    data = drawn(client.get("/requests").text, "refuse")
+    put(started, "global", SKILLS_ENABLED="1")
+    reply = press(client, "refuse", {**data, "was_on": "1"}, headers=HX)
+    assert reply.status_code == 409 and stored(started).state == feature_requests.OPEN
+    nothing_done(started)
+
+
+@pytest.mark.parametrize("action", ["approve", "refuse"])
+def test_another_members_request_is_not_decided(client, started, clock, action):
+    ask(started, clock)
+    data = drawn(client.get("/requests").text, action)
+    reply = press(client, action, {**data, "by": "555555555555555555"}, headers=HX)
+    assert reply.status_code == 409 and stored(started).state == feature_requests.OPEN
+    nothing_done(started)
+
+
+@pytest.mark.parametrize("action", ["approve", "refuse"])
+def test_a_newer_request_arriving_during_the_press_stays_open(client, started, clock, monkeypatch, action):
+    ask(started, clock)
+    data = drawn(client.get("/requests").text, action)
+    decide = feature_requests.decide
+
+    async def replaced_first(*args, **kwargs):
+        await started.hdel(REQUESTS, f"{GUILD}:skills")
+        await feature_requests.request(started, "test", guild_id=GUILD, feature="skills", user_id=USER,
+                                       user_name="Placeholder Member", now=clock() + 5)
+        return await decide(*args, **kwargs)
+
+    monkeypatch.setattr(feature_requests, "decide", replaced_first)
+    reply = press(client, action, data, headers=HX)
+    assert reply.status_code == 409 and "newer one" in reply.text
+    assert stored(started).state == feature_requests.OPEN
+
+
+def test_a_request_from_no_real_server_id_is_not_listed(client, started, clock):
+    ask(started, clock, guild="12345")
+    page = client.get("/requests").text
+    assert "No open requests" in page and "12345/skills" not in page
+    assert "feature request is waiting" not in client.get("/").text

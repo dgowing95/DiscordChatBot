@@ -4,7 +4,7 @@ import json
 import logging
 
 import pytest
-from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ConnectionError as RedisConnectionError, ResponseError
 
 from classes import runtime_settings as rs
 from classes import settings_registry as registry
@@ -476,3 +476,43 @@ async def test_core_shutting_down_still_cancels_through_a_hook():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+class BadKeyRedis(FakeRedis):
+    """Keys in `bad` hold something else than a hash, as Redis would say."""
+
+    def __init__(self):
+        super().__init__()
+        self.bad = set()
+
+    async def hgetall(self, name):
+        if name in self.bad:
+            raise ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
+        return await super().hgetall(name)
+
+
+@pytest.mark.asyncio
+async def test_one_servers_bad_key_does_not_stop_the_reload(caplog):
+    redis, sync = make(BadKeyRedis())
+    good, bad = rs.guild_key(INSTANCE, 222), rs.guild_key(INSTANCE, 333)
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "60"}
+    redis.hashes[good] = {"BRAIN_MAX_TURNS": "70"}
+    redis.hashes[bad] = {"BRAIN_MAX_TURNS": "80"}
+    redis.bad.add(bad)
+    await sync.start(attempts=1)
+    assert rs.env(222)["BRAIN_MAX_TURNS"] == "70" and rs.env(333)["BRAIN_MAX_TURNS"] == "60"
+    redis.hashes[GLOBAL] = {"BRAIN_MAX_TURNS": "61"}
+    await sync.reload()
+    assert rs.env(333)["BRAIN_MAX_TURNS"] == "61"
+    assert [r for r in caplog.records if bad in r.getMessage()] and caplog.text.count(bad) == 1
+    redis.bad.clear()
+    await sync.reload()
+    assert rs.env(333)["BRAIN_MAX_TURNS"] == "80"
+
+
+@pytest.mark.asyncio
+async def test_a_bad_global_key_still_fails_the_load():
+    redis, sync = make(BadKeyRedis())
+    redis.bad.add(GLOBAL)
+    with pytest.raises(ResponseError):
+        await sync.reload()

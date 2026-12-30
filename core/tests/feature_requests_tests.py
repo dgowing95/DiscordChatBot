@@ -152,3 +152,17 @@ async def test_long_texts_are_cut_when_a_request_is_read():
     await redis.hset(KEY, f"{GUILD}:skills", json.dumps(record))
     got = await fr.get(redis, INSTANCE, GUILD, "skills")
     assert (len(got.by), len(got.by_name), len(got.decided_by)) == (fr.ID_MAX, fr.NAME_MAX, fr.ID_MAX)
+
+
+@pytest.mark.asyncio
+async def test_a_decision_never_lands_on_a_newer_request():
+    redis = HashRedis()
+    await _ask(redis)
+
+    async def decide(at):
+        return await fr.decide(redis, INSTANCE, guild_id=GUILD, feature="skills", approve=True, by="9",
+                               now=NOW + 5, at=at)
+
+    assert await decide(NOW - 1) == fr.NOT_OPEN
+    assert (await fr.get(redis, INSTANCE, GUILD, "skills")).state == fr.OPEN
+    assert await decide(float(NOW)) == fr.APPROVED

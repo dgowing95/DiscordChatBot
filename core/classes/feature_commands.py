@@ -36,10 +36,11 @@ ALWAYS_ALLOWED = frozenset({"voice leave"})
 # Discord allows 3 seconds for an answer, and redis-py retries for longer than
 # that when Redis is down: give up in time to say so.
 REDIS_TIMEOUT_SECONDS = 2.0
-# How long an approved request shows as waiting to be switched on. Past it the
-# feature reads as off and can be asked for again (it may have been switched
-# off since).
-APPROVED_WAIT_SECONDS = 86400
+# How long an approved request shows as waiting to be switched on. Approving
+# stores the switch first and the bot loads it within seconds, so a feature
+# still off after this was switched off again: it reads as off and can be asked
+# for again.
+APPROVED_WAIT_SECONDS = 300
 
 
 def _can_manage(interaction) -> bool:

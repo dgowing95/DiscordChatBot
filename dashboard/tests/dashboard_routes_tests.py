@@ -153,5 +153,37 @@ def test_a_bad_version_is_not_an_error(client, fake_redis, clock, version):
 def test_a_page_asks_for_its_static_files_by_version(client):
     """So an upgrade's pages never get the stylesheet a browser kept from before."""
     html = client.get("/").text
-    assert 'href="/static/app.css?v=' in html and 'src="/static/htmx.min.js?v=' in html
+    assert 'href="/static/app.css?v=dev"' in html and 'src="/static/htmx.min.js?v=dev"' in html
     assert client.get("/static/app.css?v=anything").status_code == 200
+
+
+# What each Servers and Requests route asks `can`, written out by hand.
+SERVER_ID = "222222222222222222"
+ASKS = {
+    ("GET", "/servers"): ("servers.read", None),
+    ("GET", "/servers/{guild_id}"): ("settings.read", SERVER_ID),
+    ("POST", "/servers/{guild_id}/settings/{name}"): ("settings.write", SERVER_ID),
+    ("POST", "/servers/{guild_id}/settings/{name}/global"): ("settings.write", SERVER_ID),
+    ("GET", "/servers/{guild_id}/chat"): ("chat.read", SERVER_ID),
+    ("POST", "/servers/{guild_id}/chat/{name}"): ("chat.write", SERVER_ID),
+    ("GET", "/requests"): ("requests.read", None),
+    ("POST", "/requests/{guild_id}/{feature}/approve"): ("requests.write", SERVER_ID),
+    ("POST", "/requests/{guild_id}/{feature}/refuse"): ("requests.write", SERVER_ID),
+}
+
+
+def test_the_servers_and_requests_routes_ask_for_the_right_thing(web, client, monkeypatch):
+    walked = {(method, path) for path, method in _routes(web) if path.startswith(("/servers", "/requests"))}
+    assert walked == set(ASKS)
+    asked = []
+
+    def can(user, action, guild_id=None):
+        asked.append((action, guild_id))
+        return False
+
+    monkeypatch.setattr(auth, "can", can)
+    for (method, path), expected in ASKS.items():
+        asked.clear()
+        url = path.replace("{guild_id}", SERVER_ID).replace("{name}", "system").replace("{feature}", "skills")
+        assert client.request(method, url).status_code == 403
+        assert asked == [expected], f"{method} {path}"

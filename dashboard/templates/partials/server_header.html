@@ -7,7 +7,7 @@
   </h1>
   <p class="page-lead">{{ lead }}</p>
 </header>
-{% if server.gone %}<div class="notice notice-info">The bot is not in this server. What is stored for it stays until you change it.</div>{% endif %}
+{% if server.gone %}<div class="notice notice-info">The bot is not in this server.{% if tab == "settings" %} What is stored for it stays until you change it.{% endif %}</div>{% endif %}
 <nav class="filters" aria-label="This server">
   {% for label, href, current in (("Settings", "/servers/" ~ server.id, tab == "settings"),
                                   ("Personality and chat", "/servers/" ~ server.id ~ "/chat", tab == "chat")) %}

@@ -42,8 +42,8 @@ STATE_CHANGED = ("The feature was switched on or off for this server since the p
                  "done. Check the list and try again.")
 NOT_CLOSED = ("The feature is now on for this server, but the request could not be closed. It is still "
               "listed: close it there. Nothing will be switched twice.")
-CLOSED_MEANWHILE = ("The feature is now on for this server, but someone else had already closed the request. "
-                    "To undo, change it on the server's Settings tab.")
+CLOSED_MEANWHILE = ("The feature is now on for this server, but someone else had already closed the request, "
+                    "or a newer one replaced it. To undo, change it on the server's Settings tab.")
 NOT_RECORDED = "The decision could not be saved. Try again."
 
 
@@ -135,12 +135,13 @@ async def _checked(request: Request, guild_id: int, feature: feature_requests.Fe
     return "", form, state
 
 
-async def _decide(guild_id: int, feature: str, approve: bool, user: User) -> str | None:
+async def _decide(guild_id: int, feature: str, approve: bool, user: User, form) -> str | None:
     """decide()'s answer, None when Redis would not take it."""
     try:
         return await feature_requests.decide(
             redis_store.redis(), redis_store.instance(), guild_id=guild_id, feature=feature,
-            approve=approve, by=user.id, now=redis_store.now())
+            approve=approve, by=user.id, now=redis_store.now(),
+            at=float(form["at"]))     # _checked has matched it against a stored time
     except (RedisError, RuntimeError):
         log.exception("could not decide the request of %s for %s", guild_id, feature)
         return None
@@ -165,7 +166,7 @@ async def approve(guild_id: str, feature: str, request: Request,
                                        entry={**entry, "detail": "switched on for the server"})
         if not saved.ok:
             return await _answer(request, saved.error)
-    outcome = await _decide(server, wanted.key, True, user)
+    outcome = await _decide(server, wanted.key, True, user, form)
     if outcome != feature_requests.APPROVED:
         if state.on:
             return await _answer(request, NOT_RECORDED if outcome is None else CHANGED)
@@ -180,13 +181,13 @@ async def approve(guild_id: str, feature: str, request: Request,
 async def refuse(guild_id: str, feature: str, request: Request,
                  user: User = Depends(require("requests.write", guild=True))):
     server, wanted = _wanted(guild_id, feature)
-    error, _, state = await _checked(request, server, wanted)
+    error, form, state = await _checked(request, server, wanted)
     # A feature that is on has no Refuse button: it is closed as approved.
     if not error and state.on:
         error = STATE_CHANGED
     if error:
         return await _answer(request, error)
-    outcome = await _decide(server, wanted.key, False, user)
+    outcome = await _decide(server, wanted.key, False, user, form)
     if outcome != feature_requests.REFUSED:
         return await _answer(request, NOT_RECORDED if outcome is None else CHANGED)
     await audit.record(request, "requests.refuse", target=wanted.key, guild=str(server), new="refused")

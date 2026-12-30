@@ -224,13 +224,15 @@ async def count_open(redis, instance: str) -> int:
 
 
 async def decide(redis, instance: str, *, guild_id, feature: str, approve: bool, by,
-                 now: float) -> str:
-    """Closes an open request. Returns APPROVED, REFUSED or NOT_OPEN."""
+                 now: float, at: float | None = None) -> str:
+    """Closes an open request. Returns APPROVED, REFUSED or NOT_OPEN. With
+    `at` (the request's time as the decider saw it), a newer request for the
+    same server and feature is left open and NOT_OPEN is returned."""
     if feature not in FEATURES:
         return NOT_OPEN
 
     def change(current):
-        if current is None or current.state != OPEN:
+        if current is None or current.state != OPEN or (at is not None and current.at != at):
             return NOT_OPEN, None
         state = APPROVED if approve else REFUSED
         return state, Request(current.guild, current.feature, current.by, current.by_name,
