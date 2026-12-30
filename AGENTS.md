@@ -35,11 +35,10 @@ core/                    # the bot (what runs in production)
     user_memory.py         # saved memories: JSON lists in Redis per (guild, user)
     config_manager.py      # per-guild settings in Redis (system prompt, temperature, ...)
     redis_client.py        # the two shared, lazily built Redis clients (str + binary)
-        settings_check.py      # P settings removed in v3, and the startup check that exits on them
+    settings_check.py      # P settings removed in v3, and the startup check that exits on them
     settings_registry.py   # P the settings that can be stored in Redis: kind, bounds, scope, when a change applies; CHART_ONLY
     runtime_settings.py    # P which value of a setting wins (server, global, env var): env(), current_guild
     settings_sync.py       # loads stored settings from Redis, reloads on change, takes over from the chart, on-change hooks
-
     metrics.py             # P Prometheus metrics and the /metrics server
     common.py              # shared Discord helpers (QuietChannel, send_with_files)
     card_kit.py            # P the bot's cards: colours, blocks, splitting, markdown safety, readback
@@ -57,9 +56,8 @@ core/                    # the bot (what runs in production)
     brain.py               # run_brain, its SandboxAgent, BRAIN_INSTRUCTIONS, report
     brain_tools.py         # the one list of the brain's tools, gated per kind of run
     brain_result.py        # P BrainReport and what the persona is told
-        brain_policy.py        # P BRAIN_* limits (questions, slots)
+    brain_policy.py        # P BRAIN_* limits (questions, slots)
     brain_slots.py         # P the brain's slots: a first-come limiter whose size can change while running
-
     brain_inbox.py         # P questions the brain is waiting on, one per question message
     brain_question.py      # the question in Discord (buttons) and ask(): the one flow of ask_user and ask_requester
     persona_voice.py       # the brain's questions and a manager's thread replies, in the persona's voice
@@ -398,7 +396,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       a spoken hold-on line, written by a side call (`HOLD_ON_PROMPT`) if the model wrote none.
     - **The cache is kept warm**: anchored history (`VOICE_HISTORY_*`) and a rate-limited `prefill()`
       per transcript with exactly a turn's prefix (pinned by `voice_prefill_tests.py`).
-        - **A call takes its settings when it starts** (`VoiceSession.settings`, the thinking switch
+    - **A call takes its settings when it starts** (`VoiceSession.settings`, the thinking switch
       included), so a setting changed during a call applies to the next one. Its tasks start through
       `_spawn`, from an empty context with only the server set (runtime item 14), and every method
       called from outside sets the server (`_in_guild`). The block list stays a live read, and
