@@ -1,0 +1,11 @@
+<div class="bot-state" hx-get="/bot-state" hx-trigger="every 10s" hx-swap="outerHTML">
+  {% if not bot %}
+  <span class="badge state-over">Bot state unknown</span>
+  {% elif bot.online %}
+  <span class="badge state-done">Online</span>
+  <span class="muted">{{ bot.version }} &middot; last heard from {{ bot.ago }}s ago</span>
+  {% else %}
+  <span class="badge state-headsup">Not reporting</span>
+  <span>{{ bot.text }}</span>
+  {% endif %}
+</div>

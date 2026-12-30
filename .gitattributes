@@ -1,0 +1,2 @@
+# Vendored, with its checksum in dashboard/static/README.md: never convert its line endings.
+dashboard/static/htmx.min.js -text

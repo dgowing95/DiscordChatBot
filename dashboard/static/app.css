@@ -1,0 +1,314 @@
+/* The dashboard's one stylesheet (docs/admin-plan.md, 6.2). Hand written, no
+   build step. The CSP allows no style="" and no <style>, so everything is a
+   class here. Use these before adding one; add new ones at the END of the file
+   under a comment naming the page.
+
+   LAYOUT (base.html does it)  .topbar .layout .sidebar .nav .main .main-alone .footer
+
+   PAGE        .page-header > .page-title, .page-lead, .page-actions
+   PANELS      .card > .card-title; .cards (grid of cards);
+               .stats > .stat > .stat-value + .stat-label
+   SETTING ROW .settings (the list) > .setting >
+                 .setting-label > .setting-name + .setting-env
+                 .setting-control (a form: the input and its Save button)
+                 .setting-origin  (where the value comes from; holds a .badge)
+                 .setting-actions (Use chart value, Keep mine ...)
+                 .setting-note / .field-error
+   TABLES      .table-wrap > table.table   (.num for a number column)
+   LISTS       .items > li (rows split by a line); .definitions (dl of name/value)
+   STATE       .badge or .dot plus one of .state-active (blurple) .state-working
+               (yellow) .state-done (green) .state-headsup (orange)
+               .state-failed (red) .state-over (grey) .state-waiting (pink)
+   BUTTONS     .button plus .button-primary, .button-quiet or .button-danger
+               (a.button works too)
+   FORMS       .field > .field-label + input/select/textarea + .field-hint;
+               .field-error; .inline-form (controls in a row); .check (a
+               checkbox or radio with its label); .filters (a row of filters)
+   NOTICES     .notice plus .notice-info, .notice-warn or .notice-error
+   CONFIRM     nothing destructive in one click, and no script:
+                 <details class="confirm">
+                   <summary class="button button-danger">Remove</summary>
+                   <div class="confirm-body"><p>Remove them?</p>
+                     <form ...><button class="button button-danger">Yes, remove</button></form>
+                   </div>
+                 </details>
+   OTHER       .empty (nothing here, and what to do); .muted; .mono;
+               .visually-hidden; .htmx-indicator (shown while a request runs)
+*/
+
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #eceef1;
+  --border: #d5d8dd;
+  --control-border: #80848e;
+  --text: #1e1f22;
+  --muted: #555a63;
+  --link: #3c48c9;
+  --primary: #4752c4;
+  --primary-text: #ffffff;
+  --danger: #b3261e;
+  --danger-text: #ffffff;
+  /* States: the bot's cards' colours, darkened here to read on white. */
+  --active: #4752c4;
+  --working: #7a5d00;
+  --done: #1a7a40;
+  --headsup: #a14a00;
+  --failed: #b3261e;
+  --over: #5c606a;
+  --waiting: #a8266f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1b1e;
+    --surface: #232428;
+    --surface-2: #2e3035;
+    --border: #3f4147;
+    --control-border: #80848e;
+    --text: #e3e5e8;
+    --muted: #a5abb6;
+    --link: #a5afff;
+    --primary: #5865f2;
+    --primary-text: #ffffff;
+    --danger: #c8332b;
+    --danger-text: #ffffff;
+    --active: #a5afff;
+    --working: #fee75c;
+    --done: #57d989;
+    --headsup: #ffa14f;
+    --failed: #ff7b73;
+    --over: #a5abb6;
+    --waiting: #ff85c2;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+a { color: var(--link); }
+h1, h2, h3 { line-height: 1.25; margin: 0 0 0.5rem; }
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.15rem; margin-top: 1.5rem; }
+h3 { font-size: 1rem; }
+p { margin: 0 0 0.75rem; }
+
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 0.9em; }
+
+.skip-link { position: absolute; left: -999px; }
+.skip-link:focus { left: 0.5rem; top: 0.5rem; background: var(--surface); padding: 0.5rem; z-index: 2; }
+
+/* --- layout -------------------------------------------------------------- */
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+  padding: 0.6rem 1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 700; }
+.bot-state { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; flex: 1; }
+.account { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; }
+.account form { margin: 0; }
+.avatar { border-radius: 50%; }
+
+.layout { display: flex; align-items: flex-start; }
+.sidebar { flex: 0 0 13rem; padding: 1rem 0.75rem; }
+.nav ul { list-style: none; margin: 0; padding: 0; }
+.nav a {
+  display: block;
+  padding: 0.45rem 0.75rem;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+.nav a:hover { background: var(--surface-2); }
+.nav a[aria-current="page"] { background: var(--primary); color: var(--primary-text); }
+.nav-button { display: none; }
+
+.main { flex: 1; min-width: 0; max-width: 68rem; padding: 1.25rem 1.25rem 2rem; }
+.main-alone { max-width: 32rem; margin: 3rem auto; }
+.footer { margin-top: 2.5rem; color: var(--muted); font-size: 0.85rem; }
+
+/* --- page parts ------------------------------------------------------------ */
+.page-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; margin-bottom: 1rem; }
+.page-title { margin: 0; }
+.page-lead { flex-basis: 100%; margin: 0; color: var(--muted); }
+.page-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-left: auto; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+.card > :last-child { margin-bottom: 0; }
+.card-title { font-size: 1.05rem; margin: 0 0 0.6rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.cards > .card { margin: 0; }
+
+.stats { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+.stat-value { display: block; font-size: 1.5rem; font-weight: 700; }
+.stat-label { color: var(--muted); font-size: 0.85rem; }
+
+.settings { padding: 0; }
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  padding: 0.9rem 1rem;
+  border-top: 1px solid var(--border);
+}
+.setting:first-child { border-top: 0; }
+.setting-label { min-width: 0; }
+.setting-name { display: block; font-weight: 600; }
+.setting-env { display: block; color: var(--muted); font-size: 0.8rem; }
+.setting-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; margin: 0; }
+.setting-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; color: var(--muted); font-size: 0.85rem; }
+.setting-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; }
+.setting-actions form { margin: 0; }
+.setting-note, .setting > .field-error { grid-column: 1 / -1; margin: 0; }
+
+.table-wrap { overflow-x: auto; margin-bottom: 1rem; }
+.table { width: 100%; border-collapse: collapse; background: var(--surface); }
+.table th, .table td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
+.table th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.table .num { text-align: right; }
+
+.items { list-style: none; margin: 0; padding: 0; }
+.items > li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.6rem 0; border-top: 1px solid var(--border); }
+.items > li:first-child { border-top: 0; }
+.definitions { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
+.definitions dt { color: var(--muted); }
+.definitions dd { margin: 0; }
+
+.empty { color: var(--muted); border: 1px dashed var(--border); border-radius: 8px; padding: 1.25rem; text-align: center; }
+
+/* --- state ----------------------------------------------------------------- */
+.state-active { --state: var(--active); }
+.state-working { --state: var(--working); }
+.state-done { --state: var(--done); }
+.state-headsup { --state: var(--headsup); }
+.state-failed { --state: var(--failed); }
+.state-over { --state: var(--over); }
+.state-waiting { --state: var(--waiting); }
+
+.badge {
+  display: inline-block;
+  padding: 0 0.55rem;
+  border: 1px solid var(--state, var(--over));
+  border-radius: 999px;
+  color: var(--state, var(--over));
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dot::before {
+  content: "";
+  display: inline-block;
+  width: 0.6em;
+  height: 0.6em;
+  margin-right: 0.4em;
+  border-radius: 50%;
+  background: var(--state, var(--over));
+}
+
+/* --- buttons and forms ------------------------------------------------------- */
+.button {
+  display: inline-block;
+  padding: 0.35rem 0.85rem;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover { filter: brightness(1.08); }
+.button:disabled { opacity: 0.55; cursor: default; }
+.button-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
+.button-quiet { background: transparent; border-color: transparent; color: var(--link); }
+.button-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-text); }
+
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+  max-width: 100%;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+textarea { width: 100%; min-height: 6rem; }
+[aria-invalid="true"] { border-color: var(--failed) !important; }
+
+.field { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; margin-bottom: 0.75rem; }
+.field-label { font-weight: 600; }
+.field-hint { color: var(--muted); font-size: 0.85rem; }
+.field-error { color: var(--failed); font-size: 0.85rem; }
+.inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; margin: 0; }
+.inline-form .field { margin: 0; }
+.check { display: inline-flex; align-items: center; gap: 0.4rem; }
+.filters { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-bottom: 1rem; }
+
+/* --- notices and confirms ------------------------------------------------------ */
+.notice {
+  --state: var(--active);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--state);
+  border-radius: 6px;
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 1rem;
+}
+.notice > :last-child { margin-bottom: 0; }
+.notice-info { --state: var(--active); }
+.notice-warn { --state: var(--headsup); }
+.notice-error { --state: var(--failed); }
+
+.confirm { display: inline-block; }
+.confirm > summary { list-style: none; }
+.confirm > summary::-webkit-details-marker { display: none; }
+.confirm-body { margin-top: 0.5rem; padding: 0.75rem; border: 1px solid var(--failed); border-radius: 6px; background: var(--surface); }
+.confirm-body > :last-child { margin-bottom: 0; }
+
+/* htmx's own style is off (the CSP forbids it), so it is here. */
+.htmx-indicator { opacity: 0; visibility: hidden; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; visibility: visible; }
+
+/* --- narrow screens: the menu folds away, rows stack ----------------------------- */
+@media (max-width: 46rem) {
+  .layout { display: block; }
+  .sidebar { padding: 0.75rem 1rem 0; }
+  .nav-button { display: inline-block; }
+  .nav-check:focus-visible + .nav-button { outline: 2px solid var(--link); outline-offset: 2px; }
+  .nav { display: none; padding-top: 0.5rem; }
+  .nav-check:checked ~ .nav { display: block; }
+  .main { padding: 1rem; }
+  .setting { grid-template-columns: minmax(0, 1fr); }
+  .setting-control, .setting-actions { justify-content: flex-start; }
+  .account-name { display: none; }
+}
