@@ -10,7 +10,7 @@ Status is one of: not started, in progress, in review, done.
 
 | Phase | Status | Pull request | Merged |
 |---|---|---|---|
-| 1. Settings in core, no UI | not started | | |
+| 1. Settings in core, no UI | in progress | | |
 | 2. The dashboard, login and global settings | not started | | |
 | 3. Per-server settings and feature requests | not started | | |
 | 4. Running work and cancel | not started | | |
