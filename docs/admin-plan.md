@@ -1,11 +1,60 @@
 # Admin dashboard: architecture and plan
 
-A plan for an operator's web dashboard for the bot. Nothing here is built yet. It says what to
-build, where each part lives, and in which order. The per-setting list is in
-[admin-settings.md](admin-settings.md).
+A plan for an operator's web dashboard for the bot. It says what to build, where each part lives,
+and in which order. The per-setting list is in [admin-settings.md](admin-settings.md). What has
+been built so far is in [admin-progress.md](admin-progress.md).
 
 The bot is open source and anyone may host it, on a private network or on the public internet. The
 design therefore assumes the dashboard can be reached by strangers and must hold up to that.
+
+## How to work on this (people and AI agents)
+
+Read `AGENTS.md`, this file, `admin-settings.md` and `admin-progress.md` before changing anything.
+
+**One phase, one pull request.**
+
+- Section 15 lists eight phases. A pull request does exactly one of them: all of it, and nothing
+  from a later phase.
+- Pick the phase from `admin-progress.md`: the first one that is not done and whose earlier phases
+  are merged. Phase 2 needs 1. Phase 3 needs 2. Phase 4 needs 2. Phases 5 to 8 need 3 and can be
+  taken in any order.
+- If a phase turns out too big to review as one pull request, stop and ask the owner how to split
+  it. Do not split it yourself.
+- Branch from an up-to-date `main`, named `feat/admin-phase-<n>-<a few words>`. Title the pull
+  request "Admin dashboard phase <n>: <the phase's name>".
+- Write the pull request's description once, and do not edit it afterwards. Put later notes in
+  comments.
+- Do not merge. The owner merges, and every merge to `main` is a release. So each phase must leave
+  the bot working exactly as before with the dashboard off.
+
+**Track the work in `admin-progress.md`, in the same pull request.**
+
+- When you start a phase: set its status to "in progress" in the table and commit that first.
+- As you finish each item of the phase's checklist, tick it. A later session, or another agent,
+  must be able to pick up from the file alone.
+- When the phase is ready for review: set the status to "in review" and fill in the pull request's
+  number. The owner, or the next agent, sets "done" and the date once it is merged.
+- Write anything the next phase needs to know under that phase's "Notes for later phases".
+
+**This plan is the specification.**
+
+- Build what it says. Where the code turns out to differ from what the plan assumed, change the
+  plan in the same pull request and list the change under the phase's "Differences from the plan"
+  in `admin-progress.md`.
+- Where the plan does not decide something that changes what a user or an operator sees, or what
+  is stored, stop and ask the owner. Record the answer in the Decisions table (section 2). Do not
+  guess. Section 16 lists what is already known to need confirming.
+- Small choices a careful builder would make the same way need no question.
+
+**The usual rules of the repository still apply.** In particular:
+
+- `pytest` from the repository root passes, with tests for what the phase adds.
+- A new setting needs its `AGENTS.md` env-table row and its `.env.example` line, and from phase 1
+  on its place in `settings_registry.py` or in `CHART_ONLY`.
+- `AGENTS.md` is updated for new modules, new runtime behaviour and new rules.
+- `core/whats_new.md` is only touched by phase 3 (section 14).
+- Nothing may be specific to one host: placeholder names in docs and tests, no real server, user
+  or machine names.
 
 ## 1. Goals
 
@@ -875,7 +924,7 @@ signed-out request, validation on save, chart render checks, the import boundary
 E2E: the dashboard starts, a signed-out page redirects to login, and a setting saved through it
 reaches core.
 
-**3. Per-server settings.**
+**3. Per-server settings and feature requests.**
 Servers list, a server's Settings and Personality tabs, per-server feature switches with their
 run-time refusal, the long-lived command tree with its re-sync, and feature requests: `/features`,
 `feature_requests`, the Requests page.

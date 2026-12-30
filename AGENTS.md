@@ -124,7 +124,9 @@ speechservice/           # speech-to-text (faster-whisper) and text-to-speech (K
                          #   speech_params.py is its pure half
 voicesidecar/            # Node: Discord voice I/O (@discordjs/voice, DAVE); README has the protocol
 docs/                    # user guides (automations, events, voice) and upgrading-to-v3.md;
-                         #   cards.md is for developers: how to build and extend the bot's cards
+                         #   cards.md is for developers: how to build and extend the bot's cards;
+                         #   admin-plan.md, admin-settings.md, admin-progress.md: the admin dashboard,
+                         #   built one phase per pull request (start at admin-plan.md's "How to work on this")
 e2e/                     # end-to-end CI (README.md there)
 charts/dis-ai-bot/       # Helm chart: credentials in templates/secret.yaml, the rest in
                          #   configmap.yaml; llm.engine picks llamacpp.yaml (default) or strata.yaml
