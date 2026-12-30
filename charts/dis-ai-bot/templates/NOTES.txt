@@ -27,3 +27,33 @@
    core pod will not start without it. Core pulls the image
    (brain.workspace.image) at startup if it is missing. List the containers:
    docker ps --filter label=dcb.instance={{ .Release.Namespace }}-{{ .Release.Name }}
+{{- if .Values.dashboard.enabled }}
+{{- $url := .Values.dashboard.baseUrl | toString | trimSuffix "/" }}
+
+5. Admin dashboard: {{ $url }}
+   - In the Discord developer portal, add this redirect to the login
+     application: {{ $url }}/auth/callback
+   - Restart core after switching the dashboard on (its pod does not restart
+     for a configmap change):
+     kubectl rollout restart deploy/{{ .Release.Name }}-core-deployment -n {{ .Release.Namespace }}
+   - The settings the dashboard manages are now changed there. The chart's
+     values for them are only starting values.
+{{- if not .Values.dashboard.ingress.enabled }}
+   - No Ingress was created (dashboard.ingress.enabled): make that address
+     reach {{ .Release.Name }}-dashboard-service, port {{ .Values.dashboard.service.port }}.
+{{- end }}
+{{- if not .Values.dashboard.trustedProxies }}
+   - Behind an ingress, set dashboard.trustedProxies to the ingress
+     controller's pod addresses, or login limits cannot tell visitors apart.
+{{- end }}
+{{- if and .Values.dashboard.networkPolicy.enabled (not .Values.dashboard.networkPolicy.ingressFrom) }}
+   - Its NetworkPolicy lets in pods only. An ingress controller on the node's
+     network, or a NodePort or LoadBalancer Service, needs an ipBlock in
+     dashboard.networkPolicy.ingressFrom.
+{{- end }}
+{{- if not (include "dcb.redisSecretName" .) }}
+   - WARNING: Redis has no password. Anything that can reach it can change the
+     bot's settings. Set redis.password or redis.existingSecret, above all for
+     a dashboard on the public internet.
+{{- end }}
+{{- end }}

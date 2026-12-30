@@ -1,5 +1,6 @@
 {{- include "dcb.failOnRemoved" . }}
 {{- include "dcb.checkStrataKeys" . }}
+{{- include "dcb.checkDashboard" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,7 +8,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   # Credentials are NOT here - see secret.yaml (same values.yaml keys).
-  REDIS_HOST: {{ .Values.redisHost | toString | quote }}
+  REDIS_HOST: {{ include "dcb.redisHost" . | quote }}
+  {{- if .Values.dashboard.enabled }}
+  # core loads the settings stored by the admin dashboard, publishes its
+  # status and reads the dashboard's commands.
+  DASHBOARD_ENABLED: "1"
+  {{- end }}
   # Users the bot ignores (classes/blocklist.py). Ids must be quoted strings:
   # YAML reads an unquoted 18-digit id as a float and loses digits.
   {{- $blocked := .Values.blockedUserIds | default list }}
@@ -184,7 +190,7 @@ data:
   WORKSPACE_IMAGE: {{ .image | quote }}
   # Namespace + release name: the reaper only removes containers with its own
   # label, so two same-named releases in different namespaces must not share it.
-  WORKSPACE_INSTANCE: {{ printf "%s-%s" $.Release.Namespace $.Release.Name | quote }}
+  WORKSPACE_INSTANCE: {{ include "dcb.workspaceInstance" $ | quote }}
   WORKSPACE_IDLE_SECONDS: {{ .idleSeconds | int64 | toString | quote }}
   WORKSPACE_SNAPSHOT_INTERVAL_SECONDS: {{ .snapshotIntervalSeconds | int64 | toString | quote }}
   WORKSPACE_MAX_WARM: {{ .maxWarm | int64 | toString | quote }}

@@ -24,7 +24,79 @@ discordToken: ""
 # SUBAGENT_LLM_API_KEY, IMAGE_PROMPT_LLM_API_KEY, IMAGE_REVIEW_LLM_API_KEY,
 # RESEARCH_LLM_API_KEY (each optional - omit rather than leave empty).
 existingSecret: ""
-redisHost: "dchatbot-redis-service.dchatbot.svc.cluster.local"
+# The Redis core and the dashboard use. Empty = this release's own,
+# <release>-redis-service.<namespace>.svc.cluster.local
+redisHost: ""
+# The chart's Redis pod. A password is optional; after changing it, restart the
+# redis, core and dashboard deployments together.
+redis:
+  password: ""             # optional; recommended when the dashboard is public
+  existingSecret: ""       # key REDIS_PASSWORD
+  # Lets only core and the dashboard reach the Redis pod. Rendered only with
+  # dashboard.enabled, and does nothing unless the cluster's network plugin
+  # enforces NetworkPolicy.
+  networkPolicy:
+    enabled: true
+# The admin dashboard: a web page for the bot's settings, behind a Discord
+# login. With it on, the settings marked "managed in the dashboard" below are
+# stored in Redis and changed there; the values here are only starting values.
+dashboard:
+  enabled: false
+  # A full image reference, tag included, if set.
+  image: ""                # empty = the release's repository, tag dashboard-<version>
+  # The address people open, exactly as the browser sees it. Used for the
+  # Discord redirect and the cookie. Add <baseUrl>/auth/callback to the
+  # application's redirects in the Discord developer portal.
+  baseUrl: ""              # https://bot-admin.example.com
+  # Discord user ids that may sign in. Quote every id.
+  admins: []               # ["123456789012345678"]
+  # The Discord application used for the login. Best a separate one made
+  # only for this, not the bot's own.
+  discord:
+    clientId: ""           # the application's id
+    clientSecret: ""       # the application's client secret (not a bot token)
+  # A Secret you manage yourself, instead of clientSecret above.
+  # Key: DASHBOARD_DISCORD_CLIENT_SECRET
+  existingSecret: ""
+  session:
+    idleMinutes: 720
+    maxHours: 168
+  service:
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""          # e.g. nginx or traefik; empty = the cluster's default
+    annotations: {}        # e.g. cert-manager.io/cluster-issuer: letsencrypt
+    hosts:
+      - host: bot-admin.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls: []
+    #  - secretName: bot-admin-tls
+    #    hosts:
+    #      - bot-admin.example.com
+  # Addresses (CIDRs) of the proxies whose X-Forwarded-* headers are trusted:
+  # the ingress controller's pods. Empty = none are trusted, and login limits
+  # cannot tell visitors apart.
+  trustedProxies: ""
+  networkPolicy:
+    enabled: true
+    # Which pods may reach the dashboard: usually the ingress controller's
+    # (a list of NetworkPolicy "from" entries). Empty = any pod in the
+    # cluster may; the limits on what the dashboard can reach still apply.
+    ingressFrom: []
+    # Extra places the dashboard may reach, e.g. a Redis outside the chart.
+    extraEgress: []
+  resources:
+    limits: {cpu: 500m, memory: 256Mi}
+    requests: {cpu: 100m, memory: 128Mi}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
 # The bot's own LLM server, run by this chart, and the model it serves. The
 # persona and the brain use it unless persona.* / brain.* name another.
 llm:
@@ -62,13 +134,13 @@ llm:
   slots: ""
   # Slots kept free for chat replies when brain work could use them. With 1
   # slot, other work runs only while no chat reply is running or waiting.
-  chatReserved: 1
+  chatReserved: 1  # managed in the dashboard when dashboard.enabled
 
 # Image generation (diffusion): separate pod (see diffusionservice/) + the
 # generate_image LLM tool. enabled: false removes the pod/PVC and switches
 # the tool off in core (IMAGE_GEN_ENABLED=false).
 diffusion:
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
   # Container image: built by the release workflow (diffusion-<tag> tags)
   image: ghcr.io/dgowing95/discordchatbot
   port: 8000
@@ -125,7 +197,7 @@ diffusion:
   # SDXL-shaped prompt + negative prompt before it is sent. Covers both the
   # generate_image tool and the /generate_image slash command.
   promptRewrite:
-    enabled: true
+    enabled: true  # managed in the dashboard when dashboard.enabled
     timeout: 60
     # Empty = reuse the bot's own model/host/key. Set them to run the rewrite
     # somewhere else, exactly as brain.model/llmHost/apiKey can.
@@ -137,8 +209,8 @@ diffusion:
   # but is missing, which earns `retries` more attempts with that stressed.
   # Each retry is a whole extra generation plus another check. 0 = check only.
   review:
-    enabled: true
-    retries: 1
+    enabled: true  # managed in the dashboard when dashboard.enabled
+    retries: 1  # managed in the dashboard when dashboard.enabled
     timeout: 60
     # Empty = the bot's own model/host/key, which must then be a vision model
     # (llama.cpp with the model's mmproj loaded). Set them to check elsewhere.
@@ -169,18 +241,18 @@ diffusion:
 # in the channel is not fetched again on every reply.
 webFetch:
   # Characters of a page the model gets per call; longer pages come in parts
-  partChars: 10000
+  partChars: 10000  # managed in the dashboard when dashboard.enabled
   # Most characters of one page kept (all parts together)
-  maxChars: 200000
+  maxChars: 200000  # managed in the dashboard when dashboard.enabled
   # Most bytes downloaded for one page, and seconds to wait for it
-  maxBytes: 5000000
-  timeout: 15
+  maxBytes: 5000000  # managed in the dashboard when dashboard.enabled
+  timeout: 15  # managed in the dashboard when dashboard.enabled
   # How long a read page / a YouTube transcript / a failure stays cached
-  cacheTtlSeconds: 21600
-  videoCacheTtlSeconds: 2592000
-  failureCacheTtlSeconds: 300
+  cacheTtlSeconds: 21600  # managed in the dashboard when dashboard.enabled
+  videoCacheTtlSeconds: 2592000  # managed in the dashboard when dashboard.enabled
+  failureCacheTtlSeconds: 300  # managed in the dashboard when dashboard.enabled
   # A plain fetch with less text than this goes to the browser (if enabled)
-  browserMinChars: 400
+  browserMinChars: 400  # managed in the dashboard when dashboard.enabled
 
 # web_search: searches, reads the top results itself (through fetch_url's
 # reader and cache) and has an LLM call write a short brief with sources.
@@ -188,12 +260,12 @@ webFetch:
 # at 1 it also takes the slot, so llmHost can point it at another server.
 research:
   # false = return the search results alone (no pages read, no brief)
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
   # Results read in full (at most 5), and characters of each given to the brief
-  pages: 3
-  pageChars: 6000
+  pages: 3  # managed in the dashboard when dashboard.enabled
+  pageChars: 6000  # managed in the dashboard when dashboard.enabled
   # Seconds to wait for those pages, and for the brief
-  fetchTimeout: 25
+  fetchTimeout: 25  # managed in the dashboard when dashboard.enabled
   timeout: 90
   # Empty = reuse the bot's own model/host/key.
   model: ""
@@ -234,26 +306,26 @@ browser:
 # tools, but keeps what is stored. A maxPerGuild of 0 blocks new entries of
 # that kind; lowering a limit keeps existing entries.
 automations:
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
   # Default IANA timezone for new schedules (each can override it)
-  timezone: Europe/London
+  timezone: Europe/London  # managed in the dashboard when dashboard.enabled
 schedules:
   # Minimum hours between runs of a recurring schedule (one-offs are exempt)
-  minIntervalHours: 4
-  maxPerGuild: 1
+  minIntervalHours: 4  # managed in the dashboard when dashboard.enabled
+  maxPerGuild: 1  # managed in the dashboard when dashboard.enabled
 rules:
-  maxPerGuild: 4
+  maxPerGuild: 4  # managed in the dashboard when dashboard.enabled
   # Seconds before the same rule can fire again
-  cooldownSeconds: 60
+  cooldownSeconds: 60  # managed in the dashboard when dashboard.enabled
 # Follow-ups: one-off schedules the bot sets itself ("check the poll when it
 # ends"). Their own quota; any two in a server are at least
 # schedules.minIntervalHours apart.
 followups:
-  maxPerGuild: 3
+  maxPerGuild: 3  # managed in the dashboard when dashboard.enabled
 # Discord server events (create / list / move / cancel). The bot's role needs
 # the Create Events permission, and so does the person asking.
 events:
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
 
 # Voice calls (docs/voice.md): /voice join or "join voice", then
 # "hey <name>, ..." out loud. Two extra pieces, both CPU only:
@@ -264,7 +336,7 @@ events:
 #     text-to-speech, with its models on the speech PVC.
 # enabled: false removes both and hides /voice and the voice tools.
 voice:
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
   # Container images: built by the release workflow (voice-<tag>, speech-<tag>)
   image: ghcr.io/dgowing95/discordchatbot
   # Port of the core <-> sidecar WebSocket inside the core pod
@@ -273,22 +345,22 @@ voice:
   # Empty = the in-cluster speech service
   speechUrl: ""
   # Seconds the bot stays after the last person leaves the call
-  idleLeaveSeconds: 30
+  idleLeaveSeconds: 30  # managed in the dashboard when dashboard.enabled
   # Transcribed clips kept in a call's prompt, and how many more it grows by
   # before rebasing (an anchored window, so llama.cpp can reuse its cache)
-  historyLimit: 10
-  historyRefresh: 10
+  historyLimit: 10  # managed in the dashboard when dashboard.enabled
+  historyRefresh: 10  # managed in the dashboard when dashboard.enabled
   # After someone says only the wake phrase, their next words within this
   # many seconds count as the request
-  followupSeconds: 8
+  followupSeconds: 8  # managed in the dashboard when dashboard.enabled
   # true lets the model think before a spoken reply (slower first word)
-  thinking: false
+  thinking: false  # managed in the dashboard when dashboard.enabled
   # Kokoro voice for servers that have not picked one (/voice voice)
   defaultVoice: af_heart
   # Silence (ms) that ends someone's utterance
   silenceMs: 800
   # Minimum seconds between two cache-warming prefills of a call's prompt
-  prefillMinSeconds: 5
+  prefillMinSeconds: 5  # managed in the dashboard when dashboard.enabled
   # Speech service: Whisper model, CPU threads per job and jobs at once,
   # and how many requests may wait per kind before it answers 503
   sttModel: small.en
@@ -305,26 +377,26 @@ voice:
 workflows:
   # false removes /task and start_workflow. Workflows are the heaviest load
   # on a one-slot LLM server.
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
   # Seconds a helper's question in the thread waits for the requester.
-  askTimeout: 300
+  askTimeout: 300  # managed in the dashboard when dashboard.enabled
   # Seconds the plan waits for Approve before it is cancelled.
-  planApprovalSeconds: 900
+  planApprovalSeconds: 900  # managed in the dashboard when dashboard.enabled
   # Changes a plan may get before it must be approved or cancelled.
-  planRevisions: 3
+  planRevisions: 3  # managed in the dashboard when dashboard.enabled
   # Steps in one plan.
-  maxSteps: 8
+  maxSteps: 8  # managed in the dashboard when dashboard.enabled
   # Caps on ONE workflow: wall-clock seconds (1 h), model turns across all
   # its agents, and tokens in and out (4M; 0 = off). Running out stops it with
   # what exists.
-  timeout: 3600
-  maxTurns: 300
-  maxTokens: 4000000
+  timeout: 3600  # managed in the dashboard when dashboard.enabled
+  maxTurns: 300  # managed in the dashboard when dashboard.enabled
+  maxTokens: 4000000  # managed in the dashboard when dashboard.enabled
   # Dollars one workflow may cost, as the LLM provider reports it (OpenRouter
   # does; llama.cpp does not). 0 = off. Raise it for a pricier model.
-  maxCost: 0.50
+  maxCost: 0.50  # managed in the dashboard when dashboard.enabled
   # Workflows running at once in one server.
-  maxPerGuild: 1
+  maxPerGuild: 1  # managed in the dashboard when dashboard.enabled
 
 # The helpers (subagents) of a workflow. Empty model/llmHost/apiKey fall back
 # to the brain's (brain.*), then the bot's own (llm.*).
@@ -337,14 +409,14 @@ subagents:
   # Wall-clock seconds ONE model call may take. Empty = brain.callTimeout.
   callTimeout: ""
   # Backstop on one helper's model turns.
-  maxTurns: 100
+  maxTurns: 100  # managed in the dashboard when dashboard.enabled
   # Output tokens, thinking included, one helper's model call may make; a call
   # that uses them all stops the helper at a limit. 0 = off.
-  maxOutputTokens: 32000
+  maxOutputTokens: 32000  # managed in the dashboard when dashboard.enabled
   # Reasoning effort of research steps (low/medium/high); others use reasoningEffort.
   researcherReasoningEffort: "low"
   # Researchers running at once, cut to the slots a self-hosted server has beside chat's.
-  maxConcurrent: 2
+  maxConcurrent: 2  # managed in the dashboard when dashboard.enabled
 
 # llama.cpp server (replaces Ollama); which model it serves: the `model` value below
 llamacpp:
@@ -503,7 +575,7 @@ persona:
   # tool calls it carries). The persona has one tool, ask_brain, so a reply
   # is at most: ask the brain, maybe again, answer. An overrun is still
   # answered from what it has.
-  maxTurns: 4
+  maxTurns: 4  # managed in the dashboard when dashboard.enabled
   # Wall-clock seconds ONE model call may take, the OpenAI client's own
   # retries included. The client's timeout is per-read, so a server that keeps
   # the connection warm while it works (OpenRouter pads non-streaming
@@ -513,26 +585,26 @@ persona:
 # reused next time. Anyone in the server sees and manages them (/skills); every
 # change is a new version and a delete can be undone.
 skills:
-  enabled: true
-  maxPerGuild: 100      # live skills per server
-  maxVersions: 50       # versions kept per skill (the oldest go first)
-  maxBytes: 65536       # one skill, steps and files together
-  maxBodyChars: 8000    # the steps
-  maxFiles: 10          # files kept with one skill
-  indexMax: 20          # skills named in the brain's task; the rest are found by search
+  enabled: true  # managed in the dashboard when dashboard.enabled
+  maxPerGuild: 100      # live skills per server; managed in the dashboard when dashboard.enabled
+  maxVersions: 50       # versions kept per skill (the oldest go first); managed in the dashboard when dashboard.enabled
+  maxBytes: 65536       # one skill, steps and files together; managed in the dashboard when dashboard.enabled
+  maxBodyChars: 8000    # the steps; managed in the dashboard when dashboard.enabled
+  maxFiles: 10          # files kept with one skill; managed in the dashboard when dashboard.enabled
+  indexMax: 20          # skills named in the brain's task; the rest are found by search; managed in the dashboard when dashboard.enabled
   reflection:
     # After a long brain job, one background call decides whether it is
     # worth saving as a skill.
-    enabled: true
-    minToolCalls: 6
+    enabled: true  # managed in the dashboard when dashboard.enabled
+    minToolCalls: 6  # managed in the dashboard when dashboard.enabled
   curator:
     # Once a day per server with minSkills+ skills: merge overlapping ones,
     # retire ones unused for retireDays, sharpen descriptions. Every change
     # is a version or a soft delete, so it can be undone with /skills.
-    enabled: true
-    intervalHours: 24
-    minSkills: 5
-    retireDays: 60
+    enabled: true  # managed in the dashboard when dashboard.enabled
+    intervalHours: 24  # managed in the dashboard when dashboard.enabled
+    minSkills: 5  # managed in the dashboard when dashboard.enabled
+    retireDays: 60  # managed in the dashboard when dashboard.enabled
 
 # The brain: the agent that does the work in the server's workspace. Its LLM is the
 # bot's own (llm.*) unless these name another. To use a hosted
@@ -555,23 +627,23 @@ brain:
   # Backstops on ONE brain call, which works inline in the channel. Not
   # budgets: the loop guard (repeatLimit) is what stops a stuck call.
   #   maxTurns: model turns. timeout: wall-clock seconds, lane waits included.
-  maxTurns: 100
-  timeout: 1800
+  maxTurns: 100  # managed in the dashboard when dashboard.enabled
+  timeout: 1800  # managed in the dashboard when dashboard.enabled
   # The same tool with the same arguments this many times in a row (or eight
   # calls that bring nothing new) earns a warning, and a second time stops
   # the call with what it has so far.
-  repeatLimit: 3
+  repeatLimit: 3  # managed in the dashboard when dashboard.enabled
   # Tool outputs kept whole in a long call's prompt; older ones are cut to
   # their first and last 400 characters.
-  trimKeepRecent: 6
+  trimKeepRecent: 6  # managed in the dashboard when dashboard.enabled
   # Seconds the brain waits for the requester to answer a question it asked
   # in the channel (ask_user); counted inside timeout.
-  askTimeout: 120
+  askTimeout: 120  # managed in the dashboard when dashboard.enabled
   # Brain calls at once. Each one on a queue worker starts a spare worker, so
   # chat keeps queue.workers free meanwhile; a call that finds every slot
   # busy for queueWait seconds is told the bot is busy.
-  maxConcurrent: 3
-  queueWait: 120
+  maxConcurrent: 3  # managed in the dashboard when dashboard.enabled
+  queueWait: 120  # managed in the dashboard when dashboard.enabled
   # The server workspace: ONE long-lived Docker container per Discord server,
   # on the NODE's Docker daemon (its socket is always mounted into the core
   # pod: Docker is required, and core exits at startup without it). Kept
@@ -595,15 +667,15 @@ brain:
     cpuLimit: ""
     pidsLimit: 512
     # Seconds unused before a workspace is saved and stopped
-    idleSeconds: 900
+    idleSeconds: 900  # managed in the dashboard when dashboard.enabled
     # Seconds between saves of a running workspace that changed (0 = only
     # when it stops)
-    snapshotIntervalSeconds: 1800
+    snapshotIntervalSeconds: 1800  # managed in the dashboard when dashboard.enabled
     # Workspaces running at once in this core pod; the least recently used
     # idle one stops first, and a task waits rather than stop a busy one
-    maxWarm: 4
+    maxWarm: 4  # managed in the dashboard when dashboard.enabled
     # Task folders older than this many hours are deleted
-    jobRetentionHours: 72
+    jobRetentionHours: 72  # managed in the dashboard when dashboard.enabled
     # Max size (bytes) of one server's saved workspace in Redis; over it the
     # previous save is kept and /workspace status says so
     snapshotMaxBytes: 50000000
@@ -614,10 +686,10 @@ brain:
     # Most bytes of chat files (uploads, the bot's own pictures) copied into a
     # task's in/ folder, all files together. Keep it well under
     # snapshotMaxBytes: in/ is saved with the workspace.
-    inputMaxBytes: 25000000
+    inputMaxBytes: 25000000  # managed in the dashboard when dashboard.enabled
     # Start a server's workspace when the bot is about to answer there, so
     # the brain finds it ready (every brain call runs in it)
-    prewarm: true
+    prewarm: true  # managed in the dashboard when dashboard.enabled
 # Which chat messages go into a prompt (core/classes/history_policy.py).
 #   limit:    messages in a window, the trigger included.
 #   mode:
@@ -631,37 +703,37 @@ brain:
 # prompt, tool schemas, tool results and the answer; older history messages are
 # dropped whole when the rest would not fit.
 history:
-  limit: 5
-  mode: sliding
-  refreshMessages: 10
-  reserveTokens: 12000
+  limit: 5  # managed in the dashboard when dashboard.enabled
+  mode: sliding  # managed in the dashboard when dashboard.enabled
+  refreshMessages: 10  # managed in the dashboard when dashboard.enabled
+  reserveTokens: 12000  # managed in the dashboard when dashboard.enabled
 # Discord user ids the bot ignores completely, in every server: their
 # messages, slash commands, buttons and speech in a call get no response at
 # all (they are not told), and the bot leaves their messages out of what it
 # reads for everyone else. Quote every id: an unquoted 18-digit number loses
 # digits in YAML, so the chart refuses one.
 #   blockedUserIds: ["123456789012345678", "234567890123456789"]
-blockedUserIds: []
+blockedUserIds: []  # managed in the dashboard when dashboard.enabled
 # Send the model's <think> reasoning to Discord as spoiler-hidden follow-up
 # message(s) (closed by default - click to reveal) instead of discarding it.
 # Off by default: the reasoning is dropped.
-showThinking: false
+showThinking: false  # managed in the dashboard when dashboard.enabled
 # Post each release's "What's new" feature list once per server, after the
 # bot's first reply on the new version (notes: core/whats_new.md).
 whatsNew:
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
 # Opportunity for two short conversational messages; the model may choose one.
 # Set chance to 0 to disable. Cooldown counts delivered replies per channel.
 doubleReply:
-  chance: 0.08
-  cooldownReplies: 10
+  chance: 0.08  # managed in the dashboard when dashboard.enabled
+  cooldownReplies: 10  # managed in the dashboard when dashboard.enabled
 # core queue concurrency (see core/main.py): how many queue worker tasks run
 # (each handles one message at a time; a per-channel lock keeps same-channel
 # order) and the max messages waiting in the bounded queue (once full, new
 # messages are dropped; a mention gets a short "busy" reply).
 queue:
-  workers: 2
-  maxSize: 10
+  workers: 2  # managed in the dashboard when dashboard.enabled
+  maxSize: 10  # managed in the dashboard when dashboard.enabled
 
 # Prometheus metrics. One switch covers both scrape targets:
 #   - core serves the discord_bot_* series on metrics.port
@@ -681,7 +753,7 @@ metrics:
 # Safety guard on web and workspace input (an OpenAI-compatible Moderations
 # endpoint, see .env.example). Fails open: no key, or no answer, allows.
 contentGuard:
-  enabled: true
+  enabled: true  # managed in the dashboard when dashboard.enabled
   # API key for the moderation call (rendered into the Secret)
   apiKey: ""
   # Optional: defaults to https://api.openai.com/v1 when empty

@@ -1,0 +1,104 @@
+{{- if .Values.dashboard.enabled }}
+# The admin dashboard (dashboard/): a web page for the bot's settings, behind a
+# Discord login. It talks to core only through Redis, and holds no bot token,
+# LLM key or Docker socket.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-dashboard-deployment
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-dashboard
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-dashboard
+      annotations:
+        # A Secret's new value changes nothing else in this pod spec. The Redis
+        # password is left out on purpose: redis and core do not restart for
+        # it, and a dashboard that did alone could no longer sign in to Redis.
+        checksum/config: {{ printf "%s\n%s" (include "dcb.dashboardEnv" .) (.Values.dashboard.discord.clientSecret | toString) | sha256sum }}
+        {{- with .Values.dashboard.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.dashboard.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dashboard.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.dashboard.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        # The root filesystem is read-only; this is all it may write to
+        - name: tmp
+          emptyDir: {}
+      containers:
+      - name: dashboard
+        image: "{{ .Values.dashboard.image | default (printf "%v:dashboard-%v" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion)) }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - name: http
+          containerPort: 8000
+        env:
+          {{- include "dcb.dashboardEnv" . | nindent 8 }}
+        volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        # exec, not httpGet, like the browser's: the kubelet's probes come from
+        # the node, which the NetworkPolicy may not let in.
+        readinessProbe:
+          exec:
+            command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          exec:
+            command: ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=8)"]
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 4
+        resources:
+          {{- toYaml .Values.dashboard.resources | nindent 10 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-dashboard-service
+  namespace: {{ .Release.Namespace }}
+  {{- with .Values.dashboard.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.dashboard.service.type }}
+  selector:
+    app: {{ .Release.Name }}-dashboard
+  ports:
+    - name: http
+      port: {{ .Values.dashboard.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

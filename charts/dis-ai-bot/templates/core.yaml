@@ -41,6 +41,16 @@ spec:
               name: {{ include "dcb.strataSecretName" . }}
               key: STRATA_API_KEY
         {{- end }}
+        {{- with include "dcb.redisSecretName" . }}
+        {{- if ne (include "dcb.llmEngine" $) "strata" }}
+        env:
+        {{- end }}
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ . }}
+              key: REDIS_PASSWORD
+        {{- end }}
         {{- if .Values.metrics.enabled }}
         ports:
         - name: metrics
