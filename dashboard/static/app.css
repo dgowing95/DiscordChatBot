@@ -145,7 +145,8 @@ p { margin: 0 0 0.75rem; }
 }
 .nav a:hover { background: var(--surface-2); }
 .nav a[aria-current="page"] { background: var(--primary); color: var(--primary-text); }
-.nav-button { display: none; }
+/* Two classes, so the later .button rule does not show it on a wide screen. */
+.sidebar .nav-button { display: none; }
 
 .main { flex: 1; min-width: 0; max-width: 68rem; padding: 1.25rem 1.25rem 2rem; }
 .main-alone { max-width: 32rem; margin: 3rem auto; }
@@ -303,7 +304,7 @@ textarea { width: 100%; min-height: 6rem; }
 @media (max-width: 46rem) {
   .layout { display: block; }
   .sidebar { padding: 0.75rem 1rem 0; }
-  .nav-button { display: inline-block; }
+  .sidebar .nav-button { display: inline-block; }
   .nav-check:focus-visible + .nav-button { outline: 2px solid var(--link); outline-offset: 2px; }
   .nav { display: none; padding-top: 0.5rem; }
   .nav-check:checked ~ .nav { display: block; }
