@@ -58,9 +58,12 @@ class SlotLimiter:
             self._in_use += 1
             return True
         loop = asyncio.get_running_loop()
+        # Before the waiter is queued: if this raised afterwards (a timeout
+        # that is not a number), the waiter would be granted a slot nobody
+        # ever gives back.
+        deadline = loop.time() + timeout
         waiter = loop.create_future()
         self._waiters.append(waiter)
-        deadline = loop.time() + timeout
         try:
             # asyncio.wait, unlike wait_for, never cancels what it waits on:
             # whether the slot was given is always `waiter.done()`.

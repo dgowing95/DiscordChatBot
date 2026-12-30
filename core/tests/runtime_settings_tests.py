@@ -187,3 +187,11 @@ def test_one_hostile_value_never_stops_the_rest_from_loading(monkeypatch):
                                    {7: {"BRAIN_MAX_TURNS": "x"}})
     assert (None, "BRAIN_MAX_TURNS") in report.invalid and (7, "BRAIN_MAX_TURNS") in report.invalid
     assert rs.env().get("BLOCKED_USER_IDS") == "123456789"
+
+
+def test_a_server_key_with_digits_int_refuses_is_not_a_server():
+    """"²".isdigit() is true and int("²") raises: such a key must be skipped,
+    not fail every read of the settings."""
+    assert rs.guild_of_key(rs.guild_key("i", 42)) == 42
+    assert rs.guild_of_key("dcb:settings:v1:i:guild:²") is None
+    assert rs.guild_of_key("dcb:settings:v1:i:guild:٣٤") is None

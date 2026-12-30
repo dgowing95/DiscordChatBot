@@ -83,7 +83,9 @@ def guild_key_pattern(instance: str) -> str:
 
 def guild_of_key(redis_key: str) -> int | None:
     tail = redis_key.rsplit(":", 1)[-1]
-    return int(tail) if tail.isdigit() else None
+    # isascii: isdigit() is also true for digits int() refuses ("²"), and one
+    # such key must not fail every read of the settings.
+    return int(tail) if tail.isascii() and tail.isdigit() else None
 
 
 def dashboard_enabled() -> bool:

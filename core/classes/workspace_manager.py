@@ -796,7 +796,10 @@ class Workspaces:
             await self._save_record(guild, container_id=None, state=None)
             return False
         except Exception as e:
+            # Nothing was retired: the record still names it, so the next
+            # tick tries again.
             logger.warning(f"Workspace: could not retire guild {guild}'s old container: {e}")
+            return False
         return True
 
     # --- background --------------------------------------------------------
@@ -913,7 +916,10 @@ class Workspaces:
         # Not in use by this process, but its container may still be running
         # from before a core restart: the next task re-attaches to it.
         waiting = False
-        if workspace is None and record.get("container_id"):
+        # Another bot's record (the key is not per instance) names its own
+        # container: that is not a forged record, and not ours to look at.
+        if (workspace is None and record.get("container_id")
+                and record.get("instance") == self._instance()):
             waiting = await self._container_running(guild, record["container_id"])
         return {
             "warm": workspace is not None,

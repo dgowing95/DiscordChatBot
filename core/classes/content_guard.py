@@ -217,16 +217,16 @@ async def moderate_with_openai(text: str, env=None) -> bool:
             if _is_unsafe(result):
                 _debug_log(f"detected categories: {_flagged_categories(result)}")
                 logger.info(f"Content guard: flagged UNSAFE: {text[:200]!r}")
-                _cache_store(text, False)
+                _cache_store(text, False, env)
                 return False
 
             logger.info(f"Content guard: flagged SAFE: {text[:200]!r}")
-            _cache_store(text, True)
+            _cache_store(text, True, env)
             return True
 
         # Non-200: retry 429/5xx with backoff, fail open for everything else.
         if status in _RETRYABLE_STATUS and attempt < max_retries:
-            delay = _retry_from_headers(headers) or _retry_delay(attempt)
+            delay = _retry_from_headers(headers) or _retry_delay(attempt, env)
             _debug_log(f"HTTP {status} on attempt {attempt + 1}; "
                        f"retrying {attempt + 1}/{max_retries} in {delay:.0f}s")
             await asyncio.sleep(delay)

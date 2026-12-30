@@ -174,3 +174,16 @@ async def test_a_release_without_a_slot_is_refused():
     with pytest.raises(ValueError):
         slots.release()
     assert slots.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_that_is_not_a_number_leaves_no_waiter_behind():
+    """It raises before the waiter is queued: a waiter left behind would be
+    given the next free slot, which nobody would ever give back."""
+    limiter = SlotLimiter(lambda: 1)
+    assert await limiter.acquire(1)
+    with pytest.raises(TypeError):
+        await limiter.acquire(None)
+    limiter.release()
+    assert limiter.in_use == 0
+    assert await limiter.acquire(0.01)

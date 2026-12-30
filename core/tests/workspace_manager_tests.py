@@ -1046,3 +1046,38 @@ async def test_a_container_that_vanishes_after_the_check_is_not_replaced_by_the_
     assert lease.kind == "snapshot" and lease.session.hydrated == [b"saved"]
     assert lease.session.state.container_id not in (cid, sdk_made)
 
+
+
+@pytest.mark.asyncio
+async def test_a_retire_that_fails_is_not_counted_as_removed(monkeypatch):
+    env = Env()
+    lease = await _use(env.manager())
+    cid = lease.session.state.container_id
+    record = env.record()
+    record["updated_at"] -= 1000
+    env.redis.data["dcb:workspace:v1:guild:1"] = json.dumps(record)
+    manager = env.manager()
+
+    async def broken(workspace):
+        raise RuntimeError("the save failed")
+
+    monkeypatch.setattr(manager, "_snapshot_locked", broken)
+    assert await manager.reap() == 0
+    assert cid in env.daemon.containers        # still there for the next tick
+    assert env.record()["container_id"] == cid
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_look_at_another_bots_recorded_container(caplog):
+    """The record key is not per instance. Another bot's record names its own
+    container: no warning about a forged record, and nothing waiting here."""
+    env = Env()
+    await _use(env.manager())
+    record = env.record()
+    record["instance"] = "another-bot"
+    env.redis.data["dcb:workspace:v1:guild:1"] = json.dumps(record)
+    later = env.manager()
+    with caplog.at_level("WARNING"):
+        status = await later.status("1")
+    assert status["waiting"] is False
+    assert "not that server's workspace" not in caplog.text
