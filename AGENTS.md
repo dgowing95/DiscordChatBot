@@ -709,6 +709,7 @@ with the reason. Defaults are in brackets.
 |---|---|
 | `DISCORD_TOKEN` | required; bot token. Chart: `discordToken`, or bring your own Secret via `existingSecret` (keys = env var names: `DISCORD_TOKEN`, `LLM_API_KEY`, `CONTENT_GUARD_API_KEY`, `BRAIN_LLM_API_KEY`, `IMAGE_PROMPT_LLM_API_KEY`, `IMAGE_REVIEW_LLM_API_KEY`, `RESEARCH_LLM_API_KEY`, `PERSONA_LLM_API_KEY`); `llamacpp.existingSecret` does the same for `HF_TOKEN` |
 | `REDIS_HOST` | required; Redis host |
+| `REDIS_PASSWORD` | Redis's password, read by core and the dashboard; unset or empty = no AUTH, exactly as before. A credential, never a stored setting. Chart: `redis.password` / `redis.existingSecret` (key `REDIS_PASSWORD`) |
 | `LLM_HOST` | the bot's own LLM server (core appends `/v1`), every role's fallback. Compose: the `llamacpp` service (:8081) or `http://strata:8080`. Chart: `llm.host`, empty = the in-cluster service of `llm.engine` [`http://llamacpp:8080`] |
 | `LLM_API_KEY` | that server's key: a placeholder for llama.cpp (no auth, but the client needs one); the real key for Strata, which checks it (chart: `strata.apiKey` / `strata.existingSecret`, key `STRATA_API_KEY`; compose gives `strata` the same value). Chart: `llm.apiKey` for a server outside the chart |
 | `LLM_EXTRA_HEADERS` | comma-separated `name=value` headers on every request to `LLM_HOST` (none), e.g. OpenCode Go's required `x-opencode-session` (E2E sets one per run). Never sent to another host; `Authorization` is skipped |

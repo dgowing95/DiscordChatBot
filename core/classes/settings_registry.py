@@ -428,6 +428,7 @@ CHART_ONLY: dict[str, str] = {
     "CONTENT_GUARD_API_KEY": _SECRET,
     # Connections and models
     "REDIS_HOST": _CONNECTION,
+    "REDIS_PASSWORD": "a secret needed to reach Redis at all, so it cannot be stored there",
     "LLM_MODEL": _MODEL,
     "LLM_HOST": _MODEL,
     "LLM_SLOTS": _CONNECTION,

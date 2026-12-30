@@ -35,7 +35,8 @@ def test_an_unknown_command_or_bad_arguments_are_refused(kind, args):
         ap.validate(kind, args)
 
 
-@pytest.mark.parametrize("change", [{"id": "nope"}, {"at": "soon"}, {"args": "{not json"}, {"type": "x.y"}])
+@pytest.mark.parametrize("change", [{"id": "nope"}, {"at": "soon"}, {"at": "nan"}, {"at": "1e12"},
+                                    {"args": "{not json"}, {"args": "[" * 100000}, {"type": "x.y"}])
 def test_a_stream_entry_that_does_not_validate_raises(change):
     fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "42", now=100.0)
     with pytest.raises(ValueError):

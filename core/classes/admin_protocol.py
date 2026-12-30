@@ -12,6 +12,7 @@ Redis never read each other's.
 Core writes none of this, and reads no command, while the dashboard is off.
 """
 import json
+import math
 import re
 import time
 import uuid
@@ -58,6 +59,13 @@ def rate_key(instance: str, kind: str, who: str) -> str:
 
 # --- commands -------------------------------------------------------------------
 _ID_RE = re.compile(r"^[1-9]\d{4,24}$")
+_COMMAND_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def is_command_id(text) -> bool:
+    """Whether `text` can name a result key: it goes into a Redis key, so it
+    is never taken from a stream entry unchecked."""
+    return isinstance(text, str) and bool(_COMMAND_ID_RE.match(text))
 
 
 def _user_lookup(args: dict) -> dict:
@@ -101,20 +109,26 @@ def parse_command(fields: dict, *, now: float | None = None) -> tuple[str, str, 
     """(id, type, checked args, by) of a stream entry, or None for one too old
     to carry out: a cancel sent while core was down must not hit something
     else after it is back. Raises ValueError for one that does not validate."""
-    command_id = str(fields.get("id", ""))
-    if not re.fullmatch(r"[0-9a-f]{32}", command_id):
+    command_id = fields.get("id", "")
+    if not is_command_id(command_id):
         raise ValueError("no command id")
     try:
         at = float(fields.get("at", ""))
     except (TypeError, ValueError):
         raise ValueError("no time") from None
-    if (time.time() if now is None else now) - at > COMMAND_MAX_AGE_SECONDS:
+    age = (time.time() if now is None else now) - at
+    # A time that is not a number, or well in the future, would never grow
+    # old: it is refused, not waited on. (A few seconds ahead is clock drift.)
+    if not math.isfinite(at) or age < -COMMAND_MAX_AGE_SECONDS:
+        raise ValueError("no time")
+    if age > COMMAND_MAX_AGE_SECONDS:
         return None
     try:
         args = json.loads(fields.get("args") or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ValueError("arguments are not JSON") from None
-    return command_id, str(fields.get("type", "")), validate(str(fields.get("type", "")), args), str(fields.get("by", ""))
+    kind = str(fields.get("type", ""))
+    return command_id, kind, validate(kind, args), str(fields.get("by", ""))
 
 
 def result(ok: bool, text: str, data: dict | None = None) -> str:
