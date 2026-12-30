@@ -13,6 +13,7 @@ classes/feature_requests.py.
 `refusal_check` is the other half of a per-server switch: the command tree's
 check that answers a switched-off feature's command.
 """
+import asyncio
 import logging
 import os
 import re
@@ -32,11 +33,24 @@ NEEDS_MANAGE = "You need the Manage Server permission."
 TEMPLATE = r"feature:request:(?P<key>[a-z_]{1,30})"
 # /voice leave ends a call that is already running, whatever the switch says.
 ALWAYS_ALLOWED = frozenset({"voice leave"})
+# Discord allows 3 seconds for an answer, and redis-py retries for longer than
+# that when Redis is down: give up in time to say so.
+REDIS_TIMEOUT_SECONDS = 2.0
+# How long an approved request shows as waiting to be switched on. Past it the
+# feature reads as off and can be asked for again (it may have been switched
+# off since).
+APPROVED_WAIT_SECONDS = 86400
 
 
 def _can_manage(interaction) -> bool:
     perms = getattr(interaction, "permissions", None)
     return bool(perms is not None and perms.manage_guild)
+
+
+def _awaiting_switch_on(request) -> bool:
+    """Approved lately; the caller has checked the feature is not on yet."""
+    return (request is not None and request.state == fr.APPROVED and request.decided_at is not None
+            and time.time() < request.decided_at + APPROVED_WAIT_SECONDS)
 
 
 def feature_state(feature: fr.Feature, guild_id, request) -> str:
@@ -45,10 +59,12 @@ def feature_state(feature: fr.Feature, guild_id, request) -> str:
         return "🟢 On"
     if not runtime_settings.installed(feature.switch):
         return "⚪ Off (not set up on this bot)"
-    if request is not None and request.state == fr.OPEN:
-        return "🟡 Requested, waiting for the bot's operator"
     if not fr.can_request(feature.key, guild_id):
         return "⚪ Off (switched off for this server)"
+    if request is not None and request.state == fr.OPEN:
+        return "🟡 Requested, waiting for the bot's operator"
+    if _awaiting_switch_on(request):
+        return "🟡 Approved, waiting to be switched on"
     if request is not None and request.state == fr.REFUSED and time.time() < request.refused_until():
         return f"🔴 Refused. You can ask again <t:{int(request.refused_until())}:R>"
     return "⚪ Off"
@@ -58,7 +74,7 @@ def _askable(key: str, guild_id, request) -> bool:
     if not fr.can_request(key, guild_id):
         return False
     if request is None or request.state == fr.APPROVED:
-        return True
+        return not _awaiting_switch_on(request)
     return request.state == fr.REFUSED and time.time() >= request.refused_until()
 
 
@@ -112,28 +128,38 @@ class RequestButton(discord.ui.DynamicItem[discord.ui.Button], template=TEMPLATE
                 "Run /features to see where it stands."))
             return
         try:
-            outcome = await fr.request(
-                text_client(), workspace_lifecycle.instance(os.environ),
-                guild_id=interaction.guild_id, feature=self.key, user_id=interaction.user.id,
-                user_name=interaction.user.display_name, now=time.time())
-            # The card redrawn says how it stands, whatever the outcome was.
-            spec = await _panel(interaction)
+            outcome, spec = await asyncio.wait_for(self._record(interaction), REDIS_TIMEOUT_SECONDS)
         except Exception as e:
-            logger.warning(f"/features: could not record a request: {e}")
+            logger.warning(f"/features: could not record a request: {e!r}")
             await card.reply(interaction, K.error("I couldn't save that. Try again in a minute."))
             return
         logger.info(f"Feature request for {self.key} in guild {interaction.guild_id}: {outcome}")
         await interaction.response.edit_message(view=card.views(spec)[0],
                                                 allowed_mentions=card.NO_MENTIONS)
 
+    async def _record(self, interaction) -> tuple:
+        """Stores the request; returns (outcome, the card as it stands now)."""
+        redis, instance = text_client(), workspace_lifecycle.instance(os.environ)
+        # A card drawn before the approval still has its button: pressing it
+        # must not replace the approval with a new request.
+        if _awaiting_switch_on(await fr.get(redis, instance, interaction.guild_id, self.key)):
+            outcome = fr.APPROVED
+        else:
+            outcome = await fr.request(
+                redis, instance, guild_id=interaction.guild_id, feature=self.key,
+                user_id=interaction.user.id, user_name=interaction.user.display_name,
+                now=time.time())
+        # The card redrawn says how it stands, whatever the outcome was.
+        return outcome, await _panel(interaction)
+
 
 def register_feature_commands(tree) -> None:
     @tree.command(name="features", description="See which features are on in this server, and ask for more")
     async def features(interaction: discord.Interaction):
         try:
-            spec = await _panel(interaction)
+            spec = await asyncio.wait_for(_panel(interaction), REDIS_TIMEOUT_SECONDS)
         except Exception as e:
-            logger.warning(f"/features: {e}")
+            logger.warning(f"/features: {e!r}")
             await card.reply(interaction, K.error("I couldn't read the features. Try again in a minute."))
             return
         await card.reply(interaction, spec)
@@ -146,13 +172,21 @@ _FEATURE_OF = {name: key for key, feature in fr.FEATURES.items() for name in fea
 async def refusal_check(interaction: discord.Interaction) -> bool:
     """CommandTree.interaction_check: a command of a feature that is off in
     this server answers privately that it is, and does not run. It also runs
-    for autocomplete, which gets no choices instead."""
+    for autocomplete, which gets no choices instead.
+
+    A command already off the tree that Discord still lists (the sync has not
+    got through yet, classes/command_sync.py) has no `interaction.command`:
+    it is known by its name, and answered the same way."""
     command = interaction.command
     if command is None:
-        return True
-    key = _FEATURE_OF.get((command.root_parent or command).name)
-    if key is None or command.qualified_name in ALWAYS_ALLOWED or fr.is_on(key, interaction.guild_id):
-        return True
+        data = interaction.data     # from Discord: check before trusting it
+        name = data.get("name") if isinstance(data, dict) else None
+        if not isinstance(name, str) or name not in _FEATURE_OF:
+            return True
+    else:
+        key = _FEATURE_OF.get((command.root_parent or command).name)
+        if key is None or command.qualified_name in ALWAYS_ALLOWED or fr.is_on(key, interaction.guild_id):
+            return True
     if interaction.type is discord.InteractionType.autocomplete:
         await interaction.response.autocomplete([])
     else:

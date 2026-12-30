@@ -240,7 +240,7 @@ def test_no_workers_are_started_before_the_pool(monkeypatch):
 # -------------------------------------------------------------------- loops
 
 
-async def _ready(monkeypatch, admin_status=None):
+async def _ready(monkeypatch, admin_status=None, **attrs):
     """Runs on_ready against stubs; returns the names of the loops it started
     and the voice bridge's start mock."""
     from classes import skill_curator, skill_store, voice_bridge, workflows, workspace_manager
@@ -264,7 +264,8 @@ async def _ready(monkeypatch, admin_status=None):
         coro.close()
 
     bridge_start = MagicMock(return_value=SimpleNamespace(run_forever=idle))
-    client = MagicMock(background_tasks=None, workers_started=True, admin_status=admin_status)
+    client = MagicMock(background_tasks=None, workers_started=True, admin_status=admin_status,
+                       **attrs)
     client.loop.create_task = create_task
     monkeypatch.setattr(m, "client", client)
     monkeypatch.setattr(m, "start_metrics_server_from_env", lambda: None)
@@ -530,3 +531,42 @@ def test_scoped_interactions_without_a_server_and_after_an_error():
             parsers["INTERACTION_CREATE"]({"guild_id": str(GUILD), "fail": True})
         assert rs.current_guild.get() == OTHER_GUILD
     assert seen == [None, GUILD]
+
+
+# ------------------------------------------------------------- slash commands
+
+
+@pytest.mark.asyncio
+async def test_the_commands_are_registered_once(monkeypatch):
+    await _ready(monkeypatch, command_sync=None)
+    m.register_commands.assert_awaited_once()
+    await _ready(monkeypatch, command_sync=MagicMock())    # the gateway came back
+    m.register_commands.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_request_button_works_after_a_restart(monkeypatch):
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "0")
+    monkeypatch.setenv("SKILLS_ENABLED", "0")
+    await _ready(monkeypatch)
+    added = [c.args[0] for c in m.client.add_dynamic_items.call_args_list]
+    assert m.feature_commands.RequestButton in added
+
+
+@pytest.mark.asyncio
+async def test_a_changed_feature_switch_asks_for_a_command_sync(monkeypatch, redis):
+    command_sync = MagicMock()
+    monkeypatch.setattr(m, "client", SimpleNamespace(command_sync=command_sync))
+    m.register_settings_hooks()
+    sync = await settings_sync.start()
+    await _change(redis, sync, {"SKILLS_ENABLED": "0"})
+    command_sync.request.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_shutting_down_cancels_a_waiting_command_sync(quiet_shutdown):
+    bot = _bot()
+    task = asyncio.get_running_loop().create_task(asyncio.sleep(60))
+    bot.command_sync = SimpleNamespace(task=task)
+    await bot._shut_down()
+    assert task.cancelled()

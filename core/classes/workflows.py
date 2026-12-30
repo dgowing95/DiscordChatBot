@@ -2169,6 +2169,14 @@ async def on_button(interaction: discord.Interaction, workflow_id: str, action: 
         return
     pending = wf.approval is not None and not wf.approval.done()
     if action == "approve" and pending and wf.state == wp.AWAITING_APPROVAL:
+        # Read now, not the job's pinned limits: switched off since the plan
+        # was made means it does not start. The plan waits on, so it can
+        # still be cancelled, or approved if switched on again.
+        if not wp.enabled(runtime_settings.env(wf.guild_id)):
+            await cards.reply(interaction, K.heads_up(
+                "🔌 Switched off", "Big jobs are switched off on this server, "
+                "so this plan can't be approved."))
+            return
         await interaction.response.defer()
         # The defer is a round trip: a message or Cancel may have answered it.
         if not wf.approval.done():

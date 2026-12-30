@@ -142,3 +142,13 @@ def test_what_the_chart_did_not_install_cannot_be_asked_for(monkeypatch, key):
 def test_the_picture_switch_reads_as_its_own_parser_does(monkeypatch, raw):
     monkeypatch.setenv("IMAGE_GEN_ENABLED", raw)
     assert fr.is_on("image") is image_generation_enabled()
+
+
+@pytest.mark.asyncio
+async def test_long_texts_are_cut_when_a_request_is_read():
+    redis = HashRedis()
+    record = {**GOOD, "state": "approved", "decided_at": NOW,
+              "by": "1" * 100_000, "by_name": "x" * 100_000, "decided_by": "2" * 100_000}
+    await redis.hset(KEY, f"{GUILD}:skills", json.dumps(record))
+    got = await fr.get(redis, INSTANCE, GUILD, "skills")
+    assert (len(got.by), len(got.by_name), len(got.decided_by)) == (fr.ID_MAX, fr.NAME_MAX, fr.ID_MAX)

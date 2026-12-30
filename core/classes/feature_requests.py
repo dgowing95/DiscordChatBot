@@ -38,6 +38,7 @@ NOT_OPEN = "not_open"
 
 REFUSAL_DAYS = 7
 NAME_MAX = 100
+ID_MAX = 32             # a user id is at most 20 digits
 _TRIES = 8
 
 
@@ -95,9 +96,10 @@ def is_on(key: str, guild_id=None) -> bool:
     return _switch_on(key, runtime_settings.env(guild_id))
 
 
-def on_anywhere(key: str) -> bool:
-    """On globally, or for at least one server: its commands exist then."""
-    return runtime_settings.on_anywhere(lambda env: _switch_on(key, env))
+def on_anywhere(key: str, guild_ids=None) -> bool:
+    """On globally, or for at least one server: its commands exist then.
+    `guild_ids`: the servers the bot is in (runtime_settings.on_anywhere)."""
+    return runtime_settings.on_anywhere(lambda env: _switch_on(key, env), guild_ids)
 
 
 def can_request(key: str, guild_id) -> bool:
@@ -156,7 +158,8 @@ def _decode(field, raw) -> Request | None:
             and by.isascii() and by.isdigit() and _time(at)
             and (decided_at is None if state == OPEN else _time(decided_at))):
         return None
-    return Request(guild, feature, by, by_name[:NAME_MAX], float(at), state, decided_by,
+    return Request(guild, feature, by[:ID_MAX], by_name[:NAME_MAX], float(at), state,
+                   decided_by[:ID_MAX],
                    None if decided_at is None else float(decided_at))
 
 

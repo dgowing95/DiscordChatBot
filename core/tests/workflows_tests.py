@@ -24,7 +24,7 @@ from agents.usage import Usage
 from brain_tests import _Lease, _Session
 from workflow_store_tests import FakeRedis
 
-from classes import (brain, brain_result, llm_lanes, thread_inbox, token_usage, workflow_steering,
+from classes import (brain, brain_result, llm_lanes, runtime_settings, thread_inbox, token_usage, workflow_steering,
                      workflow_verify, workflows)
 from classes import workflow_policy as wp
 from classes.workflow_store import WorkflowStore
@@ -419,6 +419,28 @@ async def test_the_requester_approves_and_nobody_else_can(env):
     mine.response.defer.assert_awaited()
     await _finish(wf)
     assert wf.record["state"] == wp.DONE
+
+
+@pytest.mark.asyncio
+async def test_a_plan_is_not_approved_while_workflows_are_off_there(env, monkeypatch):
+    env.model = LaneModel([_plan_call(("s1", "researcher", [])), _report(call_id="a"),
+                           _report(call_id="f")])
+    wf, _ = await _start(env, approved=False)
+    await _until(lambda: wf.state == wp.AWAITING_APPROVAL and wf.approval is not None)
+    monkeypatch.setenv("WORKFLOW_ENABLED", "1")
+    runtime_settings.load({}, {wf.guild_id: {"WORKFLOW_ENABLED": "0"}})
+
+    refused, call = _press(wf, "approve")
+    await call
+    assert "switched off on this server" in replied_text(refused)
+    assert refused.response.send_message.await_args.kwargs["ephemeral"] is True
+    refused.response.defer.assert_not_awaited()
+    assert wf.state == wp.AWAITING_APPROVAL and not wf.approval.done()
+
+    _, call = _press(wf, "cancel")
+    await call
+    await _finish(wf)
+    assert wf.record["state"] == wp.CANCELLED and wf.results == {}
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,11 @@
 """Keeps the one command tree in step with the feature switches
 (docs/admin-plan.md, 4.7): a feature's slash commands exist while it is on
-anywhere (feature_requests.on_anywhere).
+in any server the bot is in. main._command_groups says when each is wanted
+(/voice is the exception: it stays while the chart has voice).
 
-The tree changes only right before a sync, so until Discord has heard of a
-removal the command is still there to answer "switched off". Syncs are
+The tree changes only right before a sync. A removed command is off the tree
+while Discord still lists it (until the sync gets through, which can take
+long); feature_commands.refusal_check answers those by name. Syncs are
 batched, at most one a minute, since Discord limits how often commands may be
 created: a change that arrives while one is waiting or running is picked up by
 the same task. A failed sync is tried again a minute later, a few times, then
@@ -65,8 +67,8 @@ class CommandSync:
         try:
             synced = await self.tree.sync()
         except Exception:
-            # Discord still lists what was removed: it goes back on the tree,
-            # to answer "switched off" until a sync gets through.
+            # Discord still lists what was removed: it goes back on the tree
+            # until a sync gets through.
             for i in sorted(before - self._present):
                 self.groups[i].add(self.tree)
                 self._present.add(i)

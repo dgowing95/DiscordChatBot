@@ -377,12 +377,29 @@ _FEATURE_COMMANDS = {
 }
 
 
+def _voice_installed() -> bool:
+    # What the chart installed (the real environment), not the stored switch.
+    return voice_settings(os.environ)["enabled"]
+
+
+def _on_in_some_server(key: str) -> bool:
+    # Only servers the bot is in: an override left behind by one it has left
+    # must not keep the commands listed everywhere.
+    return feature_requests.on_anywhere(key, {guild.id for guild in client.guilds})
+
+
 def _command_groups() -> list:
     groups = []
     for key, add in _FEATURE_COMMANDS.items():
         feature = feature_requests.FEATURES[key]
-        groups.append(CommandGroup(
-            feature.commands, lambda key=key: feature_requests.on_anywhere(key), add))
+        if key == "voice":
+            # Never taken off by the stored switch: a call may be running when
+            # voice is switched off, and /voice leave has to end it.
+            # refusal_check refuses the rest of the group meanwhile.
+            wanted = _voice_installed
+        else:
+            wanted = lambda key=key: _on_in_some_server(key)
+        groups.append(CommandGroup(feature.commands, wanted, add))
     return groups
 
 
@@ -533,18 +550,28 @@ async def on_ready():
     
 
 
+async def _servers_changed() -> None:
+    """A server's own switches count only while the bot is in it, so joining or
+    leaving one can add or remove commands. Only with the dashboard on: without
+    it no server has switches of its own."""
+    if runtime_settings.dashboard_enabled():
+        await sync_commands()
+
+
 # The servers' names for the dashboard. Nothing to do while it is off
 # (client.admin_status is only set when it is on).
 @client.event
 async def on_guild_join(guild):
     if client.admin_status is not None:
         await client.admin_status.set_guild(guild)
+    await _servers_changed()
 
 
 @client.event
 async def on_guild_remove(guild):
     if client.admin_status is not None:
         await client.admin_status.remove_guild(guild.id)
+    await _servers_changed()
 
 
 @client.event
