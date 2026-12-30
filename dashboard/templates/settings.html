@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-header">
+  <h1 class="page-title">{{ title }}</h1>
+  <div class="page-actions"><a class="button" href="/settings/export">Export</a></div>
+  <p class="page-lead">Limits and switches for the whole bot. A saved value wins over the chart's.</p>
+</header>
+
+{% for kind, text in notices %}<div class="notice {{ kind }}" role="alert">{{ text }}</div>{% endfor %}
+{% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
+{% if guard_off %}<div class="notice notice-warn">The content guard is off: web searches, links and picture requests are not checked.</div>{% endif %}
+
+{% include "partials/chart_changes.html" %}
+
+<nav class="filters" aria-label="Show">
+  {% for label, href, current in filters %}
+  <a href="{{ href }}"{% if current %} aria-current="true" class="filter-current"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<form class="inline-form filters" method="get" action="/settings" role="search">
+  {% if wanted %}<input type="hidden" name="filter" value="{{ wanted }}">{% endif %}
+  <label class="visually-hidden" for="settings-search">Search settings</label>
+  <input id="settings-search" type="search" name="q" value="{{ query }}" placeholder="Search by name">
+  <button type="submit" class="button">Search</button>
+</form>
+
+{% for group, items in groups.items() %}
+<h2>{{ group }}</h2>
+<div class="card settings">
+  {% for item in items %}
+  {% include "partials/setting_row.html" %}
+  {% endfor %}
+</div>
+{% else %}
+<p class="empty">No setting matches. <a href="/settings">Show all of them</a>.</p>
+{% endfor %}
+
+<datalist id="timezones">
+  {% for zone in ("UTC", "Europe/London", "Europe/Paris", "Europe/Berlin", "America/New_York", "America/Chicago", "America/Los_Angeles", "Asia/Kolkata", "Asia/Tokyo", "Australia/Sydney") %}
+  <option value="{{ zone }}"></option>
+  {% endfor %}
+</datalist>
+
+<section class="card">
+  <h2 class="card-title">Import</h2>
+  <p>Choose a file made with Export, or paste it. You see what would change before anything does.</p>
+  <form method="post" action="/settings/import" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label class="field-label" for="import-file">File</label>
+      <input id="import-file" type="file" name="file" accept="application/json,.json">
+    </div>
+    <div class="field">
+      <label class="field-label" for="import-data">Or paste the text</label>
+      <textarea id="import-data" name="data"></textarea>
+    </div>
+    <button type="submit" class="button">Show what would change</button>
+  </form>
+</section>
+{% endblock %}

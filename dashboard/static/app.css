@@ -312,3 +312,21 @@ textarea { width: 100%; min-height: 6rem; }
   .setting-control, .setting-actions { justify-content: flex-start; }
   .account-name { display: none; }
 }
+
+/* Blocked users */
+.blocked-who { flex: 1 1 16rem; min-width: 0; }
+.blocked-who p { margin: 0; }
+.blocked-name { font-weight: 600; margin-right: 0.5rem; }
+.blocked-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+.blocked-note-form { margin-top: 0.5rem; }
+.blocked-wide { width: 100%; min-width: 14rem; }
+.blocked-raw { white-space: pre-wrap; }
+
+/* Global settings */
+.setting-help { display: block; color: var(--muted); font-size: 0.85rem; }
+.setting-switch { display: inline-flex; gap: 0.75rem; }
+.setting-control form { margin: 0; }
+.filter-current { font-weight: 700; text-decoration: none; }
+
+/* Overview */
+.overview-details { margin: 0 0 0.75rem; padding-left: 1.25rem; }

@@ -1,0 +1,5 @@
+{% if state == "name" %}<span class="blocked-name">{{ name }}</span>
+{% elif state == "unknown" %}<span class="blocked-name muted">Unknown user</span>
+{% elif state == "unavailable" %}<span class="blocked-name muted">{{ user_id }} (name unavailable)</span>
+{% else %}<span class="blocked-name muted" hx-get="/blocked/{{ user_id }}/name" hx-trigger="load delay:2s" hx-swap="outerHTML">Looking up the name&hellip;</span>
+{% endif %}
