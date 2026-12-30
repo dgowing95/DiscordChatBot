@@ -72,6 +72,9 @@ SPEECH_URL = os.environ.get("E2E_SPEECH_URL", "http://127.0.0.1:8002").rstrip("/
 DASHBOARD_URL = os.environ.get("E2E_DASHBOARD_URL", "http://127.0.0.1:8010").rstrip("/")
 # "e2e" is core's and the dashboard's WORKSPACE_INSTANCE in start_stack.sh.
 SETTINGS_KEY = "dcb:settings:v1:e2e:global"
+# restart_core.sh writes this line to core.log before it starts core again.
+RESTART_MARKER = "=== core restarted with the dashboard on ==="
+RESTART_SCRIPT = Path(__file__).parent / "restart_core.sh"
 
 
 # What a card is, from its container's id (core/classes/card_kit.py KIND_IDS).
@@ -508,9 +511,33 @@ class Run:
                 raise CheckFailed(f"signed out, /settings answered {response.status} {target!r}")
         return f"redirects to {target}"
 
+    async def restart_with_dashboard(self):
+        """Every check before this ran with the dashboard off, which is how a
+        bot runs unless the chart switches it on. The check after it needs core
+        to load stored settings, so core starts again with DASHBOARD_ENABLED=1."""
+        process = await asyncio.create_subprocess_exec(
+            "bash", str(RESTART_SCRIPT), stdin=asyncio.subprocess.DEVNULL)
+        try:
+            code = await asyncio.wait_for(process.wait(), 240)
+        except asyncio.TimeoutError:
+            process.kill()
+            raise CheckFailed("restart_core.sh did not finish in 240 s")
+        if code:
+            raise CheckFailed(f"restart_core.sh exited {code}")
+
+        def logged_in() -> bool:
+            log = after_restart()
+            if "Logged in as" in log:
+                return True
+            if "Traceback (most recent call last)" in log:
+                raise CheckFailed("core crashed after the restart:\n" + log[-1500:])
+            return False
+        await wait_until(logged_in, READY_TIMEOUT, "core to log in again")
+        return "core runs with DASHBOARD_ENABLED=1"
+
     async def dashboard_save(self):
         """Sign in with the dev login, save a setting through the page and see
-        core load it. Late: core runs with the new value from then on."""
+        core load it. Last: core was restarted with the dashboard on for it."""
         name = "DOUBLE_REPLY_CHANCE"
         async with self.session.get(f"{DASHBOARD_URL}/login", allow_redirects=False) as response:
             morsel = response.cookies.get("dcb_session")
@@ -542,11 +569,25 @@ class Run:
         return f"{name} {current!r} -> {value!r}"
 
     async def clean_log(self):
-        log = core_log()
-        if "Traceback (most recent call last)" in log:
-            start = log.index("Traceback (most recent call last)")
-            raise CheckFailed("core.log has a traceback:\n" + log[max(0, start - 300):start + 1200])
-        return ""
+        return _no_traceback(core_log().split(RESTART_MARKER)[0])
+
+    async def clean_log_after_restart(self):
+        """From the restart on: what core logs while it shuts down for the
+        restart is in neither check, since a task cancelled there may log one."""
+        return _no_traceback(after_restart())
+
+
+def after_restart() -> str:
+    """core.log from the restart on; empty before it."""
+    parts = core_log().split(RESTART_MARKER)
+    return parts[-1] if len(parts) > 1 else ""
+
+
+def _no_traceback(log: str) -> str:
+    if "Traceback (most recent call last)" in log:
+        start = log.index("Traceback (most recent call last)")
+        raise CheckFailed("core.log has a traceback:\n" + log[max(0, start - 300):start + 1200])
+    return ""
 
 
 async def _gt(value, than) -> bool:
@@ -617,8 +658,11 @@ async def main() -> int:
             await run.case("image", run.image)
             if voice_channel_id:
                 await run.case("voice call", run.voice)
-            await run.case("dashboard setting", run.dashboard_save)
             await run.case("no tracebacks", run.clean_log)
+            # Everything above ran with the dashboard off. From here it is on.
+            await run.case("restart with the dashboard on", run.restart_with_dashboard)
+            await run.case("dashboard setting", run.dashboard_save)
+            await run.case("no tracebacks after the restart", run.clean_log_after_restart)
         finally:
             await run.teardown()
     write_summary(run.results)

@@ -9,7 +9,8 @@ CI"); this file covers how it runs.
 |---|---|
 | `start_stack.sh` | Starts Redis, the speech service, the voice sidecar, the admin dashboard, core and (in CI, always) a CPU image service with a tiny model, all from the checked-out source. Core's server workspaces run on the runner's own Docker (labelled `dcb.instance=e2e`). Logs go to `e2e/logs/`. |
 | `run_checks.py` | Talks to the bot through a webhook in a private test server and checks the replies through Discord's REST API. |
-| `stop_stack.sh` | Stops everything `start_stack.sh` started. |
+| `restart_core.sh` | Stops core and starts it again with `DASHBOARD_ENABLED=1`, for the last check. Run by `run_checks.py`. |
+| `stop_stack.sh` | Stops everything `start_stack.sh` and `restart_core.sh` started. |
 
 ## What is checked
 
@@ -29,14 +30,19 @@ Structure, never wording:
 | voice call | `!voice_join` joins the voice channel (Discord shows it), the greeting is spoken, a spoken question is answered aloud, and "leave" ends the call |
 | dashboard up | The admin dashboard answers `/healthz` |
 | dashboard signed out | `GET /settings` with no session redirects to `/login` |
+| no tracebacks | core's log has no Python traceback, up to the restart |
+| restart with the dashboard on | `restart_core.sh` stops core and starts it again with `DASHBOARD_ENABLED=1`; it logs in again |
 | dashboard setting | Signed in with the dev login, saving `DOUBLE_REPLY_CHANCE` on the settings page changes it in Redis, and core logs `Settings changed: DOUBLE_REPLY_CHANCE` within 20 seconds |
-| no tracebacks | core's log has no Python traceback |
+| no tracebacks after the restart | core's log has no Python traceback from the restart on |
 
-**The dashboard is on for the whole run.** `start_stack.sh` gives core
-`DASHBOARD_ENABLED=1`, so every check runs with core taking its settings from
-Redis. Redis has a password made for each run (`.e2e/redis-password`), so core
-and the dashboard sign in to it as they would on a real install. The path with the dashboard off, which is how a bot without the
-dashboard runs, is covered by the unit tests only. The checks sign in with
+**The dashboard is off for every check but the last.** A bot runs with the
+dashboard off unless the chart switches it on, so that is how core is started
+and how the chat, tool, workflow, picture and voice checks run. Core is then
+started again with `DASHBOARD_ENABLED=1` for the one check that saves a setting
+through the dashboard. So the checks above do not run with stored settings on:
+that path has the unit tests and this one check. Redis has a password made for
+each run (`.e2e/redis-password`), so core and the dashboard sign in to it as
+they would on a real install. The checks sign in with
 `DASHBOARD_DEV_LOGIN` (a made-up id on `127.0.0.1`), so they need no secret;
 the Discord login itself is not checked here.
 

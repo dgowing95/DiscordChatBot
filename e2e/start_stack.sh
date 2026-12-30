@@ -151,8 +151,10 @@ fi
   # outlast the whole voice case.
   export DISCORD_TOKEN="$DISCORD_TOKEN_VALUE"
   export REDIS_HOST=127.0.0.1 REDIS_PASSWORD="$REDIS_PASSWORD_VALUE"
-  # Core loads stored settings, so a save in the dashboard reaches it.
-  export DASHBOARD_ENABLED=1
+  # No DASHBOARD_ENABLED: the checks run with the dashboard off, which is how
+  # a bot runs unless the chart switches it on. restart_core.sh starts core
+  # again with it on for the one check that saves a setting.
+  unset DASHBOARD_ENABLED
   # Settings v3 renamed or removed make core refuse to start
   # (classes/settings_check.py), so none may leak in from the runner's
   # environment. The list comes from core itself, so it never drifts.
@@ -186,6 +188,9 @@ fi
   export VOICE_ENABLED=1 VOICE_DEV_INJECT=1 VOICE_DEBUG=1 VOICE_IDLE_LEAVE_SECONDS=1800
   export VOICE_BRIDGE_URL=ws://127.0.0.1:8765 VOICE_BRIDGE_TOKEN="$BRIDGE_TOKEN"
   export SPEECH_URL=http://127.0.0.1:8002
+  # For restart_core.sh: this environment, credentials included, so only its
+  # owner may read it. stop_stack.sh deletes it.
+  (umask 077; export -p > "$WORK/core-env")
   start core "$ROOT/core" "$WORK/core/bin/python" -W ignore -u main.py
 )
 echo "Stack started; logs in $LOGS"

@@ -220,8 +220,12 @@ Differences from the plan:
   shown, and the first change starts from it.
 - **Also fixed in the chart**: a whole number of a million or more in a values file was rendered
   in exponent form (`"2e+06"`), which core's parsers refuse.
-- **E2E now runs with stored settings on** (`DASHBOARD_ENABLED=1`, a Redis password), so the
-  dashboard-off path production runs by default is covered by the unit tests only.
+- **E2E runs with the dashboard off, then on**: every existing check runs as before (the mode
+  production is in until its chart switches the dashboard on, and the one Dependabot's
+  auto-merged updates deploy into), with a Redis password; then core is restarted with
+  `DASHBOARD_ENABLED=1` for the one check that saves a setting. Chat, tools and workflows with
+  stored settings on are covered by the unit tests and the hand checks below. When production
+  switches the dashboard on, the two should be turned around (`e2e/start_stack.sh`).
 
 Notes for later phases:
 
