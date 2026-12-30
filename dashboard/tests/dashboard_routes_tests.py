@@ -101,7 +101,7 @@ def test_the_docs_pages_are_off(client):
 
 @pytest.mark.parametrize("path, title", [("/", "Overview"), ("/settings", "Global settings"),
                                          ("/blocked", "Blocked users"), ("/servers", "Servers"),
-                                         ("/requests", "Requests")])
+                                         ("/requests", "Requests"), ("/running", "Running work")])
 def test_the_menu_pages(client, path, title):
     page = client.get(path)
     assert page.status_code == 200
@@ -138,7 +138,7 @@ def test_what_the_bot_wrote_is_shown_as_text(client, fake_redis, clock):
 ])
 def test_a_bad_core_value_reads_as_not_reporting(client, fake_redis, core):
     asyncio.run(fake_redis.set("dcb:admin:v1:test:core", core))
-    for path in ("/", "/blocked", "/bot-state"):
+    for path in ("/", "/blocked", "/bot-state", "/running"):
         reply = client.get(path)
         assert reply.status_code == 200 and "The bot has not reported in." in reply.text
 

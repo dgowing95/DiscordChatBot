@@ -453,3 +453,8 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 .request-who p { margin: 0; }
 .request-who .badge { margin-left: 0.5rem; }
 .request-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+
+/* Running work */
+.running-what { flex: 1 1 16rem; min-width: 0; }
+.running-what p { margin: 0; }
+.running-server { font-weight: 600; margin-right: 0.5rem; }

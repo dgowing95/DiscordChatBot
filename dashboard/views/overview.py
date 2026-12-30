@@ -1,7 +1,7 @@
 """The Overview page (docs/admin-plan.md, 6.3): the bot's state, what needs
-attention and what changed lately. It changes nothing.
+attention, the running work and what changed lately. It changes nothing.
 
-Running work and schedules are left out until the phases that publish them.
+Schedules are left out until the phase that shows them.
 
 **Nothing old is shown as live.** Core's state expires 30 seconds after core
 stops writing it, so the numbers, and the servers' list that outlives it, are
@@ -10,7 +10,6 @@ only drawn while that key is there.
 Everything read from Redis is untrusted: a wrong shape is skipped, never an
 error page, and all of it reaches the template as plain text.
 """
-import math
 import re
 from datetime import datetime, timezone
 
@@ -19,9 +18,11 @@ from redis.exceptions import ResponseError
 
 from classes import admin_protocol, config_manager, feature_requests, settings_registry as registry
 
-from dashboard import chat_store, config, redis_store, settings_store
+from dashboard import chat_store, config, published, redis_store, settings_store
 from dashboard.app import render
 from dashboard.auth import User, require
+from dashboard.published import number as _number
+from dashboard.views import running
 from dashboard.views.requests_page import open_requests
 
 router = APIRouter()
@@ -33,12 +34,6 @@ REASON_SHOWN = 200
 
 
 # --- small helpers -----------------------------------------------------------------
-def _number(value) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return int(value) if math.isfinite(value) else None
-
-
 def _cut(value, length: int = VALUE_SHOWN) -> str:
     text = str(value)
     return text if len(text) <= length else text[:length] + "..."
@@ -72,18 +67,6 @@ def _label(name: str) -> str:
 
 
 # --- what core published -----------------------------------------------------------
-async def _servers() -> dict:
-    """Server id (text) -> {"name", "members"}."""
-    stored = await redis_store.redis().hgetall(redis_store.key(admin_protocol.GUILDS))
-    servers = {}
-    for guild_id, text in stored.items():
-        entry = admin_protocol.load(text)
-        if entry is not None:
-            servers[guild_id] = {"name": str(entry.get("name") or guild_id),
-                                 "members": _number(entry.get("members"))}
-    return servers
-
-
 def _tiles(core: dict) -> list:
     """(value, label) for each number core reports in a shape we know."""
     tiles = []
@@ -234,6 +217,17 @@ def _block_list(old: str, new: str) -> str:
     return "; ".join(parts)
 
 
+# A press of Cancel on Running work, by what it came to (views/running.py).
+_CANCEL_WORDS = {
+    "stopped": "stopped {}",
+    "posting": "tried to stop {}, which was already posting its files",
+    "finished": "tried to stop {} that had already finished",
+    "no answer": "tried to stop {}; the bot did not answer",
+    "failed": "tried to stop {}; the bot could not",
+    "not sent": "tried to stop {} while the bot was not reporting",
+}
+
+
 def _what(entry: dict) -> str:
     """One audit entry in plain words. Unknown actions keep their own name."""
     action, target = str(entry.get("action", "")), str(entry.get("target", ""))
@@ -245,6 +239,9 @@ def _what(entry: dict) -> str:
         return "signed in"
     if action == "sign-out":
         return "signed out"
+    if action in ("brain.cancel", "workflow.cancel"):
+        work = "a brain call" if action == "brain.cancel" else "a workflow"
+        return _CANCEL_WORDS.get(new, "tried to stop {}").format(work)
     if target == "BLOCKED_USER_IDS" and action in ("settings.save", "settings.use_chart",
                                                    "settings.apply_chart", "settings.import"):
         difference = _block_list(old, new)
@@ -303,7 +300,7 @@ async def _changes(servers: dict) -> list:
 async def _overview(request: Request) -> dict:
     core = await redis_store.get_json(redis_store.key(admin_protocol.CORE))
     stored = await settings_store.read()
-    servers = await _servers()
+    servers = await published.servers()
     never = core is None and not stored.globals and not stored.chart
     listed = sorted(servers.values(), key=lambda server: server["name"].casefold())
     live = None
@@ -315,6 +312,7 @@ async def _overview(request: Request) -> dict:
             "started": started,
             "heard": None if heard is None else max(0, int(redis_store.now() - heard)),
             "tiles": _tiles(core),
+            "running": running.summary(await published.runs()),
             "servers": listed[:SERVERS_SHOWN],
             "more": max(0, len(listed) - SERVERS_SHOWN),
         }

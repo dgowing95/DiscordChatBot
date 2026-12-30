@@ -42,6 +42,16 @@
   </section>
 
   <section class="card">
+    <h2 class="card-title">Running now</h2>
+    {% if live.running %}
+    <p>{{ live.running.text }}.{% if live.running.longest %} The longest has been running for {{ live.running.longest }}.{% endif %}</p>
+    {% else %}
+    <p>Nothing is running.</p>
+    {% endif %}
+    <p><a id="overview-running" href="/running">Show running work</a></p>
+  </section>
+
+  <section class="card">
     <h2 class="card-title">Right now</h2>
     <div class="stats">
       {% for tile in live.tiles %}

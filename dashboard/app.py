@@ -47,8 +47,8 @@ HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")
 
 # (path, label) for the left menu. Later phases add their pages here.
-MENU = (("/", "Overview"), ("/servers", "Servers"), ("/settings", "Global settings"),
-        ("/blocked", "Blocked users"), ("/requests", "Requests"))
+MENU = (("/", "Overview"), ("/servers", "Servers"), ("/running", "Running work"),
+        ("/settings", "Global settings"), ("/blocked", "Blocked users"), ("/requests", "Requests"))
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
        "img-src 'self' https://cdn.discordapp.com; connect-src 'self'; "

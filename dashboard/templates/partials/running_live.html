@@ -1,0 +1,45 @@
+<div id="running-live" hx-get="/running/live" hx-trigger="every 5s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if stale %}
+  <div class="notice notice-warn"><p>The bot has not reported in, so this list is out of date and nothing can be cancelled from here.</p></div>
+  {% endif %}
+  {% if rows %}
+  <div class="card">
+    <ul class="items">
+      {% for row in rows %}
+      <li>
+        <div class="running-what">
+          <p>
+            <span class="running-server">{{ row.server }}</span>
+            {% if row.channel %}<span class="muted mono">#{{ row.channel }}</span>{% endif %}
+            <span class="badge state-{{ row.colour }}">{{ row.state }}</span>
+          </p>
+          {% if row.request %}<p>{{ row.request }}</p>{% endif %}
+          {% if row.status %}<p class="muted">{{ row.status }}</p>{% endif %}
+          <p class="muted">{{ row.kind }} &middot; asked by {{ row.who }}
+            {% if stale and row.started %}&middot; started {{ row.started }}{% elif not stale and row.age %}&middot; <span title="{{ row.started }}">running for {{ row.age }}</span>{% endif %}
+            &middot; {{ row.turns }} &middot; {{ row.tokens }}</p>
+        </div>
+        {% if row.cancel %}
+        {# hx-preserve: the list's redrawing leaves an open box as it is. #}
+        <details class="confirm" id="cancel-{{ row.id }}" hx-preserve="true">
+          <summary class="button button-danger" id="cancel-open-{{ row.id }}">Cancel</summary>
+          <div class="confirm-body">
+            <p>Stop this work in {{ row.server }}? The work stops. What it made so far is posted, and the server sees that an admin stopped it.</p>
+            <form method="post" action="/running/{{ row.id }}/cancel" hx-post="/running/{{ row.id }}/cancel" hx-target="#running-notice" hx-swap="innerHTML" hx-disabled-elt="find button">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="button button-danger" id="cancel-yes-{{ row.id }}">Yes, stop it</button>
+              <span class="htmx-indicator muted">Stopping&hellip;</span>
+            </form>
+          </div>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% elif stale %}
+  <p class="empty">No running work was on record.</p>
+  {% else %}
+  <p class="empty">Nothing is running.</p>
+  {% endif %}
+</div>
