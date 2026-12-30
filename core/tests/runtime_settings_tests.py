@@ -195,3 +195,22 @@ def test_a_server_key_with_digits_int_refuses_is_not_a_server():
     assert rs.guild_of_key(rs.guild_key("i", 42)) == 42
     assert rs.guild_of_key("dcb:settings:v1:i:guild:²") is None
     assert rs.guild_of_key("dcb:settings:v1:i:guild:٣٤") is None
+
+
+def test_on_anywhere_is_the_global_value_or_any_servers(monkeypatch):
+    on = lambda env: env.get("SKILLS_ENABLED", "1") == "1"
+    monkeypatch.setenv("SKILLS_ENABLED", "0")
+    assert not rs.on_anywhere(on)               # nothing loaded: os.environ
+    rs.load({}, {111: {"SKILLS_ENABLED": "1"}})
+    with rs.use_guild(222):
+        assert rs.on_anywhere(on)               # whichever server asks
+    rs.load({"SKILLS_ENABLED": "0"}, {111: {"SKILLS_ENABLED": "0"}})
+    assert not rs.on_anywhere(on)
+
+
+def test_installed_tells_a_stored_off_from_a_chart_without_it(monkeypatch):
+    monkeypatch.setenv("VOICE_ENABLED", "1")
+    rs.load({"VOICE_ENABLED": "0"})
+    assert rs.installed("VOICE_ENABLED") and rs.installed("SKILLS_ENABLED")
+    monkeypatch.setenv("VOICE_ENABLED", "0")
+    assert not rs.installed("VOICE_ENABLED")

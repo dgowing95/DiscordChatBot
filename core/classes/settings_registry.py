@@ -36,6 +36,7 @@ LIVE, NEW_WORK, NEXT_CALL, RESTART = "live", "new work", "next call", "restart"
 HOOK_BLOCKLIST = "blocklist"
 HOOK_LANES = "lanes"
 HOOK_QUEUE_WORKERS = "queue_workers"
+HOOK_COMMANDS = "commands"
 
 _TRUE, _FALSE = ("1", "true"), ("0", "false")
 # At most 18 digits: int() itself refuses a number of thousands of digits with
@@ -253,7 +254,8 @@ SETTINGS: tuple[Setting, ...] = (
     # Workflows and their helpers
     Setting("WORKFLOW_ENABLED", BOOL, SERVER, LIVE, "Workflows and their helpers", "Workflows on",
             "workflows.enabled",
-            help="Big jobs that run in their own thread, started by the bot or with /task."),
+            help="Big jobs that run in their own thread, started by the bot or with /task.",
+            hook=HOOK_COMMANDS),
     Setting("WORKFLOW_ASK_TIMEOUT", INT, SERVER, NEW_WORK, "Workflows and their helpers",
             "Seconds a question waits", "workflows.askTimeout",
             help="How long a question in a workflow's thread waits for the requester.", min=1),
@@ -286,7 +288,7 @@ SETTINGS: tuple[Setting, ...] = (
     # Schedules, rules and events
     Setting("AUTOMATIONS_ENABLED", BOOL, SERVER, LIVE, "Schedules, rules and events",
             "Schedules and rules on", "automations.enabled",
-            help="Saved entries are kept while this is off."),
+            help="Saved entries are kept while this is off.", hook=HOOK_COMMANDS),
     Setting("AUTOMATIONS_TIMEZONE", TIMEZONE, SERVER, LIVE, "Schedules, rules and events", "Timezone",
             "automations.timezone",
             help="An IANA name such as Europe/London, used for schedules, events and the time the bot is told."),
@@ -306,7 +308,8 @@ SETTINGS: tuple[Setting, ...] = (
             "events.enabled", help="Lets the bot create and change Discord events."),
     # Skills
     Setting("SKILLS_ENABLED", BOOL, SERVER, LIVE, "Skills", "Skills on", "skills.enabled",
-            help="Saved notes on how a recurring job was done; they are kept while this is off."),
+            help="Saved notes on how a recurring job was done; they are kept while this is off.",
+            hook=HOOK_COMMANDS),
     Setting("SKILLS_MAX_PER_GUILD", INT, SERVER, LIVE, "Skills", "Skills per server", "skills.maxPerGuild",
             min=0),
     Setting("SKILLS_INDEX_MAX", INT, SERVER, NEW_WORK, "Skills", "Skills named in a task", "skills.indexMax",
@@ -333,7 +336,7 @@ SETTINGS: tuple[Setting, ...] = (
     # Pictures
     Setting("IMAGE_GEN_ENABLED", BOOL, SERVER, LIVE, "Pictures", "Pictures on", "diffusion.enabled",
             help="Lets the bot draw pictures, when the chart installed the image service.", needs_chart=True,
-            default="1"),
+            default="1", hook=HOOK_COMMANDS),
     Setting("IMAGE_PROMPT_REWRITE_ENABLED", BOOL, GLOBAL, LIVE, "Pictures", "Rewrite the prompt",
             "diffusion.promptRewrite.enabled", help="Turns a request into a picture prompt before drawing."),
     Setting("IMAGE_REVIEW_ENABLED", BOOL, GLOBAL, LIVE, "Pictures", "Check each picture",
@@ -343,7 +346,8 @@ SETTINGS: tuple[Setting, ...] = (
             help="Tries again when something asked for is missing; 0 only checks.", min=0, max=2),
     # Voice
     Setting("VOICE_ENABLED", BOOL, SERVER, NEXT_CALL, "Voice", "Voice calls on", "voice.enabled",
-            help="Who may start a call, when the chart installed voice.", needs_chart=True, default="0"),
+            help="Who may start a call, when the chart installed voice.", needs_chart=True, default="0",
+            hook=HOOK_COMMANDS),
     Setting("VOICE_IDLE_LEAVE_SECONDS", INT, GLOBAL, NEXT_CALL, "Voice", "Seconds alone before leaving",
             "voice.idleLeaveSeconds", min=1),
     Setting("VOICE_FOLLOWUP_SECONDS", FLOAT, GLOBAL, NEXT_CALL, "Voice", "Seconds after the wake phrase",

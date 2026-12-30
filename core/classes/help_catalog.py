@@ -7,9 +7,9 @@ going stale, core/tests/help_catalog_tests.py fails when a brain tool
 only has ask_brain) or a slash command (main.register_commands) has no entry
 here. Adding a tool or command therefore means adding a line.
 
-Entries with `requires` are hidden when that feature is switched off for the
-deployment (IMAGE_GEN_ENABLED / EVENTS_ENABLED ...), so /help never offers
-something the bot cannot do.
+Entries with `requires` are hidden when that feature is switched off in the
+server asking (IMAGE_GEN_ENABLED / EVENTS_ENABLED ...), so /help never offers
+something the bot cannot do there.
 """
 from dataclasses import dataclass
 
@@ -20,6 +20,7 @@ VOICE = "voice"
 EVENTS = "events"
 SKILLS = "skills"
 WORKFLOWS = "workflows"
+DASHBOARD = "dashboard"
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,8 @@ ASK_ENTRIES = (
 COMMAND_ENTRIES = (
     HelpEntry("/help", "Show this list.", command="help"),
     HelpEntry("/whats_new", "See the new features in the current version.", command="whats_new"),
+    HelpEntry("/features", "See which features are on here, and ask for one that is off "
+              "(needs Manage Server).", command="features", requires=DASHBOARD),
     HelpEntry("/system", "Set my personality for this server.", command="system"),
     HelpEntry("/get_system", "Show my current personality.", command="get_system"),
     HelpEntry("/temperature", "How random my replies are (0 to 2).", command="temperature"),
@@ -129,6 +132,9 @@ def _shown(entry: HelpEntry, image_enabled: bool) -> bool:
     if entry.requires == VOICE:
         from classes.voice_policy import settings
         return settings()["enabled"]
+    if entry.requires == DASHBOARD:
+        from classes.runtime_settings import dashboard_enabled
+        return dashboard_enabled()
     return True
 
 

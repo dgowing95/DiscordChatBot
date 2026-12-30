@@ -336,6 +336,20 @@ def reset() -> None:
     _state = _State()
 
 
+def on_anywhere(reader) -> bool:
+    """Whether `reader(env)` is true globally or for any server with stored
+    overrides: a feature's commands and loops exist while it is on anywhere.
+    With nothing loaded this is reader(os.environ)."""
+    return bool(reader(env(None))) or any(reader(env(guild_id)) for guild_id in list(_state.guilds))
+
+
+def installed(name: str) -> bool:
+    """Whether the chart installed what `name` switches: always true for a
+    setting without `needs_chart`. Tells "stored off" from "not there"."""
+    setting = registry.MANAGED[name]
+    return not setting.needs_chart or _chart_on(setting, _base())
+
+
 def rev() -> int:
     """The `rev` counter of the last load."""
     return _state.rev

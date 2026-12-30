@@ -67,6 +67,7 @@ class FakeCommandTree:
 def test_every_slash_command_has_help(monkeypatch):
     m = _import_main()
     _all_on(monkeypatch)
+    monkeypatch.setenv("DASHBOARD_ENABLED", "1")    # /features exists only then
     trees = []
 
     def make_tree(*args, **kwargs):
