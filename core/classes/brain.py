@@ -63,6 +63,7 @@ from agents import (
 
 from classes import blocklist, brain_policy, brain_result, context_trim, llm_lanes, token_usage
 from classes.brain_result import BrainReport
+from classes.brain_slots import SlotLimiter
 from classes.laned_model import LanedModel
 from classes.llm_roles import BRAIN, SUBAGENT, role_config
 from classes.loop_guard import LoopGuard
@@ -765,30 +766,29 @@ async def run_brain(ctx: dict, request: str, files=None) -> BrainReport:
     return report_out
 
 
-_slots: asyncio.Semaphore | None = None
+_slots: SlotLimiter | None = None
 
 
-def _brain_slots() -> asyncio.Semaphore:
-    """BRAIN_MAX_CONCURRENT slots for the whole process, built on first use."""
+def _brain_slots() -> SlotLimiter:
+    """The slots for the whole process, built on first use. BRAIN_MAX_CONCURRENT
+    is read each time, so a change applies to the next call."""
     global _slots
     if _slots is None:
-        _slots = asyncio.Semaphore(brain_policy.max_concurrent())
+        _slots = SlotLimiter(lambda: brain_policy.max_concurrent())
     return _slots
 
 
-async def _take_slot() -> asyncio.Semaphore | None:
-    """Waits up to BRAIN_QUEUE_WAIT for a brain slot: the semaphore (held),
-    or None when every slot stayed busy."""
+async def _take_slot() -> SlotLimiter | None:
+    """Waits up to BRAIN_QUEUE_WAIT for a brain slot: the limiter (a slot
+    held), or None when every slot stayed busy."""
     from classes import metrics
     slots = _brain_slots()
     waited_from = time.monotonic()
-    try:
-        await asyncio.wait_for(slots.acquire(), brain_policy.queue_wait())
-    except asyncio.TimeoutError:
-        metrics.observe_brain_slot_wait(time.monotonic() - waited_from)
+    taken = await slots.acquire(brain_policy.queue_wait())
+    metrics.observe_brain_slot_wait(time.monotonic() - waited_from)
+    if not taken:
         logger.warning("Brain: every brain slot stayed busy; the call was refused")
         return None
-    metrics.observe_brain_slot_wait(time.monotonic() - waited_from)
     return slots
 
 
