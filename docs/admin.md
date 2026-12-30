@@ -86,7 +86,7 @@ starts.
 - A setting you changed in the dashboard keeps your value. When the chart's value for it changes
   later, the dashboard shows "chart changed" and lets you choose: **Apply** (take the chart's) or
   **Keep mine**.
-- **Use chart value** on any setting hands it back to the chart.
+- **Use chart value** on a setting hands it back to the chart.
 
 `values.yaml` marks every setting the dashboard manages. Everything else is changed in the chart,
 as before.
@@ -131,6 +131,8 @@ Every setting the dashboard manages, in groups, with its plain name, the variabl
 its current value comes from (set here and by whom, from the chart, or the bot's default).
 
 - **Save** changes one setting. A value outside its allowed range is refused with the reason.
+- A row shows the value the bot is running with, even when that is a chart value the dashboard
+  could not store itself (the row says so).
 - Each setting says **when a change applies**: at once, to work started after it, to the next voice
   call, or after a restart of core.
 - If someone else changed the same setting while you had the page open, your save is refused and
@@ -152,7 +154,8 @@ within seconds, and no restart is needed. Names are looked up by the bot and may
 appear.
 
 A block list that was edited by hand in Redis into something that is not a list of ids is never
-applied: the bot keeps the list it had, and the page shows what is stored and asks you to fix it.
+applied: the bot keeps the list it had. The page shows what is stored and offers no changes until
+it is fixed, by hand or by importing a settings file on the Global settings page.
 
 ## The record of changes
 

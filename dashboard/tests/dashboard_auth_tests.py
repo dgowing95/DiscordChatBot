@@ -246,3 +246,42 @@ def test_a_signed_out_htmx_request(anon):
         "HX-Request": "true", "HX-Current-URL": "https://bot-admin.example.com/blocked"})
     assert reply.status_code == 401
     assert reply.headers["hx-redirect"] == "/login?next=/blocked"
+
+
+@pytest.mark.parametrize("current", ["http://[", "https://[::1", "http://a]b/", "http://host:x/\u00ff"])
+def test_a_malformed_hx_current_url(anon, current):
+    reply = anon.get("/bot-state", headers={"HX-Request": "true",
+                                            "HX-Current-URL": current.encode("latin-1")})
+    assert reply.status_code == 401 and reply.headers["hx-redirect"].startswith("/login?next=/")
+
+
+def _broken(path, answer):
+    """Discord with one of the two endpoints answering badly."""
+    def handler(request):
+        if str(request.url) == path:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if str(request.url) == auth.TOKEN_URL:
+            return httpx2.Response(200, json={"access_token": "the-token"})
+        return httpx2.Response(200, json={"id": "123456789012345678"})
+    return handler
+
+
+@pytest.mark.parametrize("path, answer", [
+    (auth.ME_URL, httpx2.Response(500, json={})),
+    (auth.ME_URL, httpx2.Response(200, json={"username": "operator"})),
+    (auth.ME_URL, httpx2.Response(200, json={"id": "\u0661\u0662\u0663\u0664\u0665\u0666"})),
+    (auth.ME_URL, httpx2.Response(200, text="<html>")),
+    (auth.TOKEN_URL, httpx2.Response(200, text="not json")),
+    (auth.TOKEN_URL, httpx2.Response(200, json=["a list"])),
+    (auth.TOKEN_URL, httpx2.Response(200, json={})),
+    (auth.TOKEN_URL, httpx2.ConnectError("no network")),
+    (auth.ME_URL, httpx2.ReadTimeout("slow")),
+])
+def test_discord_answering_badly_is_a_plain_page(make_web, browser, fake_redis, path, answer):
+    transport = httpx2.MockTransport(_broken(path, answer))
+    client = browser(make_web(http=httpx2.AsyncClient(transport=transport)))
+    reply = _finish(client, _start(client)["state"])
+    assert reply.status_code == 502 and "Discord did not answer" in reply.text
+    assert not _sessions(fake_redis)

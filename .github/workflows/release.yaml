@@ -87,7 +87,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r core/requirements-dev.txt
+          pip install -r core/requirements-dev.txt -r dashboard/requirements.txt
       - name: Run tests
         run: pytest
 
@@ -272,7 +272,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
       # The same build as verify-artifacts.yaml's verify_dashboard_image: this
       # job first runs on a tag, and its failure would block the release.
-      # core/classes is a named context, never the repository root.
+      # core/ is a named context, never the repository root.
       - name: Build and push Dashboard docker image
         uses: docker/build-push-action@v7
         with:
@@ -280,7 +280,7 @@ jobs:
           build-args: APP_VERSION=${{ env.VERSION }}
           tags: ghcr.io/dgowing95/discordchatbot:dashboard-${{ env.VERSION }},ghcr.io/dgowing95/discordchatbot:dashboard-latest
           context: ./dashboard
-          build-contexts: classes=./core/classes
+          build-contexts: core=./core
           cache-from: type=registry,ref=ghcr.io/dgowing95/discordchatbot:dashboard-buildcache
           cache-to: type=registry,ref=ghcr.io/dgowing95/discordchatbot:dashboard-buildcache,mode=max
 

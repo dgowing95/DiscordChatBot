@@ -17,7 +17,7 @@ dependencies:
 
 ```bash
 python -m venv .venv
-python -m pip install -r core/requirements-dev.txt
+python -m pip install -r core/requirements-dev.txt -r dashboard/requirements.txt
 pytest
 ```
 

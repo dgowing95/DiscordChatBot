@@ -153,7 +153,7 @@ services:
     build:
       context: ./dashboard
       additional_contexts:
-        classes: ./core/classes
+        core: ./core
     volumes:
       - ./dashboard:/app/dashboard:ro
       - ./core/classes:/app/classes:ro

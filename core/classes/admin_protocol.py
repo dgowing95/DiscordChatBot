@@ -28,6 +28,9 @@ REFUSED = "refused"      # list: refused sign-ins, apart from the audit log
 CORE_INTERVAL_SECONDS = 10    # core writes its state this often
 CORE_TTL_SECONDS = 30         # and it expires after this: three missed writes
 COMMAND_MAX_AGE_SECONDS = 15  # an older command is dropped, never carried out late
+# How long core gives one command. The dashboard waits for the two together, so
+# that "did not answer" means the command can no longer run.
+HANDLER_TIMEOUT_SECONDS = 10
 RESULT_TTL_SECONDS = 300
 COMMANDS_MAXLEN = 1000
 AUDIT_MAXLEN = 10000
@@ -58,19 +61,20 @@ def rate_key(instance: str, kind: str, who: str) -> str:
 
 
 # --- commands -------------------------------------------------------------------
-_ID_RE = re.compile(r"^[1-9]\d{4,24}$")
-_COMMAND_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# [0-9] and fullmatch: \d takes other scripts' digits, and $ a trailing newline.
+_ID_RE = re.compile(r"[1-9][0-9]{4,24}")
+_COMMAND_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
 def is_command_id(text) -> bool:
     """Whether `text` can name a result key: it goes into a Redis key, so it
     is never taken from a stream entry unchecked."""
-    return isinstance(text, str) and bool(_COMMAND_ID_RE.match(text))
+    return isinstance(text, str) and bool(_COMMAND_ID_RE.fullmatch(text))
 
 
 def _user_lookup(args: dict) -> dict:
     user_id = str(args.get("user_id", ""))
-    if not _ID_RE.match(user_id):
+    if not _ID_RE.fullmatch(user_id):
         raise ValueError("user_id is not a Discord user id")
     return {"user_id": user_id}
 
@@ -94,13 +98,22 @@ def validate(kind: str, args) -> dict:
     return check(args)
 
 
+def _asker(by) -> str:
+    """Who asked: a Discord user id, or "" for nobody. Core logs it, so it is
+    never text of any length."""
+    by = str(by)
+    if by and not _ID_RE.fullmatch(by):
+        raise ValueError("by is not a Discord user id")
+    return by
+
+
 def command_fields(kind: str, args: dict, by: str, *, now: float | None = None) -> dict:
     """The stream entry for a command. Its `id` names the result key."""
     return {
         "id": uuid.uuid4().hex,
         "type": kind,
         "args": json.dumps(validate(kind, args)),
-        "by": str(by),
+        "by": _asker(by),
         "at": repr(time.time() if now is None else now),
     }
 
@@ -128,7 +141,7 @@ def parse_command(fields: dict, *, now: float | None = None) -> tuple[str, str, 
     except (ValueError, RecursionError):
         raise ValueError("arguments are not JSON") from None
     kind = str(fields.get("type", ""))
-    return command_id, kind, validate(kind, args), str(fields.get("by", ""))
+    return command_id, kind, validate(kind, args), _asker(fields.get("by", ""))
 
 
 def result(ok: bool, text: str, data: dict | None = None) -> str:
@@ -144,14 +157,24 @@ def user_entry(name: str, *, now: float | None = None) -> str:
     return json.dumps({"name": name, "at": time.time() if now is None else now})
 
 
+def _whole_number(text: str) -> int:
+    # Nothing either side stores is this long, and one of hundreds of digits
+    # raises OverflowError wherever it is treated as a float.
+    if len(text) > 20:
+        raise ValueError("a number too long to be real")
+    return int(text)
+
+
 def load(text, default=None):
     """One stored JSON object, or `default` when it is missing or not JSON:
-    what is in Redis is never trusted to parse."""
+    what is in Redis is never trusted to parse, or to be text a page can send
+    (JSON can spell half a surrogate pair, which UTF-8 cannot)."""
     if not text:
         return default
     try:
-        value = json.loads(text)
-    except ValueError:
+        value = json.loads(text, parse_int=_whole_number)
+        json.dumps(value, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):  # the second: nested thousands deep
         return default
     return value if isinstance(value, dict) else default
 

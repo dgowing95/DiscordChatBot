@@ -26,6 +26,8 @@ Environment:
                         and channel are read from the webhook itself
   E2E_VOICE_CHANNEL_ID  voice channel in the test server; empty skips voice
   E2E_LOG_DIR           where start_stack.sh writes the logs (e2e/logs)
+  REDIS_PASSWORD        used only when start_stack.sh left no password of its
+                        own in .e2e/redis-password
   E2E_METRICS_URL       core's /metrics (default http://127.0.0.1:9464/metrics)
   E2E_SPEECH_URL        the speech service (default http://127.0.0.1:8002)
   E2E_DASHBOARD_URL     the admin dashboard, as its DASHBOARD_BASE_URL has it
@@ -74,6 +76,15 @@ SETTINGS_KEY = "dcb:settings:v1:e2e:global"
 
 # What a card is, from its container's id (core/classes/card_kit.py KIND_IDS).
 CARD_KINDS = {0x0DCB0001: "notice", 0x0DCB0002: "announce", 0x0DCB0003: "card"}
+
+
+def redis_password() -> str | None:
+    """The one start_stack.sh made for this run, which wins over whatever the
+    caller's shell has for some other Redis."""
+    try:
+        return (Path(__file__).parent.parent / ".e2e" / "redis-password").read_text().strip()
+    except FileNotFoundError:
+        return os.environ.get("REDIS_PASSWORD") or None
 
 
 def card_kind(message: dict) -> str:
@@ -223,7 +234,8 @@ class Run:
         self.webhook_id = ""
         self.thread_id = ""
         self.last_trigger_id = ""
-        self.redis = redis.Redis(host="127.0.0.1", decode_responses=True)
+        self.redis = redis.Redis(host="127.0.0.1", password=redis_password(),
+                                 decode_responses=True)
 
     async def setup(self) -> None:
         def logged_in() -> bool:

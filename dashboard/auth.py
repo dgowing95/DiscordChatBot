@@ -15,6 +15,19 @@ avatar, and throws the token away. It sends `state` and PKCE (S256). The state
 is also set as a short cookie, so a sign-in only finishes in the browser that
 started it.
 
+**Rate limits** are there to bound what a stranger can make this service and
+Discord do, without letting them lock the operators out:
+
+- /login and /auth/callback count apart. A callback counts only after its state
+  checked out, so a junk one costs one Redis read at most and counts nothing.
+- A visitor gets a limit of their own (30) only when trusted proxies are set and
+  the address found is a public one that is not a proxy. IPv6 counts by its /64,
+  which is what one visitor is given.
+- Everyone else shares one high limit (6000): with no proxies set, or no usable
+  address forwarded, a low one would let any visitor use up everybody's. A state
+  is about 1 KB for 10 minutes, so this still bounds Redis.
+- Once Discord has said who it is, 10 per account.
+
 This module never imports dashboard.app: app imports it.
 """
 import base64
@@ -45,12 +58,12 @@ AVATAR_URL = "https://cdn.discordapp.com/avatars/{id}/{hash}.png?size=64"
 STATE_TTL_SECONDS = 600
 RATE_WINDOW_SECONDS = 300
 RATE_PER_ADDRESS = 30
-RATE_OVERALL = 600      # with no trusted proxies every visitor looks like the ingress
+RATE_OVERALL = 6000     # everyone without a counter of their own, together
 RATE_PER_ID = 10
 NEXT_MAX = 1000
 
 _AVATAR_RE = re.compile(r"(a_)?[0-9a-f]{32}")
-_ID_RE = re.compile(r"[1-9]\d{4,24}")
+_ID_RE = re.compile(r"[1-9][0-9]{4,24}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,100}")
 
 
@@ -82,7 +95,8 @@ class DiscordError(Exception):
 # --- who is asking ---------------------------------------------------------------
 def _address(text: str):
     try:
-        address = ipaddress.ip_address(text.strip())
+        # Without the "%zone" of an IPv6 address: it is any text, of any length.
+        address = ipaddress.ip_address(text.strip().split("%")[0])
     except ValueError:
         return None
     return getattr(address, "ipv4_mapped", None) or address
@@ -221,13 +235,25 @@ async def within_limit(kind: str, who: str, limit: int, window: int = RATE_WINDO
     return count <= limit
 
 
-async def sign_in_allowed(request: Request) -> bool:
-    """The limit on /login and /auth/callback. Per address only when trusted
-    proxies are set: otherwise every visitor looks like the ingress, and a low
-    limit would let one lock the operators out."""
-    if config.current().trusted_proxies:
-        return await within_limit("signin", client_ip(request), RATE_PER_ADDRESS)
-    return await within_limit("signin", "all", RATE_OVERALL)
+def _own_counter(request: Request) -> str | None:
+    """What a visitor with a limit of their own is counted as, or None."""
+    if not config.current().trusted_proxies:
+        return None
+    address = _address(client_ip(request))
+    if address is None or not address.is_global or _trusted(address):
+        return None
+    if address.version == 6:
+        return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+    return str(address)
+
+
+async def sign_in_allowed(request: Request, kind: str) -> bool:
+    """The limit on /login (kind "login") and on a callback whose state checked
+    out ("callback"): see the module's docstring."""
+    who = _own_counter(request)
+    if who is None:
+        return await within_limit(kind, "all", RATE_OVERALL)
+    return await within_limit(kind, who, RATE_PER_ADDRESS)
 
 
 # --- the Discord sign-in ------------------------------------------------------------

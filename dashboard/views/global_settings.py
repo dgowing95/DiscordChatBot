@@ -38,9 +38,13 @@ FILTERS = (("", "All"), ("changed", "Changed here"), ("differs", "Differs from c
 
 
 # --- what a row shows ----------------------------------------------------------
-def _shown(setting: registry.Setting, text: str | None) -> str:
+def _shown(setting: registry.Setting, text: str | None, *, as_core: bool = False) -> str:
+    """`as_core` for a text core reads unchecked (the chart's, a running one):
+    a switch then shows what its reader makes of it."""
     if text is None:
         return "not set"
+    if as_core and setting.kind == registry.BOOL:
+        return "On" if store.switch_on(setting.name, text) else "Off"
     if not text:
         return "empty"
     if setting.kind == registry.BOOL:
@@ -52,8 +56,8 @@ def _shown(setting: registry.Setting, text: str | None) -> str:
 
 
 def _guard_off(text: str | None) -> bool:
-    """Whether this value switches the guard off. No value is on."""
-    return bool(text) and registry.equal(GUARD, text, "0")
+    """Whether core would have the guard off with this value."""
+    return not store.switch_on(GUARD, text)
 
 
 async def _names(user: User, ids: set) -> dict:
@@ -122,12 +126,21 @@ class _Page:
         row = self.rows[name]
         setting = row.setting
         running = self.pending.get(name)
+        if typed is not None:
+            value = typed
+        elif setting.kind == registry.BOOL:
+            value = row.value
+        elif row.invalid:
+            value = row.stored
+        else:
+            # A box cannot hold a chart text the registry refuses.
+            value = "" if row.chart_refused else row.value
         item = {
             "row": row, "name": name, "setting": setting, "applies": APPLIES[setting.applies],
             "origin": _origin_text(row, self.names),
             "in_force": _shown(setting, row.value) if row.value else "Default",
-            "chart": _shown(setting, row.chart),
-            "value": typed if typed is not None else (row.stored if row.invalid else row.value),
+            "chart": _shown(setting, row.chart, as_core=True),
+            "value": value,
             "error": error, "locked": bool(self.locked),
             "installed": not setting.needs_chart or self.installed(name),
             "running": None, "needs_restart": name in self.pending,
@@ -136,7 +149,7 @@ class _Page:
             "use_chart_off": name == GUARD and _guard_off(row.chart) and not _guard_off(row.value),
         }
         if isinstance(running, dict):
-            item["running"] = _shown(setting, running.get("running"))
+            item["running"] = _shown(setting, running.get("running"), as_core=True)
         if setting.kind == registry.BOOL and item["value"]:
             try:
                 item["value"] = "1" if registry.parse(name, item["value"]) else "0"
@@ -165,7 +178,8 @@ class _Page:
 
     def chart_changes(self) -> list:
         return [{"name": row.setting.name, "label": row.setting.label, "stored": row.stored,
-                 "yours": _shown(row.setting, row.stored), "chart": _shown(row.setting, row.chart),
+                 "yours": _shown(row.setting, row.stored),
+                 "chart": _shown(row.setting, row.chart, as_core=True),
                  "guard_off": (row.setting.name == GUARD and _guard_off(row.chart)
                                and not _guard_off(row.value))}
                 for row in self.rows.values() if row.chart_changed]
@@ -190,10 +204,9 @@ def _page(request: Request, page: _Page, *, wanted: str = "", query: str = "", e
     for value, label in FILTERS:
         params = {key: text for key, text in (("filter", value), ("q", query)) if text}
         filters.append((label, "/settings" + (f"?{urlencode(params)}" if params else ""), value == wanted))
-    guard = page.rows[GUARD]
     return render(request, "settings.html", status_code=status_code, title="Global settings",
                   groups=groups, filters=filters, wanted=wanted, query=query, locked=page.locked,
-                  changes=page.chart_changes(), guard_off=_guard_off(guard.value), notices=notices or [])
+                  changes=page.chart_changes(), guard_off=store.guard_off(page.stored), notices=notices or [])
 
 
 @router.get("/settings")

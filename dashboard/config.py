@@ -43,6 +43,7 @@ class Config:
     version: str = "dev"
     instance: str = ""
     redis_host: str = ""
+    redis_has_password: bool = False  # the Overview warns when there is none
     problems: tuple = ()        # what load() could not read
 
     @property
@@ -107,9 +108,15 @@ def load(env=None) -> Config:
     proxies = []
     for entry in _text(env, "DASHBOARD_TRUSTED_PROXIES").replace(",", " ").split():
         try:
-            proxies.append(ipaddress.ip_network(entry, strict=False))
+            network = ipaddress.ip_network(entry, strict=False)
         except ValueError:
             problems.append(f"DASHBOARD_TRUSTED_PROXIES: {entry!r} is not a network like 10.0.0.0/8.")
+            continue
+        # With every address trusted, a visitor picks their own.
+        if network.prefixlen == 0:
+            problems.append(f"DASHBOARD_TRUSTED_PROXIES: {entry!r} trusts every address. "
+                            "Name only the network your proxy is in.")
+        proxies.append(network)
 
     return Config(
         base_url=_text(env, "DASHBOARD_BASE_URL").rstrip("/"),
@@ -123,6 +130,8 @@ def load(env=None) -> Config:
         version=_text(env, "APP_VERSION") or "dev",
         instance=workspace_lifecycle.instance(env),
         redis_host=_text(env, "REDIS_HOST"),
+        # Not stripped: the same rule as classes.redis_client, which sends it.
+        redis_has_password=bool(env.get("REDIS_PASSWORD")),
         problems=tuple(problems),
     )
 
@@ -142,6 +151,12 @@ def check(config: Config) -> None:
         raise ConfigError("DASHBOARD_BASE_URL must look like https://bot-admin.example.com.")
     if parts.path or parts.query or parts.fragment or "@" in parts.netloc:
         raise ConfigError("DASHBOARD_BASE_URL must be only the scheme, host and port: no path or login.")
+    # A browser writes these differently in `Origin` ([::1], xn--...), so every
+    # change would be refused.
+    if ":" in parts.hostname:
+        raise ConfigError("DASHBOARD_BASE_URL cannot be an IPv6 address. Use a host name.")
+    if not parts.netloc.isascii():
+        raise ConfigError("DASHBOARD_BASE_URL must be in plain letters: write the host in its xn-- form.")
     local = parts.hostname in LOCAL_HOSTS
     if parts.scheme != "https" and not local:
         raise ConfigError("DASHBOARD_BASE_URL must use https, unless it is a localhost address.")

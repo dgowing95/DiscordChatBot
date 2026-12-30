@@ -17,7 +17,13 @@ filled, so both are refused. Core fills it at every start with the chart's
 values, so a restart is the way out in both cases. The same rule refuses
 removing the last stored value, which core would read as the values being gone.
 
-Only global values are written. Servers' overrides are read for the Overview.
+Only global values are written. Servers' overrides are read only when asked
+for (`read(guilds=True)`): finding them scans Redis, and pages poll.
+
+**A row says what core runs with**, not what the registry would like it to.
+Core checks a stored value with the registry, but hands the chart's text to
+each setting's own reader unchecked, and those readers do not agree on what a
+switch's text means (`switch_on`).
 """
 import json
 import threading
@@ -77,7 +83,7 @@ class Stored:
     chart: dict            # name -> text, what core's environment has now
     notes: dict            # "<NAME>" or "blocked:<id>" -> {"text", "by", "at"}
     rev: int
-    guilds: dict           # server id -> {name: text}
+    guilds: dict | None    # server id -> {name: text}; None = not read
 
 
 @dataclass(frozen=True)
@@ -86,13 +92,15 @@ class Row:
     setting: registry.Setting
     stored: str | None
     chart: str | None
-    value: str             # what is in force globally ("" when only the code knows the default)
+    value: str             # what core runs with globally: "1"/"0" for a switch, else the
+                           # text its reader gets ("" when only the code knows the default)
     source: str            # "stored" | "chart" | "default"
     origin: dict | None
     differs_from_chart: bool
     chart_changed: bool
     invalid: str           # why the stored value is refused, "" when fine
     note: dict | None
+    chart_refused: str     # why the chart's value, in force, could not be stored; "" when fine
 
 
 @dataclass(frozen=True)
@@ -121,6 +129,68 @@ class BadImport(ValueError):
     """The file is not an export of settings at all."""
 
 
+# --- switches ----------------------------------------------------------------
+# What each switch's reader in core makes of a text. They differ on an empty
+# value and on words the registry would not store, and the chart may hold
+# either. The tests compare every rule here with core's own reader.
+_ON_WORDS = ("1", "true", "yes", "on")
+_OFF_WORDS = ("0", "false", "no", "off")
+
+
+def _unless_off(text: str) -> bool:
+    return text.strip().lower() not in _OFF_WORDS
+
+
+def _unless_off_or_blank(text: str) -> bool:
+    return bool(text.strip()) and _unless_off(text)
+
+
+def _only_on(text: str) -> bool:
+    return text.strip().lower() in _ON_WORDS
+
+
+def _blank_is(default: bool, rule):
+    return lambda text: rule(text) if text.strip() else default
+
+
+def _automation_rule(text: str) -> bool:
+    return text.lower() not in ("0", "false", "off")    # no strip, and "no" is on
+
+
+# name -> (on when unset, rule for a text)
+_SWITCHES = {
+    "CONTENT_GUARD_ENABLED": (True, _unless_off),
+    "AUTOMATIONS_ENABLED": (True, _automation_rule),
+    "EVENTS_ENABLED": (True, _automation_rule),
+    "IMAGE_GEN_ENABLED": (True, _unless_off_or_blank),
+    "IMAGE_PROMPT_REWRITE_ENABLED": (True, _unless_off_or_blank),
+    "IMAGE_REVIEW_ENABLED": (True, _unless_off_or_blank),
+    "RESEARCH_BRIEF_ENABLED": (True, _unless_off_or_blank),
+    "WHATS_NEW_ENABLED": (True, _unless_off_or_blank),
+    "SKILLS_ENABLED": (True, _blank_is(True, _unless_off)),
+    "SKILLS_REFLECTION_ENABLED": (True, _blank_is(True, _unless_off)),
+    "SKILLS_CURATOR_ENABLED": (True, _blank_is(True, _unless_off)),
+    "WORKFLOW_ENABLED": (True, _blank_is(True, _unless_off)),
+    "VOICE_ENABLED": (False, _blank_is(False, _unless_off)),
+    "VOICE_THINKING": (False, _blank_is(False, _unless_off)),
+    "SHOW_THINKING": (False, _only_on),
+    "WORKSPACE_PREWARM": (True, _blank_is(True, _only_on)),
+}
+
+
+def switch_on(name: str, text: str | None) -> bool:
+    """Whether core has the switch `name` on when it reads `text` (None =
+    unset)."""
+    unset, rule = _SWITCHES[name]
+    return unset if text is None else rule(text)
+
+
+def guard_off(stored: "Stored") -> bool:
+    """Whether the content guard is off now."""
+    name = "CONTENT_GUARD_ENABLED"
+    return not switch_on(name, resolved(stored).get(name))
+
+
 def _key(part: str) -> str:
     return runtime_settings.key(redis_store.instance(), part)
 
@@ -131,31 +201,35 @@ def _objects(hash_values: dict) -> dict:
     return {name: value for name, value in loaded.items() if value is not None}
 
 
-async def read() -> Stored:
+async def read(*, guilds: bool = False) -> Stored:
+    """`guilds` also reads every server's overrides, which takes a SCAN."""
     client = redis_store.redis()
     rev = await client.get(_key(runtime_settings.REV))
     try:
         rev = int(rev or 0)
     except ValueError:
         rev = 0
-    guilds = {}
-    pattern = runtime_settings.guild_key_pattern(redis_store.instance())
-    async for redis_key in client.scan_iter(match=pattern, count=1000):
-        guild_id = runtime_settings.guild_of_key(redis_key)
-        if guild_id is not None:
-            guilds[guild_id] = await client.hgetall(redis_key)
+    overrides = None
+    if guilds:
+        overrides = {}
+        pattern = runtime_settings.guild_key_pattern(redis_store.instance())
+        async for redis_key in client.scan_iter(match=pattern, count=1000):
+            guild_id = runtime_settings.guild_of_key(redis_key)
+            if guild_id is not None:
+                overrides[guild_id] = await client.hgetall(redis_key)
     return Stored(
         globals=await client.hgetall(_key(runtime_settings.GLOBAL)),
         origin=_objects(await client.hgetall(_key(runtime_settings.ORIGIN))),
         chart=await client.hgetall(_key(runtime_settings.CHART)),
         notes=_objects(await client.hgetall(_key(runtime_settings.NOTES))),
         rev=rev,
-        guilds=guilds,
+        guilds=overrides,
     )
 
 
 def locked_reason(stored: Stored) -> str:
-    """Why nothing can be saved, "" when saving works."""
+    """Why nothing can be saved, "" when saving works. Part of the store's
+    public interface: every page that reads settings says this up front."""
     if stored.globals:
         return ""
     return LOST if stored.origin or stored.chart else NOTHING_STORED
@@ -169,18 +243,26 @@ def _refusal(name: str, text: str) -> str:
     return ""
 
 
-def _row(setting: registry.Setting, stored: Stored) -> Row:
+def _row(setting: registry.Setting, stored: Stored, env: Mapping) -> Row:
     name = setting.name
     value = stored.globals.get(name)
     chart = stored.chart.get(name)
     origin = stored.origin.get(name)
     invalid = "" if value is None else _refusal(name, value)
     if value is not None and not invalid:
-        in_force, source = value, "stored"
-    elif chart is not None and not _refusal(name, chart):
-        in_force, source = chart, "chart"
+        source = "stored"
     else:
-        in_force, source = setting.default, "default"
+        source = "default" if chart is None else "chart"
+    switch = setting.kind == registry.BOOL
+    in_force = ("1" if switch_on(name, env.get(name)) else "0") if switch else env.get(name, setting.default)
+    if value is None:
+        differs = False
+    elif chart is None:
+        differs = True
+    elif switch and not invalid:
+        differs = switch_on(name, value) != switch_on(name, chart)
+    else:
+        differs = not registry.equal(name, value, chart)
     recorded = None if origin is None else str(origin.get("chart") or "")
     return Row(
         setting=setting,
@@ -189,17 +271,20 @@ def _row(setting: registry.Setting, stored: Stored) -> Row:
         value=in_force,
         source=source,
         origin=origin,
-        differs_from_chart=value is not None and (chart is None or not registry.equal(name, value, chart)),
+        differs_from_chart=differs,
         chart_changed=(value is not None and recorded is not None
                        and not registry.equal(name, recorded, chart or "")),
         invalid=invalid,
         note=stored.notes.get(name),
+        # An empty value is how the chart says "not set", not a mistake.
+        chart_refused=_refusal(name, chart) if source == "chart" and chart else "",
     )
 
 
 def rows(stored: Stored) -> list:
     """Every managed setting, in the registry's order."""
-    return [_row(setting, stored) for setting in registry.SETTINGS]
+    env = resolved(stored)
+    return [_row(setting, stored, env) for setting in registry.SETTINGS]
 
 
 # runtime_settings keeps what is loaded in the module. Loading, taking the view
@@ -210,7 +295,10 @@ _resolve_lock = threading.Lock()
 
 def resolved(stored: Stored, guild_id: int | None = None) -> Mapping:
     """What core runs with, the chart hash standing in for the env step (plan
-    4.4). A read-only mapping that looks like os.environ."""
+    4.4). A read-only mapping that looks like os.environ. A server's values
+    need `read(guilds=True)`."""
+    if guild_id is not None and stored.guilds is None:
+        raise ValueError("the servers' overrides were not read: read(guilds=True)")
     values = dict(stored.globals)
     # Core keeps its previous block list over an invalid one; with no previous
     # list here, load() would refuse the whole read. Show the chart's instead.
@@ -219,7 +307,7 @@ def resolved(stored: Stored, guild_id: int | None = None) -> Mapping:
         if setting is not None and setting.keep_on_invalid and _refusal(name, values[name]):
             del values[name]
     guilds = {}
-    for server, overrides in stored.guilds.items():
+    for server, overrides in (stored.guilds or {}).items():
         guilds[server] = {name: text for name, text in overrides.items()
                           if not (registry.get(name) is not None and registry.get(name).keep_on_invalid)}
     with _resolve_lock:
@@ -256,7 +344,8 @@ async def _write(name: str, value: str | None, expected: str | None, origin: dic
     return Saved(False, LOST if status == "lost" else LAST_VALUE, value=current)
 
 
-async def _set(request: Request, name: str, text: str, *, expected: str | None, action: str) -> Saved:
+async def _set(request: Request, name: str, text: str, *, expected: str | None, action: str,
+               entry: dict | None = None) -> Saved:
     try:
         value = registry.canonical(name, text)
     except registry.Invalid as exc:
@@ -269,14 +358,18 @@ async def _set(request: Request, name: str, text: str, *, expected: str | None, 
     origin = {"source": "admin", "by": _user_id(request), "at": _now(), "chart": stored.chart.get(name, "")}
     saved = await _write(name, value, expected, origin)
     if saved.ok:
-        await audit.record(request, action, target=name, old=expected or "", new=value)
+        await audit.record(request, **(entry or {"action": action, "target": name,
+                                                 "old": expected or "", "new": value}))
     return saved
 
 
-async def save(request: Request, name: str, text: str, *, expected: str | None) -> Saved:
+async def save(request: Request, name: str, text: str, *, expected: str | None,
+               entry: dict | None = None) -> Saved:
     """A global value an operator typed. `expected` is the stored text the form
-    was drawn with, None when there was none."""
-    return await _set(request, name, text, expected=expected, action="settings.save")
+    was drawn with, None when there was none. `entry` (audit.record's
+    arguments) replaces the "settings.save" audit entry, for a page that names
+    what the operator did better; a save is never unaudited."""
+    return await _set(request, name, text, expected=expected, action="settings.save", entry=entry)
 
 
 async def _take_chart(request: Request, name: str, *, expected: str | None, action: str) -> Saved:
@@ -351,19 +444,22 @@ async def keep_mine(request: Request, names, expected: dict | None = None) -> li
     return results
 
 
-async def set_note(request: Request, field: str, text: str) -> None:
+async def set_note(request: Request, field: str, text: str, *, record: bool = True) -> None:
     """An operator's note on a setting or a blocked user; "" deletes it. Core
-    never reads notes, so `rev` stays."""
+    never reads notes, so `rev` stays. The note carries whoever wrote it last,
+    the same text included. `record=False` only for a caller whose own audit
+    entry covers the note."""
     client, key = redis_store.redis(), _key(runtime_settings.NOTES)
     old = (admin_protocol.load(await client.hget(key, field)) or {}).get("text", "")
     text = text.strip()[:NOTE_MAX]
-    if text == old:
+    if not text and not old:
         return
     if text:
         await client.hset(key, field, json.dumps({"text": text, "by": _user_id(request), "at": _now()}))
     else:
         await client.hdel(key, field)
-    await audit.record(request, "settings.note", target=field, old=str(old), new=text)
+    if record:
+        await audit.record(request, "settings.note", target=field, old=str(old), new=text)
 
 
 # --- export and import -------------------------------------------------------

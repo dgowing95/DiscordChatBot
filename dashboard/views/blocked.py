@@ -6,12 +6,17 @@ dashboard.settings_store like every other. Two things make it special:
 
 - A bad stored value never unblocks anyone (plan 4.4). When the list cannot be
   read, nothing here changes it: any edit would have to guess what it held.
+  The same while the stored settings are locked (settings_store.locked_reason).
 - A change adds or removes one id, so it is safe to make again on a newer list
   when another operator saved first.
 
+Each thing an operator does here writes one audit entry, `blocked.*`, in place
+of the store's own.
+
 Names are only for show. They are asked of core (`user.lookup`) when the
-`users` hash has none, at most once a minute per id however many tabs ask, and
-a lookup is not a change, so it is not audited.
+`users` hash has none, at most once a minute per id however many tabs ask. The
+plan audits every command, but a lookup only reads a name for display, so it
+is not audited.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -86,22 +91,20 @@ class Outcome:
 UNREADABLE = Outcome(error="The stored list cannot be read, so it was not changed.", status=409)
 
 
-async def _write_note(request: Request, user_id: str, text: str) -> None:
-    """A newly blocked id's note. The store leaves an unchanged text as it was,
-    with who wrote it then, so one left over from an earlier block goes first."""
-    field = f"blocked:{user_id}"
-    if ((await settings_store.read()).notes.get(field) or {}).get("text") == text:
-        await settings_store.set_note(request, field, "")
-    await settings_store.set_note(request, field, text)
+def _locked(reason: str) -> Outcome:
+    return Outcome(error=reason, status=409)
 
 
-async def _change(request: Request, user_id: str, *, add: bool, expected: str | None) -> Outcome:
+async def _change(request: Request, user_id: str, *, add: bool, expected: str | None,
+                  entry: dict) -> Outcome:
     """Adds or removes one id. `expected` is the stored text the form was drawn
     with. Each save is built from the very text it is compared with, so it can
     never write over a change it has not seen."""
     wanted = int(user_id)
     for _ in range(2):
         stored = await settings_store.read()
+        if reason := settings_store.locked_reason(stored):
+            return _locked(reason)
         current = _ids(_in_force(stored))
         if current is None:
             return UNREADABLE
@@ -111,7 +114,7 @@ async def _change(request: Request, user_id: str, *, add: bool, expected: str | 
         if base is not None:
             new = base | {wanted} if add else base - {wanted}
             saved = await settings_store.save(request, NAME, ",".join(str(i) for i in sorted(new)),
-                                     expected=expected)
+                                              expected=expected, entry=entry)
             if saved.ok:
                 return Outcome(done=True)
             if not saved.conflict:
@@ -172,7 +175,7 @@ async def _context(user: User, added: str = "") -> dict:
     stored = await settings_store.read()
     text = _in_force(stored)
     ids = _ids(text)
-    context = {"invalid": ids is None, "raw": text, "from_chart": stored.globals.get(NAME) is None,
+    context = {"locked": settings_store.locked_reason(stored), "invalid": ids is None, "raw": text, "from_chart": stored.globals.get(NAME) is None,
                "expected": stored.globals.get(NAME), "rows": [], "note_max": NOTE_MAX}
     if not ids:
         return context
@@ -238,13 +241,13 @@ async def add(request: Request, user: User = Depends(require("blocked.write"))):
         errors["note_error"] = f"Keep the note to {NOTE_MAX} characters; this one has {len(note)}."
     if errors:
         return await _answer(request, user, Outcome(status=422), typed_id=typed, typed_note=note, **errors)
-    outcome = await _change(request, user_id, add=True, expected=expected)
+    outcome = await _change(request, user_id, add=True, expected=expected,
+                            entry={"action": "blocked.add", "target": user_id, "detail": note})
     if outcome.error:
         return await _answer(request, user, outcome, typed_id=typed, typed_note=note)
     if not outcome.done:
         return await _answer(request, user, outcome, f"{user_id} is already blocked. Nothing changed.")
-    await _write_note(request, user_id, note or NO_REASON)
-    await audit.record(request, "blocked.add", target=user_id, detail=note)
+    await settings_store.set_note(request, f"blocked:{user_id}", note or NO_REASON, record=False)
     return await _answer(request, user, outcome, f"Blocked {user_id}.", added=user_id)
 
 
@@ -253,13 +256,14 @@ async def remove(request: Request, user_id: str, user: User = Depends(require("b
     user_id = _path_id(user_id)
     _, expected = await _fields(request)
     note = (await settings_store.read()).notes.get(f"blocked:{user_id}") or {}
-    outcome = await _change(request, user_id, add=False, expected=expected)
+    outcome = await _change(request, user_id, add=False, expected=expected,
+                            entry={"action": "blocked.remove", "target": user_id,
+                                   "detail": str(note.get("text") or "")})
     if outcome.error:
         return await _answer(request, user, outcome)
     if not outcome.done:
         return await _answer(request, user, outcome, f"{user_id} was not blocked. Nothing changed.")
-    await settings_store.set_note(request, f"blocked:{user_id}", "")
-    await audit.record(request, "blocked.remove", target=user_id, detail=str(note.get("text") or ""))
+    await settings_store.set_note(request, f"blocked:{user_id}", "", record=False)
     return await _answer(request, user, outcome, f"Removed {user_id}.")
 
 
@@ -272,6 +276,8 @@ async def edit_note(request: Request, user_id: str, user: User = Depends(require
         return await _answer(request, user, Outcome(
             error=f"Keep the note to {NOTE_MAX} characters; that one had {len(note)}.", status=422))
     stored = await settings_store.read()
+    if reason := settings_store.locked_reason(stored):
+        return await _answer(request, user, _locked(reason))
     ids = _ids(_in_force(stored))
     if ids is None:
         return await _answer(request, user, UNREADABLE)
@@ -280,7 +286,9 @@ async def edit_note(request: Request, user_id: str, user: User = Depends(require
     old = str((stored.notes.get(f"blocked:{user_id}") or {}).get("text") or "")
     if (note or NO_REASON) == old:
         return await _answer(request, user, Outcome(done=True))
-    await settings_store.set_note(request, f"blocked:{user_id}", note or NO_REASON)
+    await settings_store.set_note(request, f"blocked:{user_id}", note or NO_REASON, record=False)
+    await audit.record(request, "blocked.note", target=user_id, old=old, new=note or NO_REASON,
+                       detail=note)
     return await _answer(request, user, Outcome(done=True), f"Saved the note for {user_id}.")
 
 

@@ -47,10 +47,25 @@ def test_an_answer(waits, fake_redis, admin_id):
     assert (kind, args, by) == ("user.lookup", {"user_id": USER}, admin_id)
 
 
-def test_no_answer_after_15_seconds(waits, admin_id):
+def test_no_answer_until_the_command_can_no_longer_run(waits, admin_id):
+    """Core may pick it up at the age limit and then run its handler."""
     result = asyncio.run(commands.send("user.lookup", {"user_id": USER}, admin_id))
     assert result == {"ok": False, "text": "The bot did not answer", "data": {}}
-    assert waits["now"] == pytest.approx(admin_protocol.COMMAND_MAX_AGE_SECONDS)
+    latest = admin_protocol.COMMAND_MAX_AGE_SECONDS + admin_protocol.HANDLER_TIMEOUT_SECONDS
+    assert waits["now"] == pytest.approx(latest + 1)
+
+
+def test_an_answer_written_late_is_still_seen(waits, fake_redis, admin_id, monkeypatch):
+    answer = _answer(fake_redis, admin_protocol.result(True, "Someone"))
+    real = commands.sleep
+
+    async def sleep(seconds):
+        await real(seconds)
+        if waits["now"] == 23.5:
+            answer()
+
+    monkeypatch.setattr(commands, "sleep", sleep)
+    assert asyncio.run(commands.send("user.lookup", {"user_id": USER}, admin_id))["ok"]
 
 
 @pytest.mark.parametrize("stored", ["not json", json.dumps([1]), ""])

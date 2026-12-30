@@ -298,7 +298,7 @@ jobs:
           tags: dashboard-test
           build-args: APP_VERSION=v0.0
           context: ./dashboard
-          build-contexts: classes=./core/classes
+          build-contexts: core=./core
           load: true
           cache-from: type=registry,ref=ghcr.io/dgowing95/discordchatbot:dashboard-buildcache
 
@@ -361,7 +361,8 @@ jobs:
             --set dashboard.baseUrl=https://bot-admin.example.com \
             --set-string 'dashboard.admins={123456789012345678}' \
             --set-string dashboard.discord.clientId=123456789012345678 \
-            --set dashboard.discord.clientSecret=placeholder
+            --set dashboard.discord.clientSecret=placeholder \
+            --set redis.password=lint-only
       - name: Set up Python 3.14
         uses: actions/setup-python@v7
         with:

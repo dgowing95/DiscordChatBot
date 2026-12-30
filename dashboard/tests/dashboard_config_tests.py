@@ -59,6 +59,12 @@ def test_the_dev_login_on_localhost_needs_no_client():
     ({"DASHBOARD_DISCORD_CLIENT_SECRET": ""}, "CLIENT_SECRET"),
     ({"DASHBOARD_DEV_LOGIN": "123456789012345678"}, "localhost"),
     ({"DASHBOARD_TRUSTED_PROXIES": "10.0.0.0/8, ingress"}, "not a network"),
+    ({"DASHBOARD_TRUSTED_PROXIES": "0.0.0.0/0"}, "trusts every address"),
+    ({"DASHBOARD_TRUSTED_PROXIES": "10.0.0.0/8, ::/0"}, "trusts every address"),
+    ({"DASHBOARD_TRUSTED_PROXIES": "10.1.2.3/0"}, "trusts every address"),
+    ({"DASHBOARD_BASE_URL": "https://[::1]"}, "IPv6"),
+    ({"DASHBOARD_BASE_URL": "https://[2001:db8::1]:8443"}, "IPv6"),
+    ({"DASHBOARD_BASE_URL": "https://b\u00f6t.example.com"}, "plain letters"),
     ({"DASHBOARD_SESSION_IDLE_MINUTES": "0"}, "DASHBOARD_SESSION_IDLE_MINUTES"),
     ({"DASHBOARD_SESSION_MAX_HOURS": "soon"}, "DASHBOARD_SESSION_MAX_HOURS"),
 ])
@@ -104,3 +110,18 @@ def test_uvicorn_is_told_the_startup_failed(monkeypatch):
     asyncio.run(app_module._FromEnvironment()({"type": "lifespan"}, receive, send))
     assert sent[0]["type"] == "lifespan.startup.failed"
     assert "DASHBOARD_BASE_URL" in sent[0]["message"]
+
+
+def test_whether_redis_has_a_password():
+    assert not config.load(OK).redis_has_password
+    assert not config.load({**OK, "REDIS_PASSWORD": ""}).redis_has_password
+    # any text counts, as in classes.redis_client
+    for password in ("a-test-password", " "):
+        settings = config.load({**OK, "REDIS_PASSWORD": password})
+        assert settings.redis_has_password
+    assert "a-test-password" not in repr(config.load({**OK, "REDIS_PASSWORD": "a-test-password"}))
+
+
+def test_the_fixtures_can_set_the_password(make_web):
+    make_web({"REDIS_PASSWORD": "a-test-password"})
+    assert config.current().redis_has_password

@@ -5,9 +5,17 @@ and the page modules can import this module with nothing set. A configuration
 the dashboard must not start with fails uvicorn's startup.
 
 One middleware (`Guard`) wraps every request: it sets the security headers,
-checks `Origin` and the CSRF token on anything that changes something, and turns
-a crash into a plain error page. Page code does none of this; it only says
-`Depends(require(...))` and calls `render()`.
+caps the request body, checks `Origin`, the session and the CSRF token on
+anything that changes something, and turns a crash into a plain error page. Page
+code does none of this; it only says `Depends(require(...))` and calls
+`render()`.
+
+A signed-out change is refused in `Guard`, before anything is read: FastAPI reads
+a route's declared Form, File or JSON body before `require()` runs. Signing out
+is the one POST that works without a session.
+
+No slash redirects: they would be built from the request's Host and scheme, and
+the address comes only from the base URL.
 
 For pages that use HTMX: an error answer is a small notice swapped into
 `#flash` (base.html), so a failed action is never silent. htmx runs with eval
@@ -15,6 +23,7 @@ off (the CSP), so `hx-on`, `js:` values and trigger filters do not work.
 """
 import hmac
 import logging
+import math
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -25,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from classes import admin_protocol
 
@@ -43,11 +53,16 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; "
        "img-src 'self' https://cdn.discordapp.com; connect-src 'self'; "
        "form-action 'self' https://discord.com; frame-ancestors 'none'; base-uri 'none'")
 
+# The most one request may send. The largest real one is a settings import,
+# whose own limit is 256 KB of text, up to three bytes a character in a form.
+BODY_MAX = 2 * 1024 * 1024
+
 ERRORS = {
     400: ("That request did not make sense", "Go back, reload the page and try again."),
     403: ("Not allowed", "This page is out of date or you may not do that. Reload it and try again."),
     404: ("Page not found", "There is nothing at this address."),
     405: ("That is not something this page does", "Go back and use the buttons on the page."),
+    413: ("That is too large", "Send something smaller and try again."),
     429: ("Too many tries", "Wait a few minutes, then try again."),
     500: ("Something went wrong", "Try again. If it keeps happening, look at the dashboard's log."),
     502: ("Discord did not answer", "Try signing in again in a moment."),
@@ -85,6 +100,18 @@ def error_page(request: Request, status: int, title: str = "", message: str = ""
     return render(request, "error.html", status_code=status, user=None, csrf="", **context)
 
 
+def _heartbeat(core: dict | None) -> float | None:
+    """When the bot wrote `core`, or None for a value that does not say."""
+    at = core.get("at") if core else None
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None
+    try:
+        at = float(at)
+    except OverflowError:  # a whole number of hundreds of digits
+        return None
+    return at if math.isfinite(at) else None
+
+
 async def bot_state() -> dict:
     """What the top bar says about the bot. The `core` key expires 30 seconds
     after the bot stops writing it, so how long it has been silent is only
@@ -92,13 +119,13 @@ async def bot_state() -> dict:
     global _last_heard
     core = await redis_store.get_json(redis_store.key(admin_protocol.CORE))
     now = redis_store.now()
-    if core is not None:
-        try:
-            _last_heard = float(core["at"])
-        except (KeyError, TypeError, ValueError):
-            _last_heard = now
-        return {"online": True, "version": str(core.get("version") or "dev"),
-                "ago": max(0, int(now - _last_heard))}
+    at = _heartbeat(core)
+    if at is not None:
+        _last_heard = at
+        version = core.get("version")
+        if not isinstance(version, str) or not version:
+            version = "dev"
+        return {"online": True, "version": version[:50], "ago": max(0, int(now - at))}
     minutes = None if _last_heard is None else max(0, int((now - _last_heard) // 60))
     lead = "The bot has not reported in."
     if minutes is not None:
@@ -115,8 +142,9 @@ async def _page_state(request: Request) -> None:
 
 
 class Guard:
-    """Security headers, the CSRF check and the last-resort error page. Pure
-    ASGI, so that it sees every answer, the error ones included."""
+    """Security headers, the body cap, the session and CSRF check and the
+    last-resort error page. Pure ASGI, so that it sees every answer, the error
+    ones included."""
 
     def __init__(self, app):
         self.app = app
@@ -135,7 +163,9 @@ class Guard:
                 headers = MutableHeaders(scope=message)
                 headers["Content-Security-Policy"] = CSP
                 headers["X-Content-Type-Options"] = "nosniff"
-                headers["Referrer-Policy"] = "no-referrer"
+                # Nothing for another site. Not "no-referrer": with that a
+                # browser sends "Origin: null" with our own plain form posts.
+                headers["Referrer-Policy"] = "same-origin"
                 headers["X-Frame-Options"] = "DENY"
                 if config_module.current().secure:
                     headers["Strict-Transport-Security"] = "max-age=31536000"
@@ -143,35 +173,43 @@ class Guard:
                     headers["Cache-Control"] = "no-store"
             await send(message)
 
-        request = Request(scope, receive)
-        try:
-            if scope["method"] not in ("GET", "HEAD", "OPTIONS"):
-                refusal, receive = await self._csrf(request, receive)
-                if refusal is not None:
-                    return await refusal(scope, receive, guarded_send)
-            await self.app(scope, receive, guarded_send)
-        except Exception:
-            log.exception("request failed: %s %s", scope["method"], path)
-            if started:
-                raise
-            await error_page(request, 500)(scope, receive, guarded_send)
+        async def checked(scope, receive, send):
+            request = Request(scope, receive)
+            try:
+                if scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+                    refusal, receive = await self._check(request, receive)
+                    if refusal is not None:
+                        return await refusal(scope, receive, send)
+                await self.app(scope, receive, send)
+            except StarletteHTTPException as exc:
+                # From _check reading the form: past the cap, or not a form.
+                if started:
+                    raise
+                await error_page(request, exc.status_code)(scope, receive, send)
+            except Exception:
+                log.exception("request failed: %s %s", scope["method"], path)
+                if started:
+                    raise
+                await error_page(request, 500)(scope, receive, send)
 
-    async def _csrf(self, request: Request, receive):
-        """(an answer that refuses the request or None, the receive to go on
-        with). With no session there is no token to compare, and require() is
-        what turns the request away."""
-        settings = config_module.current()
-        origin = request.headers.get("origin")
-        # Referrer-Policy: no-referrer makes a browser send "Origin: null" with
-        # a plain form post (not with HTMX's requests). Sec-Fetch-Site, which a
-        # page cannot set, still says where it came from.
-        ours = origin == settings.origin or (
-            origin == "null" and request.headers.get("sec-fetch-site") == "same-origin")
-        if not ours:
+        # A body that says it is too large is refused unread. One that does not
+        # say (chunked) is stopped by the limit when it runs past.
+        request = Request(scope, receive)
+        length = request.headers.get("content-length", "")
+        if length.isdecimal() and int(length) > BODY_MAX:
+            return await error_page(request, 413)(scope, receive, guarded_send)
+        await RequestBodyLimitMiddleware(checked, max_body_size=BODY_MAX)(scope, receive, guarded_send)
+
+    async def _check(self, request: Request, receive):
+        """For a request that changes something: (an answer that refuses it or
+        None, the receive to go on with)."""
+        if request.headers.get("origin") != config_module.current().origin:
             return error_page(request, 403), receive
         session = await auth.load_session(request)
         if session is None:
-            return None, receive
+            if request.scope["path"] == "/logout":
+                return None, receive
+            return await _signed_out(request, auth.SignedOut()), receive
         token = request.headers.get("x-csrf-token")
         content_type = request.headers.get("content-type", "")
         if token is None and content_type.startswith(("application/x-www-form-urlencoded",
@@ -209,8 +247,11 @@ async def _signed_out(request: Request, exc: auth.SignedOut):
     htmx = request.headers.get("hx-request")
     if htmx:
         # Back to the page the person was on, not to the fragment's address.
-        parts = urlsplit(request.headers.get("hx-current-url", ""))
-        wanted = parts.path + (f"?{parts.query}" if parts.query else "")
+        try:
+            parts = urlsplit(request.headers.get("hx-current-url", ""))
+            wanted = parts.path + (f"?{parts.query}" if parts.query else "")
+        except ValueError:  # not an address at all
+            wanted = "/"
     elif request.method in ("GET", "HEAD"):
         wanted = quote(request.url.path) + (f"?{request.url.query}" if request.url.query else "")
     else:
@@ -246,7 +287,7 @@ async def _signed_in(request: Request, user: auth.User, next_path: str):
 
 
 async def login(request: Request, next: str = "/"):
-    if not await auth.sign_in_allowed(request):
+    if not await auth.sign_in_allowed(request, "login"):
         return error_page(request, 429)
     settings = config_module.current()
     if settings.dev_login:
@@ -262,13 +303,13 @@ async def login(request: Request, next: str = "/"):
 
 
 async def callback(request: Request, code: str = "", state: str = ""):
-    if not await auth.sign_in_allowed(request):
-        return error_page(request, 429)
     settings = config_module.current()
     stored = await auth.take_state(state, request.cookies.get(settings.state_cookie_name, ""))
     if stored is None or not code:
         return error_page(request, 400, "Sign-in did not finish",
                           "It took too long, was cancelled, or was already used. Start again.")
+    if not await auth.sign_in_allowed(request, "callback"):
+        return error_page(request, 429)
     try:
         user = await auth.discord_user(code, str(stored.get("verifier", "")), request.app.state.http)
     except auth.DiscordError as exc:
@@ -331,7 +372,7 @@ def create_app(config=None, redis=None, *, http=None, clock=None) -> FastAPI:
     if not any(isinstance(f, _HideCallbackQuery) for f in access.filters):
         access.addFilter(_HideCallbackQuery())
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.state.http = http
     app.add_middleware(Guard)
     app.add_exception_handler(auth.SignedOut, _signed_out)

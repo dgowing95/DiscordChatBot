@@ -4,12 +4,17 @@
 Run from the repo root: pytest dashboard/tests/dashboard_settings_store_tests.py
 """
 import asyncio
+import hashlib
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from classes import admin_protocol, runtime_settings
+import settings_script
+from classes import admin_protocol, content_guard, runtime_settings
+from classes import (automation_policy, event_format, image_generation, image_prompt, image_review,
+                     research_format, response_filter, skill_format, voice_policy, whats_new,
+                     workflow_policy, workspace_lifecycle)
 
 from dashboard import auth, redis_store, settings_store as store
 
@@ -17,34 +22,10 @@ PREFIX = "dcb:settings:v1:test:"
 ADMIN = "123456789012345678"
 
 
-def _script(fake, keys, args):
-    """The Python twin of the store's Lua script."""
-    global_key, origin_key, rev_key = keys
-    name, had, expected, delete, value, origin, channel = args
-    values = fake.data.get(global_key)
-    if not values:
-        return ["lost", ""]
-    current = values.get(name)
-    if (had == "1") != (current is not None) or (current is not None and current != expected):
-        return ["conflict", current or ""]
-    if delete == "1":
-        if current is not None and len(values) == 1:
-            return ["last", current]
-        values.pop(name, None)
-        fake.data.get(origin_key, {}).pop(name, None)
-    else:
-        values[name] = value
-        fake.data.setdefault(origin_key, {})[name] = origin
-    fake.data[rev_key] = str(int(fake.data.get(rev_key, 0)) + 1)
-    fake.published.append((channel, "x"))
-    return ["ok", ""]
-
-
 @pytest.fixture
 def redis(web, fake_redis):
     """The fake, with the script registered and the dashboard using it."""
-    fake_redis.scripts[store._WRITE_SCRIPT] = _script
-    return fake_redis
+    return settings_script.register(fake_redis)
 
 
 def run(coroutine):
@@ -70,7 +51,7 @@ def request():
 
 
 def stored():
-    return run(store.read())
+    return run(store.read(guilds=True))
 
 
 def row(name):
@@ -88,6 +69,7 @@ def values(redis):
 def test_read_with_nothing_stored(redis):
     found = stored()
     assert found.globals == {} and found.chart == {} and found.rev == 0 and found.guilds == {}
+    assert run(store.read()).guilds is None
     assert len(store.rows(found)) == len(store.registry.SETTINGS)
 
 
@@ -272,7 +254,119 @@ def test_notes(redis):
     assert stored().notes["blocked:123456789012345678"]["by"] == ADMIN
     run(store.set_note(request(), "blocked:123456789012345678", ""))
     assert stored().notes == {}
+    run(store.set_note(request(), "blocked:123456789012345678", ""))    # nothing to delete
     assert [e["action"] for e in audit_entries(redis)] == ["settings.note", "settings.note"]
+
+
+def test_a_note_written_again_carries_the_new_time(redis, clock):
+    run(store.set_note(request(), "blocked:123456789012345678", "spam"))
+    first = stored().notes["blocked:123456789012345678"]["at"]
+    clock.advance(60)
+    run(store.set_note(request(), "blocked:123456789012345678", "spam", record=False))
+    assert stored().notes["blocked:123456789012345678"]["at"] != first
+    assert len(audit_entries(redis)) == 1
+
+
+def test_a_callers_entry_replaces_the_saves_own(redis):
+    take_over(redis, BRAIN_TIMEOUT="100")
+    assert run(store.save(request(), "BRAIN_TIMEOUT", "200", expected="100",
+                          entry={"action": "blocked.add", "target": "123456789012345678"})).ok
+    assert [(e["action"], e["target"]) for e in audit_entries(redis)] == [("blocked.add", "123456789012345678")]
+
+
+def test_the_default_read_does_not_scan(redis, client, monkeypatch):
+    put(redis, "guild:123456789012345678", MSG_HISTORY_LIMIT="9")
+    scans = []
+    real = redis.scan_iter
+
+    def scan_iter(match=None, count=None):
+        scans.append(match)
+        return real(match=match, count=count)
+
+    monkeypatch.setattr(redis, "scan_iter", scan_iter)
+    found = run(store.read())
+    for path in ("/", "/overview/live", "/settings", "/blocked", "/settings/export"):
+        assert client.get(path).status_code == 200
+    assert scans == []
+    with pytest.raises(ValueError, match="guilds=True"):
+        store.resolved(found, 123456789012345678)
+    stored()
+    assert len(scans) == 1
+
+
+def test_the_twin_is_of_this_script():
+    """Changed the Lua script? Re-read it and settings_script.write_script."""
+    assert hashlib.sha256(store._WRITE_SCRIPT.encode()).hexdigest() == settings_script.SCRIPT_SHA256
+
+
+# name -> core's own reader of it, given an environment
+CORE_READERS = {
+    "CONTENT_GUARD_ENABLED": lambda env: not content_guard.guard_disabled(env),
+    "AUTOMATIONS_ENABLED": lambda env: automation_policy.settings(env)["enabled"],
+    "EVENTS_ENABLED": event_format.events_enabled,
+    "IMAGE_GEN_ENABLED": image_generation.image_generation_enabled,
+    "IMAGE_PROMPT_REWRITE_ENABLED": image_prompt.rewrite_enabled,
+    "IMAGE_REVIEW_ENABLED": image_review.review_enabled,
+    "RESEARCH_BRIEF_ENABLED": lambda env: research_format.settings(env)["enabled"],
+    "WHATS_NEW_ENABLED": whats_new.whats_new_enabled,
+    "SKILLS_ENABLED": lambda env: skill_format.settings(env)["enabled"],
+    "SKILLS_REFLECTION_ENABLED": lambda env: skill_format.settings(env)["reflection"],
+    "SKILLS_CURATOR_ENABLED": lambda env: skill_format.settings(env)["curator"],
+    "WORKFLOW_ENABLED": workflow_policy.enabled,
+    "VOICE_ENABLED": lambda env: voice_policy.settings(env)["enabled"],
+    "VOICE_THINKING": lambda env: voice_policy.settings(env)["thinking"],
+    "SHOW_THINKING": response_filter.show_thinking,
+    "WORKSPACE_PREWARM": workspace_lifecycle.prewarm,
+}
+
+
+def test_every_switch_has_a_rule():
+    switches = {s.name for s in store.registry.SETTINGS if s.kind == store.registry.BOOL}
+    assert switches == set(store._SWITCHES) == set(CORE_READERS)
+
+
+@pytest.mark.parametrize("name", sorted(CORE_READERS))
+@pytest.mark.parametrize("text", [None, "", " ", "0", "1", "false", "true", "no", "yes", "off", "on",
+                                  " OFF ", "False ", "junk"])
+def test_a_switch_is_read_as_core_reads_it(name, text):
+    env = {} if text is None else {name: text}
+    assert store.switch_on(name, text) is bool(CORE_READERS[name](env))
+
+
+@pytest.mark.parametrize("name", ["BRAIN_REPEAT_LIMIT", "CONTENT_GUARD_ENABLED", "IMAGE_GEN_ENABLED",
+                                  "VOICE_ENABLED", "MSG_HISTORY_MODE"])
+@pytest.mark.parametrize("value", [None, "1", "0", "5", "junk"])
+@pytest.mark.parametrize("chart", [None, "", "1", "0", "off", "soon"])
+def test_a_row_is_what_core_runs_with(name, value, chart):
+    found = store.Stored(globals={} if value is None else {name: value}, origin={},
+                         chart={} if chart is None else {name: chart}, notes={}, rev=0, guilds=None)
+    shown = next(r for r in store.rows(found) if r.setting.name == name)
+    runs = store.resolved(found).get(name)
+    if shown.setting.kind == store.registry.BOOL:
+        assert shown.value == ("1" if store.switch_on(name, runs) else "0")
+    else:
+        assert shown.value == (shown.setting.default if runs is None else runs)
+
+
+def test_a_chart_value_the_registry_refuses_is_still_in_force(redis):
+    put(redis, "chart", BRAIN_REPEAT_LIMIT="1", CONTENT_GUARD_ENABLED="off", BRAIN_TIMEOUT="",
+        IMAGE_PROMPT_REWRITE_ENABLED="", VOICE_ENABLED="false")
+    count = row("BRAIN_REPEAT_LIMIT")
+    assert (count.value, count.source) == ("1", "chart") and "below 2" in count.chart_refused
+    guard = row("CONTENT_GUARD_ENABLED")
+    assert guard.value == "0" and guard.chart_refused and store.guard_off(stored())
+    empty = row("BRAIN_TIMEOUT")
+    assert (empty.value, empty.source, empty.chart_refused) == ("", "chart", "")
+    assert row("IMAGE_PROMPT_REWRITE_ENABLED").value == "0"
+    put(redis, "global", VOICE_ENABLED="1")
+    assert row("VOICE_ENABLED").value == "0"      # the chart did not install it
+
+
+def test_the_same_switch_written_two_ways_does_not_differ(redis):
+    take_over(redis, MSG_HISTORY_LIMIT="5")
+    put(redis, "chart", CONTENT_GUARD_ENABLED="off")
+    put(redis, "global", CONTENT_GUARD_ENABLED="0")
+    assert not row("CONTENT_GUARD_ENABLED").differs_from_chart
 
 
 def test_export_and_import(redis):

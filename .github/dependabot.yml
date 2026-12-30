@@ -82,9 +82,9 @@ updates:
       default-days: 14
     open-pull-requests-limit: 5
 
-  # Not in the auto-merge allowlist: a person merges the dashboard's bumps. A
-  # package it shares with core must be bumped in both folders at once
-  # (dashboard/tests/dashboard_boundary_tests.py).
+  # Only the packages core does not pin carry a version there; the shared ones
+  # follow /core's bumps. Not in the auto-merge allowlist: a person merges
+  # these.
   - package-ecosystem: pip
     directory: /dashboard
     schedule:

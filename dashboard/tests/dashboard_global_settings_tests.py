@@ -5,39 +5,16 @@ Run from the repo root: pytest dashboard/tests/dashboard_global_settings_tests.p
 """
 import asyncio
 import json
+import pathlib
 import re
 
 import pytest
 
+import settings_script
 from classes import settings_registry as registry
-
-from dashboard import settings_store as store
 
 PREFIX = "dcb:settings:v1:test:"
 HX = {"HX-Request": "true"}
-
-
-def _script(fake, keys, args):
-    """The Python twin of the store's Lua script."""
-    global_key, origin_key, rev_key = keys
-    name, had, expected, delete, value, origin, channel = args
-    values = fake.data.get(global_key)
-    if not values:
-        return ["lost", ""]
-    current = values.get(name)
-    if (had == "1") != (current is not None) or (current is not None and current != expected):
-        return ["conflict", current or ""]
-    if delete == "1":
-        if current is not None and len(values) == 1:
-            return ["last", current]
-        values.pop(name, None)
-        fake.data.get(origin_key, {}).pop(name, None)
-    else:
-        values[name] = value
-        fake.data.setdefault(origin_key, {})[name] = origin
-    fake.data[rev_key] = str(int(fake.data.get(rev_key, 0)) + 1)
-    fake.published.append((channel, "x"))
-    return ["ok", ""]
 
 
 def run(coroutine):
@@ -46,8 +23,7 @@ def run(coroutine):
 
 @pytest.fixture
 def redis(fake_redis):
-    fake_redis.scripts[store._WRITE_SCRIPT] = _script
-    return fake_redis
+    return settings_script.register(fake_redis)
 
 
 def put(redis, part, **values):
@@ -295,11 +271,15 @@ def test_an_import_over_a_later_change_is_refused(client, started):
     ("", 422, "not a settings export"),
     ('{"version": 1}', 422, "not a settings export"),
     ("x" * (256 * 1024 + 1), 413, "too large"),
-    ("x" * (2 * 1024 * 1024), 413, "too large"),
-], ids=["not json", "empty", "no global", "over the limit", "far over the limit"])
+    # Under the app's own cap on a body, which answers before this page does.
+    ("x" * (900 * 1024), 413, "too large"),
+    ("x" * (1536 * 1024), 413, "too large"),
+], ids=["not json", "empty", "no global", "over the limit", "far over the limit", "by its length"])
 def test_what_an_import_refuses(client, started, text, status, message):
     reply = client.post("/settings/import", files={"file": ("s.json", text, "application/json")})
     assert reply.status_code == status and message in reply.text
+    if status == 413:
+        assert "256 KB" in reply.text    # this page's answer, not the app's own 413
     assert not actions(started)
 
 
@@ -313,3 +293,39 @@ def test_changing_routes_need_the_csrf_token(client, started):
     assert post(client, "BRAIN_TIMEOUT", "60", "1800").status_code == 403
     token = re.search(r'name="csrf" value="([^"]+)"', client.get("/settings").text).group(1)
     assert post(client, "BRAIN_TIMEOUT", "60", "1800", extra={"csrf": token}).status_code == 303
+
+
+def test_a_charts_off_shows_the_guard_off(client, redis):
+    put(redis, "global", BRAIN_TIMEOUT="100")
+    put(redis, "chart", CONTENT_GUARD_ENABLED="off")
+    page = client.get("/settings").text
+    row = row_of(page, "CONTENT_GUARD_ENABLED")
+    assert ">Off</strong>" in row and "In use: Off" in row and "Chart: Off" in row
+    assert "Turn on</button>" in row and "&ldquo;off&rdquo; is not one the dashboard can store" in row
+    assert "The content guard is off: web searches" in page
+    assert "The content guard is off" in client.get("/").text
+
+
+def test_a_chart_number_the_registry_refuses(client, redis):
+    put(redis, "global", MSG_HISTORY_LIMIT="5")
+    put(redis, "chart", BRAIN_REPEAT_LIMIT="1", SHOW_THINKING="maybe", BRAIN_TIMEOUT="")
+    page = client.get("/settings").text
+    row = row_of(page, "BRAIN_REPEAT_LIMIT")
+    assert "In use: 1" in row and "&ldquo;1&rdquo; is not one the dashboard can store" in row
+    assert 'name="value" value=""' in row and "From the chart" in row
+    switch = row_of(page, "SHOW_THINKING")
+    assert "In use: Off" in switch and 'value="0" checked' in switch
+    empty = row_of(page, "BRAIN_TIMEOUT")
+    assert "Chart: empty" in empty and "In use: Default" in empty and "dashboard can store" not in empty
+
+
+def test_no_template_of_these_pages_turns_escaping_off():
+    folder = pathlib.Path(__file__).resolve().parents[1] / "templates"
+    names = ["overview.html", "settings.html", "settings_import.html", "blocked.html"]
+    paths = [folder / name for name in names]
+    for pattern in ("overview_*.html", "setting_*.html", "chart_changes.html", "blocked_*.html"):
+        paths += (folder / "partials").glob(pattern)
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        for banned in ("|safe", "| safe", "style=", "<script"):
+            assert banned not in text, f"{path.name}: {banned}"

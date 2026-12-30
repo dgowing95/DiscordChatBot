@@ -44,10 +44,10 @@ jobs:
             context: ./browserservice
           - kind: voice
             context: ./voicesidecar
-          # core's modules come in as a second, named context
+          # core's modules and pins come in as a second, named context
           - kind: dashboard
             context: ./dashboard
-            build_contexts: classes=./core/classes
+            build_contexts: core=./core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

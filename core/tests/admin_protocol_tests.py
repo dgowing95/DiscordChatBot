@@ -13,13 +13,13 @@ def test_keys_are_per_instance():
 
 
 def test_a_command_round_trips():
-    fields = ap.command_fields("user.lookup", {"user_id": 123456789012345678, "extra": "dropped"}, "42", now=100.0)
+    fields = ap.command_fields("user.lookup", {"user_id": 123456789012345678, "extra": "dropped"}, "1000000", now=100.0)
     command_id, kind, args, by = ap.parse_command(fields, now=105.0)
-    assert (command_id, kind, args, by) == (fields["id"], "user.lookup", {"user_id": "123456789012345678"}, "42")
+    assert (command_id, kind, args, by) == (fields["id"], "user.lookup", {"user_id": "123456789012345678"}, "1000000")
 
 
 def test_a_command_older_than_fifteen_seconds_is_dropped():
-    fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "42", now=100.0)
+    fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "1000000", now=100.0)
     assert ap.parse_command(fields, now=100.0 + ap.COMMAND_MAX_AGE_SECONDS + 0.1) is None
 
 
@@ -38,7 +38,7 @@ def test_an_unknown_command_or_bad_arguments_are_refused(kind, args):
 @pytest.mark.parametrize("change", [{"id": "nope"}, {"at": "soon"}, {"at": "nan"}, {"at": "1e12"},
                                     {"args": "{not json"}, {"args": "[" * 100000}, {"type": "x.y"}])
 def test_a_stream_entry_that_does_not_validate_raises(change):
-    fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "42", now=100.0)
+    fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "1000000", now=100.0)
     with pytest.raises(ValueError):
         ap.parse_command({**fields, **change}, now=101.0)
 
@@ -47,6 +47,10 @@ def test_stored_json_is_never_trusted_to_parse():
     assert ap.load(None, {}) == {}
     assert ap.load("{broken", {}) == {}
     assert ap.load("[1, 2]") is None
+    # half a surrogate pair is valid JSON and cannot be sent in a page
+    assert ap.load('{"name": "\\ud800"}') is None
+    assert ap.load("[" * 100000) is None
+    assert ap.load('{"at": %s}' % ("9" * 400)) is None
     assert ap.load(ap.guild_entry("A server", None, None)) == {"name": "A server", "icon": "", "members": 0}
     assert json.loads(ap.result(True, "ok"))["data"] == {}
 
@@ -55,3 +59,25 @@ def test_an_audit_entry_has_every_field_as_cut_text():
     entry = ap.audit_fields(by="1", name="n", ip="::1", action="settings.save", new="x" * 5000, now=1.0)
     assert tuple(entry) == ap.AUDIT_FIELDS
     assert len(entry["new"]) == ap.AUDIT_VALUE_MAX and entry["guild"] == ""
+
+
+def test_an_id_is_ascii_digits_and_nothing_after():
+    assert not ap.is_command_id("a" * 32 + "\n")
+    for user_id in ("123456789012345678\n", "1\u0662\u0663\u0664\u0665\u0666", "123456789012345678 "):
+        with pytest.raises(ValueError):
+            ap.validate("user.lookup", {"user_id": user_id})
+
+
+@pytest.mark.parametrize("by", [pytest.param("x" * 1_000_000, id="1MB"), "1000000\n", "me", "1\u0662\u0663\u0664\u0665"])
+def test_who_asked_is_a_discord_id_or_nothing(by):
+    fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "1000000", now=100.0)
+    with pytest.raises(ValueError) as refused:
+        ap.parse_command({**fields, "by": by}, now=101.0)
+    assert len(str(refused.value)) < 80
+    with pytest.raises(ValueError):
+        ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, by)
+
+
+def test_nobody_may_have_asked():
+    fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "", now=100.0)
+    assert ap.parse_command(fields, now=101.0)[3] == ""

@@ -1,8 +1,11 @@
 """Asks core to do something and waits for its answer
 (docs/admin-plan.md, section 8).
 
-Core drops a command older than the same 15 seconds this waits, so "did not
-answer" always means the command was not and will not be carried out. The
+Core drops a command older than COMMAND_MAX_AGE_SECONDS and stops one that runs
+for HANDLER_TIMEOUT_SECONDS, so a command picked up at the last moment still
+answers within the two together. This waits that long and a second more: after
+it, "the bot did not answer" is true, and the command can no longer run. (The
+two machines' clocks are taken to agree.) The
 caller records the command and its result in the audit log: this module has no
 request to take the user and address from.
 """
@@ -13,7 +16,7 @@ from classes import admin_protocol
 
 from dashboard import redis_store
 
-WAIT_SECONDS = admin_protocol.COMMAND_MAX_AGE_SECONDS
+WAIT_SECONDS = admin_protocol.COMMAND_MAX_AGE_SECONDS + admin_protocol.HANDLER_TIMEOUT_SECONDS + 1
 POLL_SECONDS = 0.25
 NO_ANSWER = "The bot did not answer"
 

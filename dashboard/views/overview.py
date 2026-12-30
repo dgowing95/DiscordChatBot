@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
 
-from classes import admin_protocol, redis_client, settings_registry as registry
+from classes import admin_protocol, settings_registry as registry
 
-from dashboard import redis_store, settings_store
+from dashboard import config, redis_store, settings_store
 from dashboard.app import render
 from dashboard.auth import User, require
 
@@ -27,10 +27,6 @@ SERVERS_SHOWN = 10
 CHANGES_SHOWN = 10
 VALUE_SHOWN = 60
 REASON_SHOWN = 200
-
-# content_guard.guard_disabled's rule. Copied: that module can pull in an HTTP
-# library the dashboard's image does not have.
-_GUARD_OFF = ("0", "false", "no", "off")
 
 
 # --- small helpers -----------------------------------------------------------------
@@ -70,11 +66,6 @@ def _when(at) -> dict:
 def _label(name: str) -> str:
     setting = registry.get(name)
     return setting.label if setting else str(name)
-
-
-def _redis_has_password() -> bool:
-    # What the client really sends, so the warning cannot disagree with it.
-    return bool(redis_client._auth())
 
 
 # --- what core published -----------------------------------------------------------
@@ -149,11 +140,12 @@ def _invalid_values(core: dict | None, rows: list, servers: dict) -> list:
     return items
 
 
-def _warnings(core: dict | None, stored, rows: list, servers: dict, never: bool) -> list:
+def _warnings(core: dict | None, stored, rows: list, servers: dict) -> list:
     warnings = []
-    if never:
-        warnings.append(_warning("never", "Start the bot with the dashboard switched on: it copies the "
-                                          "chart's values in and starts reporting.", level="info"))
+    # Also what a new install is told: nothing is stored until the bot starts.
+    locked = settings_store.locked_reason(stored)
+    if locked:
+        warnings.append(_warning("locked", locked, level="error"))
 
     pending = core.get("restart_pending") if core else None
     if isinstance(pending, dict) and pending:
@@ -182,13 +174,12 @@ def _warnings(core: dict | None, stored, rows: list, servers: dict, never: bool)
             "so the bot does not use what is stored.",
             level="error", items=invalid))
 
-    guard = settings_store.resolved(stored).get("CONTENT_GUARD_ENABLED", "1")
-    if guard.strip().lower() in _GUARD_OFF:
+    if settings_store.guard_off(stored):
         warnings.append(_warning(
             "guard", "The content guard is off: web searches, links and picture requests are not checked.",
             href="/settings#CONTENT_GUARD_ENABLED", link="Change it in Global settings"))
 
-    if not _redis_has_password():
+    if not config.current().redis_has_password:
         warnings.append(_warning(
             "password", "Redis has no password. Anyone who can reach it can change settings. "
                         "Set redis.password in the chart."))
@@ -245,10 +236,10 @@ def _what(entry: dict) -> str:
     if action == "settings.import":
         return f"imported {label}: {change}"
     if action == "settings.note":
-        about = f"blocked user {user}" if target.startswith("blocked:") else label
-        return f"{'changed' if new else 'removed'} the note on {about}"
+        return f"{'changed' if new else 'removed'} the note on {label}"
+    note = f" ({_cut(entry['detail'])})" if entry.get("detail") else ""
     if action == "blocked.add":
-        return f"blocked user {user}"
+        return f"blocked user {user}{note}"
     if action == "blocked.remove":
         return f"unblocked user {user}"
     if action == "blocked.note":
@@ -294,7 +285,7 @@ async def _overview(request: Request) -> dict:
         "live": live,
         "never": never,
         "silent": bot.get("text") or "The bot has not reported in. Changes are saved and apply when it is back.",
-        "warnings": _warnings(core, stored, settings_store.rows(stored), servers, never),
+        "warnings": _warnings(core, stored, settings_store.rows(stored), servers),
         "changes": await _changes(servers),
     }
 

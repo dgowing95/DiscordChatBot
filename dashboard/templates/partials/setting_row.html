@@ -48,7 +48,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
   {% else %}
   <form class="setting-control" {{ form_attributes("/settings/" ~ name) }}>
     {{ drawn_with() }}
-    {% set bad = 'aria-invalid="true"'|safe if item.error or item.row.invalid else "" %}
+    {% set bad = item.error or item.row.invalid %}
     {% set off = not item.installed %}
     {% if setting.kind == "bool" %}
     <span id="value-{{ name }}" class="setting-switch" role="radiogroup" aria-label="{{ setting.label }}">
@@ -56,7 +56,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
       <label class="check"><input type="radio" name="value" value="0"{% if item.value == "0" or off %} checked{% endif %}{% if off %} disabled{% endif %}> Off</label>
     </span>
     {% elif setting.kind == "choice" %}
-    <select id="value-{{ name }}" name="value" {{ bad }}>
+    <select id="value-{{ name }}" name="value"{% if bad %} aria-invalid="true"{% endif %}>
       {% if item.value not in setting.choices %}<option value="" selected disabled>Default</option>{% endif %}
       {% for choice in setting.choices %}
       <option value="{{ choice }}"{% if item.value == choice %} selected{% endif %}>{{ choice }}</option>
@@ -66,10 +66,10 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
     <input id="value-{{ name }}" type="number" name="value" value="{{ item.value }}" placeholder="Default" required
            step="{{ '1' if setting.kind == 'int' else 'any' }}"
            {% if setting.min is not none %}min="{{ setting.min }}"{% endif %}
-           {% if setting.max is not none %}max="{{ setting.max }}"{% endif %} {{ bad }}>
+           {% if setting.max is not none %}max="{{ setting.max }}"{% endif %}{% if bad %} aria-invalid="true"{% endif %}>
     {% else %}
     <input id="value-{{ name }}" type="text" name="value" value="{{ item.value }}" placeholder="Default"
-           {% if setting.kind == "timezone" %}list="timezones"{% endif %} {{ bad }}>
+           {% if setting.kind == "timezone" %}list="timezones"{% endif %}{% if bad %} aria-invalid="true"{% endif %}>
     {% endif %}
     {% if not off %}
     <button type="submit" class="button button-primary"{% if item.locked %} disabled{% endif %}>Save</button>
@@ -84,6 +84,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
     {% if item.row.differs_from_chart %}<span class="badge state-headsup">differs from chart</span>{% endif %}
     {% if item.row.chart_changed %}<span class="badge state-waiting">chart changed</span>{% endif %}
     {% if item.row.invalid %}<span class="badge state-failed">invalid: {{ item.row.invalid }}</span>{% endif %}
+    {% if item.row.chart_refused %}<span class="badge state-headsup">The chart's value &ldquo;{{ item.row.chart|truncate(60) }}&rdquo; is not one the dashboard can store</span>{% endif %}
     {% if item.needs_restart %}<span class="badge state-working">needs restart</span>
       {% if item.running is not none %}<span>Running now: {{ item.running }}</span>{% endif %}{% endif %}
     {% if not item.installed %}<span class="badge state-over">The chart did not install this</span>{% endif %}

@@ -106,12 +106,18 @@ def _shown(text: str) -> str:
     return repr(text if len(text) <= 60 else text[:60] + "...")
 
 
+def _number(value) -> str:
+    """A whole number in full ("1e+09 is above 1e+09" says nothing), anything
+    else, and a huge one, the short way."""
+    return str(int(value)) if abs(value) < 1e19 and value == int(value) else f"{value:g}"
+
+
 def _in_bounds(setting: Setting, value):
     highest = MAX_NUMBER if setting.max is None else setting.max
     if setting.min is not None and value < setting.min:
-        raise Invalid(f"{setting.name}: {value:g} is below {setting.min:g}")
+        raise Invalid(f"{setting.name}: {_number(value)} is below {_number(setting.min)}")
     if value > highest:
-        raise Invalid(f"{setting.name}: {value:g} is above {highest:g}")
+        raise Invalid(f"{setting.name}: {_number(value)} is above {_number(highest)}")
     return value
 
 

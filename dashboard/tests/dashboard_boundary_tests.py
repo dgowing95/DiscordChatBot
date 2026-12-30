@@ -6,7 +6,8 @@ import statements reachable from every dashboard module, through the source,
 including the ones inside functions (core's stores import `metrics` that way),
 and fails with the chain that reaches something the image does not have.
 
-Also here: the dashboard's pins match core's, since CI only installs core's.
+Also here: a package shared with core is pinned in core's requirements only,
+which the dashboard's image takes as constraints.
 """
 import ast
 import re
@@ -87,14 +88,25 @@ def dashboard_modules() -> list[str]:
     return names
 
 
-def pins(*paths: Path) -> dict[str, str]:
+def normalised(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def dashboard_requirements() -> dict[str, str | None]:
+    """name -> the version dashboard/requirements.txt pins, None for a bare
+    name. Any other kind of line fails."""
     found = {}
-    for path in paths:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            match = re.match(r"^([A-Za-z0-9._-]+)==([^\s;#]+)", line)
-            if match:
-                found[re.sub(r"[-_.]+", "-", match[1]).lower()] = match[2]
+    for line in (DASHBOARD / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            match = re.fullmatch(r"([A-Za-z0-9._-]+)(?:==([^\s;#]+))?", line.strip())
+            assert match, f"dashboard/requirements.txt: write a name or name==version, not {line!r}"
+            found[normalised(match[1])] = match[2]
     return found
+
+
+def core_pins() -> set[str]:
+    text = (ROOT / "core" / "requirements.txt").read_text(encoding="utf-8")
+    return {normalised(name) for name in re.findall(r"(?m)^([A-Za-z0-9._-]+)==", text)}
 
 
 def test_the_dashboard_reaches_none_of_the_bots_runtime():
@@ -106,9 +118,9 @@ def test_the_dashboard_reaches_none_of_the_bots_runtime():
 
 def test_every_package_the_dashboard_reaches_is_in_its_requirements():
     _, external = walk(dashboard_modules())
-    listed = pins(DASHBOARD / "requirements.txt")
+    listed = dashboard_requirements()
     missing = [" -> ".join(chain) for name, chain in sorted(external.items())
-               if name.replace("_", "-").lower() not in listed]
+               if normalised(name) not in listed]
     assert not missing, "not in dashboard/requirements.txt:\n" + "\n".join(missing)
 
 
@@ -140,12 +152,16 @@ def test_no_dashboard_module_shares_a_name_with_another_module():
     assert not shared, f"dashboard modules named like others: {shared}"
 
 
-def test_the_dashboard_pins_the_same_versions_as_core():
-    lines = [line for line in (DASHBOARD / "requirements.txt").read_text(encoding="utf-8").splitlines()
-             if line.strip() and not line.startswith("#")]
-    ours = pins(DASHBOARD / "requirements.txt")
-    assert len(ours) == len(lines), "every line of dashboard/requirements.txt must be name==version"
-    core = pins(ROOT / "core" / "requirements.txt", ROOT / "core" / "requirements-dev.txt")
-    different = {name: (version, core.get(name)) for name, version in ours.items()
-                 if core.get(name) != version}
-    assert not different, f"package: (dashboard's version, core's): {different}"
+def test_no_package_is_pinned_twice():
+    """A version here for a package core pins would conflict at the next bump."""
+    core = core_pins()
+    twice = sorted(name for name, version in dashboard_requirements().items() if version and name in core)
+    assert not twice, f"core/requirements.txt pins these: leave only the name: {twice}"
+
+
+def test_every_dashboard_package_has_a_version_from_somewhere():
+    """A bare name core does not pin would float in the image."""
+    core = core_pins()
+    floating = sorted(name for name, version in dashboard_requirements().items()
+                      if not version and name not in core)
+    assert not floating, f"pin these with == in dashboard/requirements.txt: {floating}"

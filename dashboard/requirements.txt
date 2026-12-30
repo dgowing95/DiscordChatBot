@@ -1,29 +1,30 @@
-# The dashboard's image. Every package here is also pinned in
-# core/requirements.txt or core/requirements-dev.txt, and must have the same
-# version: CI tests the dashboard in core's environment
-# (dashboard/tests/dashboard_boundary_tests.py fails when the two differ).
+# The dashboard's packages, every one by name. A bare name is shared with core:
+# its version comes from core/requirements.txt, passed with -c, so a bump there
+# needs no edit here. A version is written here only for a package core does
+# not pin (dashboard/tests/dashboard_boundary_tests.py checks both).
+#   pip install -r dashboard/requirements.txt -c core/requirements.txt
 annotated-doc==0.0.7
-annotated-types==0.8.0
-anyio==4.16.0
-click==8.5.1
+annotated-types
+anyio
+click
 fastapi==0.170.7
-h11==0.16.0
-httpcore2==2.16.2
-httpx2==2.16.2
-idna==3.20
+h11
+httpcore2
+httpx2
+idna
 Jinja2==3.1.6
 MarkupSafe==3.0.4
-opentelemetry-api==1.45.2
+opentelemetry-api
 # pydantic pins pydantic-core exactly, so pydantic_core is deliberately not
 # listed (see core/requirements.txt).
-pydantic==2.14.3
-python-multipart==0.0.33
-redis==8.1.0
-starlette==1.10.0
-truststore==0.10.5
-typing-inspection==0.4.5
-typing_extensions==4.16.0
+pydantic
+python-multipart
+redis
+starlette
+truststore
+typing-inspection
+typing_extensions
 # The slim image has no system timezone database, and the settings registry
 # checks timezone names against zoneinfo.
-tzdata==2026.6
-uvicorn==0.54.0
+tzdata
+uvicorn

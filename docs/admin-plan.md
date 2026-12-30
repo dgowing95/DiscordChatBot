@@ -628,9 +628,9 @@ For anything only the core process can do, the dashboard adds an entry to a Redi
 
 Core reads the stream in one background task and answers by writing
 `dcb:admin:v1:<instance>:result:<id>` (kept 5 minutes). The page polls for the result for up to
-15 seconds and then shows it: "Stopped", "It had already finished", or "The bot did not answer".
-Core drops a command older than those same 15 seconds, so "did not answer" always means the
-command was not and will not be carried out.
+26 seconds and then shows it: "Stopped", "It had already finished", or "The bot did not answer".
+Core drops a command older than 15 seconds and gives its handler 10 seconds, so after 26
+seconds "did not answer" always means the action did not happen and will not happen later.
 
 | Command | Does |
 |---|---|
@@ -894,8 +894,9 @@ Also touched:
 - `release.yaml`: a sixth image, `dashboard-<tag>`. Every other image builds from its own folder;
   this one needs `core/classes` too. Do not simply use the repository root as the build context:
   there is no root `.dockerignore`, so `.env` files, the virtual environment and local private data
-  would be sent to the build. Use named build contexts (one for `dashboard/`, one for
-  `core/classes`), or add a root `.dockerignore` that allows only those two folders.
+  would be sent to the build. As built: the context is `dashboard/`, with `core/` as a named
+  build context for its modules and for `requirements.txt`, which pip takes as constraints, so
+  a package the two share is pinned in one place.
 - `verify-artifacts.yaml` (the per-image build and smoke test on a pull request, and `helm lint`,
   the one place helm is installed, so the chart's render checks are tested there), `tests.yaml`,
   `v3-dev-images.yaml` and `.github/dependabot.yml` (a `/dashboard` entry).

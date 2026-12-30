@@ -4,20 +4,24 @@ from hashes seeded in the fake Redis.
 Run from the repo root: pytest dashboard/tests/dashboard_overview_tests.py
 """
 import asyncio
+import dataclasses
 import json
 import re
 
 import pytest
 
-from classes import admin_protocol, content_guard, runtime_settings
-
-from dashboard.views import overview
+from classes import admin_protocol, runtime_settings
 
 
-@pytest.fixture(autouse=True)
-def redis_password(monkeypatch):
-    """Set, so that a test of another warning sees only that warning."""
-    monkeypatch.setenv("REDIS_PASSWORD", "a-test-password")
+@pytest.fixture
+def settings(settings):
+    """With a Redis password, so that a test of another warning sees only that one."""
+    return dataclasses.replace(settings, redis_has_password=True)
+
+
+def stored_something(fake_redis):
+    """A store that was filled, so nothing is locked."""
+    settings_hash(fake_redis, runtime_settings.GLOBAL, {"QUEUE_WORKERS": "2"})
 
 
 def run(awaitable):
@@ -65,7 +69,7 @@ def tiles(html):
 
 def test_an_empty_redis_says_what_to_do(client):
     html = page(client)
-    assert "Start the bot with the dashboard switched on" in html
+    assert html.count("Start the bot with the dashboard on") == 1 and "notice-error" in html
     assert "stat-value" not in html and "Servers</h2>" not in html
     assert "Nothing has been changed yet." in html
     assert "Nothing needs attention." not in html
@@ -73,6 +77,7 @@ def test_an_empty_redis_says_what_to_do(client):
 
 
 def test_a_running_bot_shows_its_numbers(client, fake_redis, clock):
+    stored_something(fake_redis)
     put_core(fake_redis, clock)
     put_server(fake_redis, 123456789012345678, "Zeta")
     put_server(fake_redis, 223456789012345678, "<b>alpha</b>", members=42)
@@ -98,6 +103,7 @@ def test_only_ten_servers_are_listed(client, fake_redis, clock):
 
 
 def test_a_silent_bot_shows_no_old_numbers(client, fake_redis, clock):
+    stored_something(fake_redis)
     settings_hash(fake_redis, runtime_settings.CHART, {"MSG_HISTORY_LIMIT": "5"})
     put_core(fake_redis, clock)
     put_server(fake_redis, 123456789012345678, "Zeta")
@@ -111,7 +117,18 @@ def test_a_silent_bot_shows_no_old_numbers(client, fake_redis, clock):
     assert "Start the bot" not in html
 
 
+def test_lost_settings_are_a_warning(client, fake_redis, clock):
+    put_core(fake_redis, clock)
+    settings_hash(fake_redis, runtime_settings.CHART, {"MSG_HISTORY_LIMIT": "5"})
+    html = page(client)
+    assert "The stored settings are gone from Redis" in html and "notice-error" in html
+    assert "Nothing needs attention." not in html
+    stored_something(fake_redis)
+    assert "Nothing needs attention." in live(client)
+
+
 def test_a_broken_state_is_not_an_error(client, fake_redis, clock):
+    stored_something(fake_redis)
     put_core(fake_redis, clock, queue="x", brain=[1], lanes=[None, {"in_use": "a"}], guild_count=True,
              started="soon", at=None, restart_pending=[1], invalid="x")
     run(fake_redis.hset(admin_protocol.key("test", admin_protocol.GUILDS), "1", "not json"))
@@ -182,22 +199,14 @@ def test_the_content_guard_warning(client, fake_redis, clock, stored, chart, off
     assert ('href="/settings#CONTENT_GUARD_ENABLED"' in html) is off
 
 
-@pytest.mark.parametrize("value", ["0", "false", "no", " OFF ", "1", "true", "yes", "on", "", "junk"])
-def test_the_copied_guard_rule_is_cores(value):
-    copied = value.strip().lower() in overview._GUARD_OFF
-    assert copied is content_guard.guard_disabled({"CONTENT_GUARD_ENABLED": value})
-
-
-@pytest.mark.parametrize("password", [None, ""])
-def test_redis_without_a_password(client, fake_redis, clock, monkeypatch, password):
-    if password is None:
-        monkeypatch.delenv("REDIS_PASSWORD")
-    else:
-        monkeypatch.setenv("REDIS_PASSWORD", password)
+@pytest.mark.parametrize("password", [None, "", "a-test-password"])
+def test_redis_without_a_password(make_web, browser, sign_in, fake_redis, clock, password):
+    signed = browser(make_web(env={} if password is None else {"REDIS_PASSWORD": password}))
+    sign_in(signed)
     put_core(fake_redis, clock)
-    html = page(client)
-    assert "Redis has no password." in html and "redis.password" in html
-    assert "Nothing needs attention." not in html
+    html = page(signed)
+    assert ("Redis has no password." in html) is (not password)
+    assert ("redis.password" in html) is (not password)
 
 
 def test_recent_changes_newest_first_in_plain_words(client, fake_redis, clock):
@@ -208,11 +217,15 @@ def test_recent_changes_newest_first_in_plain_words(client, fake_redis, clock):
               guild="123456789012345678")
     put_audit(fake_redis, clock, "settings.use_chart", target="MSG_HISTORY_LIMIT", old="9")
     put_audit(fake_redis, clock, "blocked.add", target="223456789012345678")
-    put_audit(fake_redis, clock, "settings.note", target="blocked:223456789012345678", new="spam")
+    put_audit(fake_redis, clock, "blocked.note", target="223456789012345678", new="spam")
+    put_audit(fake_redis, clock, "blocked.remove", target="323456789012345678", detail="old")
+    put_audit(fake_redis, clock, "blocked.add", target="423456789012345678", detail="<b>spam</b>")
     put_audit(fake_redis, clock, "<script>odd</script>", target="x" * 200, name="<u>Eve</u>")
     clock.advance(300)
     html = page(client)
     order = ["&lt;script&gt;odd&lt;/script&gt;",
+             "blocked user 423456789012345678 (&lt;b&gt;spam&lt;/b&gt;)",
+             "unblocked user 323456789012345678",
              "changed the note on blocked user 223456789012345678",
              "blocked user 223456789012345678",
              "removed the stored value of Messages in a prompt",

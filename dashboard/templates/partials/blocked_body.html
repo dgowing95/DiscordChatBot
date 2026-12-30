@@ -7,16 +7,18 @@
     <p class="page-lead">The bot ignores a blocked user completely, in every server: their messages, commands, buttons and speech get no answer. They are never told.</p>
   </header>
 
-  {% if error %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+  {% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
+  {% if error and error != locked %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
   {% if message %}<div class="notice notice-info" role="status">{{ message }}</div>{% endif %}
 
   {% if invalid %}
   <div class="notice notice-warn">
     <p><strong>The stored list cannot be read.</strong> It was probably changed by hand. The bot keeps using the last list it could read, and nothing can be added or removed here until this one is fixed.</p>
-    <p>Fix it by hand, or use "Use chart value" for "Blocked users" on <a href="/settings">Global settings</a>.</p>
+    <p>To replace it, import a settings file with the right <span class="mono">BLOCKED_USER_IDS</span> on <a href="/settings">Global settings</a>, or fix that field by hand in Redis.</p>
     <p class="mono blocked-raw">{{ raw }}</p>
   </div>
   {% else %}
+  {% if not locked %}
   <form class="card" method="post" action="/blocked" hx-post="/blocked" hx-target="#blocked-body" hx-swap="outerHTML">
     <h2 class="card-title">Block someone</h2>
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -35,9 +37,10 @@
     </div>
     <button type="submit" class="button button-primary">Block</button>
   </form>
+  {% endif %}
 
   {% if rows %}
-  {% if from_chart %}<p class="muted">This is the list from the chart. The first change here saves it in the dashboard.</p>{% endif %}
+  {% if from_chart and not locked %}<p class="muted">This is the list from the chart. The first change here saves it in the dashboard.</p>{% endif %}
   <div class="card">
     <ul class="items">
       {% for row in rows %}
@@ -54,6 +57,7 @@
           {% if row.note %}<p>{{ row.note }}</p>{% endif %}
           {% if row.by or row.when %}<p class="muted">Recorded{% if row.by %} by {{ row.by }}{% endif %}{% if row.when %}, {{ row.when }}{% endif %}</p>{% endif %}
         </div>
+        {% if not locked %}
         <div class="blocked-actions">
           <details>
             <summary class="button button-quiet">Edit note</summary>
@@ -76,12 +80,13 @@
             </div>
           </details>
         </div>
+        {% endif %}
       </li>
       {% endfor %}
     </ul>
   </div>
   {% else %}
-  <p class="empty">Nobody is blocked. To block someone, add their Discord user id above.</p>
+  <p class="empty">Nobody is blocked.{% if not locked %} To block someone, add their Discord user id above.{% endif %}</p>
   {% endif %}
   {% endif %}
 </div>

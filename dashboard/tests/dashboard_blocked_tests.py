@@ -1,6 +1,5 @@
 """The Blocked users page (dashboard/views/blocked.py), on the real
-settings_store. The fake Redis cannot run Lua, so the store's one script is
-repeated here in Python.
+settings_store, with the Python twin of its script (settings_script.py).
 
 Run from the repo root: pytest dashboard/tests/dashboard_blocked_tests.py
 """
@@ -9,6 +8,7 @@ import json
 
 import pytest
 
+import settings_script
 from classes import admin_protocol
 
 from dashboard import commands, settings_store
@@ -22,22 +22,6 @@ OPERATOR = "444444444444444444"
 HTMX = {"HX-Request": "true"}
 
 
-async def _write_script(fake, keys, args):
-    global_key, origin_key, rev_key = keys
-    name, saw, expected, remove, value, origin, channel = args
-    if not await fake.hlen(global_key):
-        return ["lost", ""]
-    current = await fake.hget(global_key, name)
-    if (saw == "1") != (current is not None) or (current is not None and current != expected):
-        return ["conflict", current or ""]
-    assert remove == "0"    # the block list is never removed, only rewritten
-    await fake.hset(global_key, name, value)
-    await fake.hset(origin_key, name, origin)
-    await fake.incr(rev_key)
-    await fake.publish(channel, "x")
-    return ["ok", ""]
-
-
 def run(coroutine):
     return asyncio.run(coroutine)
 
@@ -45,7 +29,7 @@ def run(coroutine):
 @pytest.fixture
 def redis(fake_redis):
     """Core has filled the global hash, with no block list in it yet."""
-    fake_redis.scripts[settings_store._WRITE_SCRIPT] = _write_script
+    settings_script.register(fake_redis)
     run(fake_redis.hset(SETTINGS + "global", "QUEUE_WORKERS", "2"))
     run(fake_redis.set(ADMIN + "core", "{}"))   # the bot is reporting in
     return fake_redis
@@ -106,6 +90,8 @@ def test_an_empty_redis(client):
     assert page.status_code == 200
     assert "0 blocked" in page.text and "Nobody is blocked" in page.text
     assert "They are never told." in page.text
+    assert "Nothing is stored yet" in page.text and 'action="/blocked' not in page.text
+    assert "add their Discord user id" not in page.text
     assert 'name="expected"' not in page.text
     assert "<script>" not in page.text and "style=" not in page.text
 
@@ -164,7 +150,7 @@ def test_add(client, redis, admin_id):
     [entry] = audit(redis, "blocked.add")
     assert entry["target"] == ALICE and entry["detail"] == "spamming the channel"
     assert entry["by"] == admin_id
-    assert [e["new"] for e in audit(redis, "settings.save")] == [ALICE]
+    assert [e["action"] for e in audit(redis)] == ["blocked.add"]
 
 
 def test_add_without_a_note_still_records_who_and_when(client, redis, admin_id):
@@ -246,6 +232,22 @@ def test_a_list_that_keeps_changing_is_reported(client, redis, monkeypatch):
     assert note(redis, ALICE) is None and not audit(redis)
 
 
+@pytest.mark.parametrize("left, reason", [("origin", "stored settings are gone"),
+                                          (None, "Nothing is stored yet")])
+def test_locked_settings_are_said_up_front(client, redis, left, reason):
+    run(redis.delete(SETTINGS + "global"))
+    block(redis, ALICE, "chart")
+    if left:
+        run(redis.hset(SETTINGS + left, NAME, "{}"))
+    if not left:
+        run(redis.delete(SETTINGS + "chart"))
+    page = client.get("/blocked").text
+    assert reason in page
+    assert 'action="/blocked' not in page and ">Remove</summary>" not in page and "Edit note" not in page
+    answer = client.post(f"/blocked/{ALICE}/note", data={"note": "x"}, headers=HTMX)
+    assert answer.status_code == 409 and reason in answer.text and note(redis, ALICE) is None
+
+
 def test_lost_settings_are_not_written_into(client, redis):
     run(redis.delete(SETTINGS + "global"))
     block(redis, ALICE, "chart")
@@ -263,6 +265,7 @@ def test_remove(client, redis):
     assert stored(redis) == BOB and note(redis, ALICE) is None
     [entry] = audit(redis, "blocked.remove")
     assert entry["target"] == ALICE and entry["detail"] == "spam"
+    assert [e["action"] for e in audit(redis)] == ["blocked.add", "blocked.add", "blocked.remove"]
 
 
 def test_remove_the_last_one_stores_an_empty_list(client, redis):
@@ -288,7 +291,9 @@ def test_edit_the_note(client, redis):
     add(client, ALICE, "spam")
     answer = client.post(f"/blocked/{ALICE}/note", data={"note": "abuse"}, headers=HTMX)
     assert answer.status_code == 200 and note(redis, ALICE)["text"] == "abuse"
-    assert audit(redis, "settings.note")[-1]["new"] == "abuse"
+    assert [e["action"] for e in audit(redis)] == ["blocked.add", "blocked.note"]
+    entry = audit(redis)[-1]
+    assert (entry["target"], entry["old"], entry["new"], entry["detail"]) == (ALICE, "spam", "abuse", "abuse")
     client.post(f"/blocked/{ALICE}/note", data={"note": ""}, headers=HTMX)
     assert note(redis, ALICE)["text"] == "No reason given"
     long = client.post(f"/blocked/{ALICE}/note", data={"note": "x" * 301}, headers=HTMX)
@@ -308,7 +313,7 @@ def test_an_invalid_stored_list_is_shown_and_left_alone(client, redis):
     bad = f"{ALICE},<script>alert(1)</script>"
     block(redis, bad)
     page = client.get("/blocked").text
-    assert "cannot be read" in page and "Use chart value" in page
+    assert "cannot be read" in page and "import a settings file" in page and "Use chart value" not in page
     assert "&lt;script&gt;alert(1)" in page and "<script>alert" not in page
     assert 'action="/blocked' not in page
     for answer in (add(client, BOB, expected=bad),
@@ -316,6 +321,15 @@ def test_an_invalid_stored_list_is_shown_and_left_alone(client, redis):
                    client.post(f"/blocked/{ALICE}/note", data={"note": "x"}, headers=HTMX)):
         assert answer.status_code == 409 and "not changed" in answer.text
     assert stored(redis) == bad and note(redis, ALICE) is None and not audit(redis)
+
+
+def test_an_import_replaces_an_unreadable_list(client, redis):
+    """What the page tells the operator to do."""
+    block(redis, "nobody")
+    text = json.dumps({"version": 1, "global": {NAME: ALICE}})
+    answer = client.post("/settings/import", data={"data": text, "confirm": "1", f"had_{NAME}": "1",
+                                                   f"expected_{NAME}": "nobody"})
+    assert answer.status_code == 200 and stored(redis) == ALICE
 
 
 # --- names ------------------------------------------------------------------------------

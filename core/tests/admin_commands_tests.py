@@ -304,3 +304,8 @@ async def test_a_user_that_does_not_exist(monkeypatch):
     client = _client(monkeypatch, fetched=missing)
     assert await _look_up() == {"ok": False, "text": "No such user", "data": {}}
     client.admin_status.set_user.assert_not_awaited()
+
+
+def test_the_handler_limit_is_the_one_the_dashboard_waits_for():
+    commands = admin_commands.CommandReader(FakeRedis(), INSTANCE)
+    assert commands.handler_timeout == protocol.HANDLER_TIMEOUT_SECONDS == 10

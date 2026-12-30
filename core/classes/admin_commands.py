@@ -29,14 +29,13 @@ logger = logging.getLogger(__name__)
 BLOCK_MILLISECONDS = 2000
 BATCH = 10
 RETRY_SECONDS = 5.0
-HANDLER_TIMEOUT_SECONDS = 10.0
 FAILED = "The bot could not do that"
 
 _ID_RE = re.compile(r"[0-9a-f]{32}")
 
 
 class CommandReader:
-    def __init__(self, redis, instance: str, *, handler_timeout: float = HANDLER_TIMEOUT_SECONDS,
+    def __init__(self, redis, instance: str, *, handler_timeout: float = protocol.HANDLER_TIMEOUT_SECONDS,
                  now=time.time):
         self.redis = redis
         self.instance = instance

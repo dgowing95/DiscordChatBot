@@ -34,7 +34,8 @@ Structure, never wording:
 
 **The dashboard is on for the whole run.** `start_stack.sh` gives core
 `DASHBOARD_ENABLED=1`, so every check runs with core taking its settings from
-Redis. The path with the dashboard off, which is how a bot without the
+Redis. Redis has a password made for each run (`.e2e/redis-password`), so core
+and the dashboard sign in to it as they would on a real install. The path with the dashboard off, which is how a bot without the
 dashboard runs, is covered by the unit tests only. The checks sign in with
 `DASHBOARD_DEV_LOGIN` (a made-up id on `127.0.0.1`), so they need no secret;
 the Discord login itself is not checked here.

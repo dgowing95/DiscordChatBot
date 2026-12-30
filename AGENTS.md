@@ -653,28 +653,41 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       `dashboard_routes_tests.py` walks the app and fails for a route without it. A route HTMX asks
       on a timer takes `poll=True`, or an open tab would never reach the idle timeout.
     - **Every request that changes something** needs the session's CSRF token (HTMX sends it as a
-      header, a plain form as a field) and an `Origin` that is the configured base URL. The
-      address always comes from `DASHBOARD_BASE_URL`, never from the request.
+      header, a plain form as a field) and an `Origin` that is the configured base URL. A
+      signed-out one is refused before its body is read, and no body may pass 2 MiB (`app.Guard`).
+      The address always comes from `DASHBOARD_BASE_URL`, never from the request (so
+      `redirect_slashes` is off: FastAPI builds that redirect from the `Host` header).
+    - **Sign-in limits** (`auth.sign_in_allowed`) must never let a stranger lock the operators
+      out: a per-address limit only for a public address the proxy really passed on (IPv6 by its
+      /64), else one high limit for everyone; the callback is counted only after its `state` was
+      accepted.
     - **The CSP allows nothing inline**: no `<script>` or `style=` in a template, no `hx-on`
       (htmx's eval is off). Styles go in `static/app.css`, behaviour is HTMX attributes.
     - **Settings are changed only through `settings_store.py`**: checked by the registry, stored in
       its canonical form, written with the origin in one atomic step that also refuses a save made
       from a stale page, then `rev` is raised and `changed` published, which is what core's
       `settings_sync` waits for. It refuses to save into a store that has lost its values (core
-      would load the one field and drop the rest to the chart's). Every change is audited.
+      would load the one field and drop the rest to the chart's). Every change is audited, one
+      entry per thing the operator did. A row shows what core runs with (`resolved()`, core's own
+      resolution with the `chart` hash as the env step), not what the registry would accept.
     - **What core tells it** (`admin_status.py`, only with `DASHBOARD_ENABLED`): the `core` key
       every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
       stored values it refused), the `guilds` hash (on ready and on join / leave / rename) and
       names in `users`. A missing `core` key is how the dashboard knows the bot is down.
     - **Commands** (`admin_commands.py`): the dashboard adds to a Redis stream, core reads only
       what arrives after it started, drops anything older than 15 s (a command never runs late),
-      checks it against `admin_protocol.COMMANDS_ALLOWED`, runs one at a time and writes the
-      result under the command's id for 5 minutes. So far only `user.lookup`. **A new command**
+      checks it against `admin_protocol.COMMANDS_ALLOWED`, runs one at a time (10 s each) and
+      writes the result under the command's id for 5 minutes. The dashboard waits 26 s, the sum,
+      so "the bot did not answer" means it will not happen later. So far only `user.lookup`. **A new command**
       goes in `COMMANDS_ALLOWED` with its argument check, gets a handler in `main.py`, and the
       page that sends it writes the audit entry.
-    - **The image** is built from `dashboard/` with `core/classes` as a named build context, never
-      from the repository root (which holds `.env` files). `release.yaml`'s job and
-      `verify-artifacts.yaml`'s must stay the same build.
+    - **The image** is built from `dashboard/` with `core/` as a named build context (its modules,
+      and `requirements.txt` as pip constraints), never from the repository root (which holds
+      `.env` files). `release.yaml`'s job and `verify-artifacts.yaml`'s must stay the same build.
+      **`core/requirements.txt` is the one pin of every package the two share**: the dashboard's
+      file names them bare and pins only what core does not have, so a Dependabot bump in `/core`
+      reaches the dashboard's image with no second edit (`dashboard_boundary_tests.py` keeps the
+      two files in that shape).
     - **Tests**: `dashboard/tests/dashboard_*_tests.py`, run by the same bare `pytest` against a
       fake Redis (`fake_redis.py`) and Starlette's test client; the `client` fixture is signed in.
 
@@ -957,7 +970,7 @@ with the reason. Defaults are in brackets.
 
 - **Framework:** `pytest`, configured in `pyproject.toml` at the repo root (`python_files = *_tests.py`,
   plus `testpaths` and `pythonpath`).
-- **Prereq:** a Python 3.14 venv (what CI, the release gate and the core image use) with `pip install -r core/requirements-dev.txt`.
+- **Prereq:** a Python 3.14 venv (what CI, the release gate and the core image use) with `pip install -r core/requirements-dev.txt -r dashboard/requirements.txt` (one call: the dashboard's file takes the versions of what it shares with core from core's pins).
 - **Run** from the repo root, no arguments and no `PYTHONPATH`: `pytest`. This is exactly what CI runs
   (`tests.yaml`, and again as `release.yaml`'s gate), so a new test file is picked up with no list to
   update. ~2500 tests, roughly 45 seconds. A new setting fails it until it has an env-table row, an
