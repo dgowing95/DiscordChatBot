@@ -28,6 +28,16 @@ def _no_stored_settings_between_tests():
 
 
 @pytest.fixture(autouse=True)
+def _no_shared_workspace_manager(monkeypatch):
+    """The workspace manager is built once per process and keeps the number of
+    warm workspaces it started with (WORKSPACE_MAX_WARM is a restart
+    setting). Each test gets its own, so one that sets the variable is not
+    reading a manager an earlier test built."""
+    from classes import workspace_manager
+    monkeypatch.setattr(workspace_manager, "_WORKSPACES", None)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_prewarm(monkeypatch):
     """MessageHandler pre-warms the server's workspace on every handled
     message (WORKSPACE_PREWARM is on by default). A test must never reach

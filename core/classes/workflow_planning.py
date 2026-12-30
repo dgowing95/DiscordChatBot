@@ -87,7 +87,7 @@ async def write_plan(wf, change: str = "") -> wp.Plan:
         if raw is None and await _round(wf, rounds):
             continue
         tries += 1
-        plan, problems = wp.validate_plan(raw, max_steps=wp.max_steps(),
+        plan, problems = wp.validate_plan(raw, max_steps=wp.max_steps(workflows._limits(wf)),
                                           request=wf.record["request"])
         if plan is not None:
             workflows._store_plan(wf, plan)
@@ -147,7 +147,7 @@ async def _task(wf, change: str, problems: list, rounds: tuple) -> str:
     index = await _skills_index(wf.guild_id, header=SKILLS_HEADER)
     if index:
         parts.append(index)
-    parts.append(f"At most {wp.max_steps()} steps.")
+    parts.append(f"At most {wp.max_steps(workflows._limits(wf))} steps.")
     parts.append(f"Current datetime: {await get_current_datetime()}")
     if problems:
         parts.append("Your last plan could not be used:\n"
