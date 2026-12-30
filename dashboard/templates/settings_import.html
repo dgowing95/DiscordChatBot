@@ -9,10 +9,11 @@
   <div class="notice notice-info">{{ applied|length }} setting{{ "" if applied|length == 1 else "s" }} changed.</div>
   {% if applied %}<ul>{% for label in applied %}<li>{{ label }}</li>{% endfor %}</ul>{% endif %}
   {% for label, why in failed %}<div class="notice notice-error">{{ label }}: {{ why }}</div>{% endfor %}
-  {% for name, why in report.refused %}<div class="notice notice-warn">Left out: {{ name }}. {{ why }}</div>{% endfor %}
+  {# With the preview drawn again below, its own "Refused" lines say this. #}
+  {% if not plan %}{% for name, why in report.refused %}<div class="notice notice-warn">Left out: {% if not why.startswith(name) %}{{ name }}. {% endif %}{{ why }}</div>{% endfor %}{% endif %}
 {% endif %}
 {% if plan %}
-  {% for name, why in plan.refused %}<div class="notice notice-warn">Refused: {{ name }}. {{ why }}</div>{% endfor %}
+  {% for name, why in plan.refused %}<div class="notice notice-warn">Refused: {% if not why.startswith(name) %}{{ name }}. {% endif %}{{ why }}</div>{% endfor %}
   {% if plan.unchanged %}<p class="muted">{{ plan.unchanged }} already have the value in the file.</p>{% endif %}
   {% if changes %}
   <div class="table-wrap">

@@ -187,6 +187,15 @@ Differences from the plan:
   only for a public address the trusted proxy really passed on (IPv6 by /64), else one limit of
   6000 per 5 minutes for everyone, and the callback is counted only once its `state` was accepted.
   The first shape let a stranger lock the operators out.
+- **Requests to Discord's token endpoint** have an overall limit of their own (1500 per 5
+  minutes) and stop for as long as Discord says after it answers 429, so a flood of callbacks
+  cannot get the address blocked by Discord (5.4 is updated).
+- **A confirmation covers only what its page showed** (4.5 and 6.3 do not say so): an import, and
+  "Apply" / "Keep mine" on the chart changes, act only on the settings the page was drawn with,
+  each compared with the stored value and the chart value it showed. Anything changed meanwhile is
+  left alone and reported. "Use chart value" checks the chart value the row showed.
+- **Unblocking as a side effect asks first**: an import or an applied chart list that would
+  remove ids from the block list names them and needs a tick of its own (its value is those ids).
 - **A command's answer is waited for 26 seconds**, not 15: core takes a command up to 15 seconds
   old and gives its handler 10 (section 8 is updated).
 - **`user.lookup` is not audited**: it is a read for display. Every command that changes
@@ -244,7 +253,14 @@ Notes for later phases:
 - **Checked by hand** (2026-12-30): the dashboard image, a Redis with a password and the bot
   itself running together: a setting saved in a browser reached the bot, a second writer's change
   was refused as a conflict by the real script, a blocked id's name came back through
-  `user.lookup`, and sign-out worked as a plain form.
+  `user.lookup`, and sign-out worked as a plain form. Without the bot: applying a changed chart
+  block list was refused without its tick and again when the chart's value had moved, and an
+  import left the block list alone when someone else had changed it after the preview.
+- **A chart's proxy list** is checked for its shape only at render time: a malformed IPv6 network
+  or anything inside an `existingSecret` is still found by the dashboard at startup, which then
+  does not start.
+- **An import's preview is its confirmation for the content guard** (a warning on the preview, no
+  tick of its own); unblocking has the tick.
 
 
 ## Phase 3: Per-server settings and feature requests
