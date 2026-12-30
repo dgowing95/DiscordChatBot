@@ -303,6 +303,8 @@ _CANCELLED = {
     brain_runs.STOPPED: "Stopped",
     brain_runs.ALREADY_POSTING: "It is already posting its files, so it was left to finish",
     brain_runs.FINISHED: "It had already finished",
+    brain_runs.HANDED_OVER: ("It had already handed the job to a workflow, which has its own "
+                             "row to cancel"),
 }
 
 

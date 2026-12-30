@@ -1102,6 +1102,8 @@ async def test_a_cancel_just_after_a_start_leaves_nothing_held():
     with pytest.raises(asyncio.CancelledError):
         await _use(manager)
     assert manager.lifecycle.state("1").refcount == 0
+    # A new container nothing ran in: there is nothing to save.
+    assert not manager.lifecycle.state("1").dirty
 
 
 async def _cancel_when(env_manager, guild, ready):
@@ -1152,11 +1154,30 @@ async def test_a_cancel_while_waiting_for_a_warm_place_leaves_nothing_held():
     await asyncio.wait_for(_use(manager, "2"), 5)
 
 
+async def _prewarm_then_idle_stop(env, manager, guild):
+    manager.prewarm(guild)
+    await asyncio.gather(*list(manager._prewarm_tasks))
+    env.clock.now += 1000
+    await manager.tick()
+    assert not manager.lifecycle.is_warm(guild)
+
+
+@pytest.mark.asyncio
+async def test_a_killed_cores_unsaved_files_survive_a_pre_warm_and_idle_stop():
+    env = Env()
+    cid = (await _use(env.manager(), "1")).session.state.container_id
+    assert not env.store.data   # core is killed before any save
+    later = env.manager()
+    await _prewarm_then_idle_stop(env, later, "1")
+    assert env.client.resumed == [cid]
+    assert env.store.data[wl.snapshot_id("1")] == f"tar-of-{cid}".encode()
+
+
 @pytest.mark.asyncio
 async def test_a_cancel_while_it_stops_another_servers_workspace():
     env = Env(WORKSPACE_MAX_WARM="1")
     manager = env.manager()
-    await _use(manager, "1")   # idle and changed: it is saved when evicted
+    cid = (await _use(manager, "1")).session.state.container_id   # idle and not saved yet
     real, hung = FakeSession.persist_workspace, []
 
     async def persist(session):
@@ -1171,5 +1192,10 @@ async def test_a_cancel_while_it_stops_another_servers_workspace():
     finally:
         FakeSession.persist_workspace = real
     _settled(manager, "1", "2")
+    # Server 1's files are not lost: a pre-warm resumes the container and runs
+    # nothing, and the idle stop still saves it before removing it.
+    assert cid in env.daemon.containers and not env.store.data
+    await _prewarm_then_idle_stop(env, manager, "1")
+    assert env.store.data[wl.snapshot_id("1")] == f"tar-of-{cid}".encode()
     await asyncio.wait_for(_use(manager, "2"), 5)
     await asyncio.wait_for(_use(manager, "1"), 5)

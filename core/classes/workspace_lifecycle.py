@@ -26,7 +26,10 @@ Rules worth knowing before changing them:
     The manager serialises it with the cleanup and the stop.
   * `dirty` is set by every release and cleared by a snapshot, so an idle
     workspace nobody changed is never snapshotted twice. A pre-warm's
-    release (changed=False) leaves it: it only started the container.
+    release (changed=False) leaves it: it only started the container. A
+    resumed container starts dirty, since it may hold files that were never
+    saved (core was killed, or a stop was cancelled during the save), and an
+    idle stop removes a container that is not dirty.
 """
 from dataclasses import dataclass
 
@@ -228,10 +231,12 @@ class Lifecycle:
         s.idle_since = None
         return Decision(START)
 
-    def started(self, guild: str, now: float) -> None:
+    def started(self, guild: str, now: float, *, dirty: bool = False) -> None:
+        """dirty=True when the container may hold unsaved files (a resumed one)."""
         s = self.state(guild)
         s.phase = WARM
         s.started_at = now
+        s.dirty = s.dirty or dirty
 
     def start_failed(self, guild: str) -> bool:
         """Back to COLD. True when a reset was asked for while it started:

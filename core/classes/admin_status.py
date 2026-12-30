@@ -191,6 +191,8 @@ class AdminStatus:
 
 
 def brain_entry(run: brain_runs.Run) -> str:
+    """`request` is what the persona asked the brain for, in the model's words,
+    and `status` can be model or search text: neither is what a user typed."""
     status, turns, tokens = run.details()
     return protocol.run_entry(id=run.id, kind=run.kind, guild=run.guild, channel=run.channel,
                               user=run.user, request=run.request, started=run.started,
@@ -198,7 +200,8 @@ def brain_entry(run: brain_runs.Run) -> str:
 
 
 def workflow_entry(wf) -> str:
-    """A classes/workflows.Workflow as a `runs` field."""
+    """A classes/workflows.Workflow as a `runs` field. Its `request` is the
+    brain's text, or the user's own words from /task."""
     asking = wf.question is not None and not wf.question.done()
     record = wf.record
     return protocol.run_entry(

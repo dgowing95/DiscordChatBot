@@ -2501,3 +2501,40 @@ def test_each_steps_lookup_cards_are_counted_afresh():
     wf = SimpleNamespace(ctx={card.LOOKUPS: object(), "guild_id": 1})
     ctx = workflows._helper_ctx(wf)
     assert ctx[card.LOOKUPS] is None and ctx["guild_id"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release_fails", [False, True])
+@pytest.mark.parametrize("at", ["claim", "thread", "save"])
+async def test_a_cancelled_start_gives_the_servers_slot_back(env, monkeypatch, at, release_fails):
+    """An admin can stop the brain call that is starting it (classes/brain_runs.py)."""
+    reached = asyncio.Event()
+
+    async def hang(*args):
+        reached.set()
+        await asyncio.sleep(30)
+
+    async def claim_then_hang(*args):
+        await real_claim(*args)
+        await hang()
+
+    real_claim, real_release = env.store.claim, env.store.release
+    with monkeypatch.context() as patched:
+        if at == "claim":
+            patched.setattr(env.store, "claim", claim_then_hang)
+        elif at == "thread":
+            patched.setattr(workflows, "_open_thread", hang)
+        else:
+            patched.setattr(env.store, "save", hang)
+        if release_fails:
+            patched.setattr(env.store, "release", AsyncMock(side_effect=ConnectionError("down")))
+        task = asyncio.create_task(workflows.start_workflow(
+            _ctx(env.origin), "x", trigger=workflows.TRIGGER_SLASH))
+        await asyncio.wait_for(reached.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):   # also when Redis is down
+            await task
+    assert workflows._RUNNING == {}
+    if not release_fails:
+        assert await real_claim(1, "next", 1)   # a new workflow can start
+        await real_release(1, "next")

@@ -7,6 +7,7 @@ Run from the repo root:
 """
 import asyncio
 import contextlib
+import gc
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,13 +15,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from agents import function_tool
 from prometheus_client import REGISTRY
-from agents.testing import ModelStep, ScriptedModel, function_call
+from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
 
 from admin_commands_tests import FakeRedis as StreamRedis
 from brain_tests import _brain, _ctx, _Lease, _report_call, _Session
 from classes import (admin_commands, admin_protocol as protocol, admin_status, brain, brain_inbox,
                      brain_question, brain_result, brain_runs, llm_lanes, message_queue as mq,
-                     tool_functions, workflow_policy as wp, workflows)
+                     tool_functions, workflow_policy as wp, workflow_tools, workflows)
 from classes.laned_model import LanedModel
 
 import main as m
@@ -654,3 +655,271 @@ def test_the_cancel_commands_have_handlers_with_the_dashboard_on(monkeypatch):
     assert handlers["brain.cancel"] is m.cancel_brain_call
     assert handlers["workflow.cancel"] is m.cancel_workflow
     assert brain_runs._listeners == [publisher.changed]
+
+
+# --------------------------- a job handed to a workflow ---------------------------
+
+@pytest.mark.asyncio
+async def test_a_call_that_handed_its_job_to_a_workflow_is_not_called_stopped(monkeypatch):
+    """A stop pressed at every point of such a call: the answer is never
+    "stopped" for one whose report says a workflow was started."""
+    monkeypatch.setattr(workflows, "start_workflow", AsyncMock(return_value=SimpleNamespace(
+        ok=True, thread_url="https://thread", text="")))
+    seen = set()
+    for steps in range(500):
+        ctx = _ctx()
+        model = ScriptedModel([_call("start_workflow", {"request": "big", "reason": "r"}),
+                               ModelStep(output=[assistant_message("done")])])
+        with _world(monkeypatch, model, [workflow_tools.start_workflow]):
+            call = asyncio.create_task(brain.run_brain(ctx, "x"))
+            for _ in range(steps):
+                await asyncio.sleep(0)
+            if call.done():
+                break
+            outcomes = [brain_runs.cancel(run.id) for run in brain_runs.all_runs()]
+            report = await asyncio.wait_for(call, 5)
+        started = report.status == brain_result.STARTED_WORKFLOW
+        for outcome in outcomes:
+            seen.add((outcome, started))
+        if brain_runs.HANDED_OVER in outcomes:
+            assert started and "brain_stopped" not in ctx   # nothing was stopped
+    assert (brain_runs.STOPPED, True) not in seen
+    assert (brain_runs.HANDED_OVER, True) in seen and (brain_runs.STOPPED, False) in seen
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_thread_is_opened_starts_no_workflow(monkeypatch):
+    """The real start_workflow under the real Runner: the stop reaches it, and
+    the server's slot is given back."""
+    opening, held = asyncio.Event(), set()
+
+    async def _open_thread(ctx, request, message):
+        opening.set()
+        await asyncio.sleep(30)
+
+    async def _claim(guild, workflow_id, limit):
+        held.add(workflow_id)
+        return True
+
+    async def _release(guild, workflow_id):
+        held.discard(workflow_id)
+
+    monkeypatch.setattr(workflows, "_store",
+                        lambda: SimpleNamespace(claim=_claim, release=_release))
+    monkeypatch.setattr(workflows, "_open_thread", _open_thread)
+    model = ScriptedModel([_call("start_workflow", {"request": "big", "reason": "r"})])
+    with _world(monkeypatch, model, [workflow_tools.start_workflow]):
+        call = asyncio.create_task(brain.run_brain(_ctx(), "x"))
+        await asyncio.wait_for(opening.wait(), 5)
+        assert brain_runs.cancel(_only_run().id) == brain_runs.STOPPED
+        report = await asyncio.wait_for(call, 5)
+    await _until(lambda: not held)
+    assert report.status == brain_result.PARTIAL and LINE in report.note
+    assert workflows.running() == []
+    _nothing_left()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turns", range(7))
+async def test_a_stop_as_the_record_is_saved_starts_no_workflow(monkeypatch, turns):
+    """The last await of a start can finish before the stop reaches it."""
+    held, states = set(), []
+
+    async def _claim(guild, workflow_id, limit):
+        held.add(workflow_id)
+        return True
+
+    async def _release(guild, workflow_id):
+        held.discard(workflow_id)
+
+    async def _save(record):
+        states.append(record["state"])
+        if len(states) == 1:
+            assert brain_runs.cancel(_only_run().id) == brain_runs.STOPPED
+            for _ in range(turns):
+                await asyncio.sleep(0)
+
+    monkeypatch.setattr(workflows, "_store", lambda: SimpleNamespace(
+        claim=_claim, release=_release, save=_save))
+    monkeypatch.setattr(workflows, "_open_thread", AsyncMock(
+        return_value=SimpleNamespace(id=500, jump_url="https://thread")))
+    monkeypatch.setattr(workflows, "_run", AsyncMock())
+    monkeypatch.setattr(workflows, "_run_context", lambda *args: {})
+    monkeypatch.setattr(workflows, "_RUNNING", {})
+    model = ScriptedModel([_call("start_workflow", {"request": "big", "reason": "r"})])
+    with _world(monkeypatch, model, [workflow_tools.start_workflow]):
+        report = await asyncio.wait_for(brain.run_brain(_ctx(), "x"), 5)
+    await _until(lambda: not held)
+    assert report.status == brain_result.PARTIAL and LINE in report.note
+    assert workflows.running() == []
+    _nothing_left()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_workflow_does_not_count_as_handed_over(monkeypatch):
+    monkeypatch.setattr(workflows, "start_workflow", AsyncMock(return_value=SimpleNamespace(
+        ok=False, thread_url="", text="Busy.")))
+    run = brain_runs.start()
+    context = SimpleNamespace(context={"brain_run": run}, tool_name="start_workflow",
+                              run_config=None)
+    await workflow_tools.start_workflow.on_invoke_tool(
+        context, json.dumps({"request": "big", "reason": "r", "draft_steps": None}))
+    assert not run.handed_over
+
+
+@pytest.mark.asyncio
+async def test_every_outcome_of_a_cancel_has_words_and_is_in_the_protocol():
+    outcomes = {brain_runs.STOPPED, brain_runs.ALREADY_POSTING, brain_runs.FINISHED,
+                brain_runs.HANDED_OVER}
+    assert outcomes == set(m._CANCELLED) == set(protocol.CANCEL_OUTCOMES)
+    run = brain_runs.start()
+    run.handed_over = True
+    run.enter(brain_runs.POSTING)
+    answer = json.loads(await m.cancel_brain_call({"run": run.id}, ""))
+    assert answer["data"] == {"outcome": "workflow"} and "workflow" in answer["text"]
+    assert not run.stopped_by_admin
+
+
+# --------------------------- stoppable's own rules ---------------------------
+
+def _slow_to_end(error=None):
+    """A wait that takes a while to clean up once cancelled."""
+    cleaning, release, ended = asyncio.Event(), asyncio.Event(), []
+
+    async def make():
+        try:
+            await asyncio.sleep(30)
+        finally:
+            cleaning.set()
+            await release.wait()
+            ended.append(1)
+            if error:
+                raise error
+
+    return make, cleaning, release, ended
+
+
+async def _started_wait(make):
+    run = brain_runs.start()
+    call = asyncio.create_task(run.stoppable(brain_runs.RUNNING, make))
+    await asyncio.sleep(0.01)
+    return run, call
+
+
+@pytest.mark.asyncio
+async def test_a_second_press_does_not_cut_the_clean_up_short():
+    make, cleaning, release, ended = _slow_to_end()
+    run, call = await _started_wait(make)
+    assert run.stop() == brain_runs.STOPPED
+    await asyncio.wait_for(cleaning.wait(), 5)
+    assert run.stop() == brain_runs.STOPPED
+    await asyncio.sleep(0.01)
+    release.set()
+    with pytest.raises(brain_runs.Stopped):
+        await asyncio.wait_for(call, 5)
+    assert ended == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_cancelled_twice_still_waits_for_the_wait_to_unwind():
+    make, cleaning, release, ended = _slow_to_end()
+    _, call = await _started_wait(make)
+    call.cancel()
+    await asyncio.wait_for(cleaning.wait(), 5)
+    call.cancel()
+    await asyncio.sleep(0.01)
+    assert not call.done()   # the inner task is still cleaning up
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 5)
+    assert ended == [1]      # and it was cancelled once
+
+
+@pytest.mark.asyncio
+async def test_an_error_while_unwinding_is_retrieved():
+    unhandled = []
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _, context: unhandled.append(context["message"]))
+    try:
+        make, _, release, ended = _slow_to_end(RuntimeError("clean-up failed"))
+        release.set()
+        _, call = await _started_wait(make)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+        del call
+        gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous)
+    assert ended == [1] and unhandled == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_taken_between_two_waits_keeps_the_next_from_starting():
+    run = brain_runs.start()
+    assert run.stop() == brain_runs.STOPPED   # no task to cancel
+    make = AsyncMock()
+    with pytest.raises(brain_runs.Stopped):
+        await run.stoppable(brain_runs.LOADING_FILES, make)
+    make.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_callers_swallowed_cancel_still_wins_over_the_admins():
+    run = brain_runs.start()
+
+    async def make():
+        run.stop()
+        await asyncio.sleep(30)
+
+    async def caller():
+        asyncio.current_task().cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.sleep(0)   # swallowed, with no uncancel()
+        await run.stoppable(brain_runs.RUNNING, make)
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.create_task(caller()), 5)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_as_the_slot_is_taken_leaves_other_calls_counted(monkeypatch):
+    """The call never counted itself for a spare worker, so it must not take
+    another call's off the count."""
+    real = brain_runs.Run.stoppable
+
+    async def stoppable(run, entered, make):
+        async def made():
+            await make()
+            if entered == brain_runs.WAITING_SLOT:
+                run.stop()
+        return await real(run, entered, made)
+
+    mq.brain_call_started()   # another call, on its own worker
+    before = mq.target_workers()
+    with _world(monkeypatch, ScriptedModel([])):
+        monkeypatch.setattr(brain_runs.Run, "stoppable", stoppable)
+        report = await asyncio.wait_for(brain.run_brain(_ctx(), "x"), 5)
+    assert LINE in report.note
+    assert brain._brain_slots().in_use == 0 and mq.target_workers() == before
+
+
+@pytest.mark.asyncio
+async def test_shutting_down_empties_the_runs_hash(monkeypatch):
+    for name in ("close_http_session",):
+        monkeypatch.setattr(m, name, AsyncMock())
+    monkeypatch.setattr(m, "message_queue", asyncio.Queue())
+    monkeypatch.setattr(workflows, "shutdown", AsyncMock())
+    monkeypatch.setattr("classes.workspace_manager.workspaces",
+                        lambda: SimpleNamespace(shutdown=AsyncMock()))
+    monkeypatch.setattr("classes.voice_bridge.get_bridge", lambda: None)
+    redis = _Hash()
+    bot = m.Bot(intents=m.intents)
+    bot.admin_runs = admin_status.RunPublisher(redis, "test-bot")
+    brain_runs.start()
+    await bot.admin_runs.tick()
+    assert redis.entries()
+    await bot._shut_down()
+    assert RUNS not in redis.hashes

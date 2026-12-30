@@ -101,6 +101,15 @@ def _user_lookup(args: dict) -> dict:
     return {"user_id": user_id}
 
 
+# What brain.cancel and workflow.cancel answer with, as data["outcome"]:
+#   stopped   it was running or waiting and is being stopped
+#   posting   the call is posting its files, so it was left to finish
+#   finished  there is no such run
+#   workflow  the brain call had handed its job to a workflow, which runs on
+#             and has its own row; nothing was stopped (brain.cancel only)
+CANCEL_OUTCOMES = ("stopped", "posting", "finished", "workflow")
+
+
 # The fixed list. Core refuses any other type, and arguments that do not pass
 # the type's check. A later phase adds its commands here.
 COMMANDS_ALLOWED = {
@@ -198,7 +207,10 @@ def _text_id(value) -> str:
 def run_entry(*, id: str, kind: str, guild, channel, user, request: str, started: float, state: str,
               status: str = "", turns: int = 0, tokens: int = 0) -> str:
     """One field of the `runs` hash. Ids are text ("" for none), as
-    everywhere between the two processes."""
+    everywhere between the two processes. `request` is not always a person's
+    words: a brain call's is written by the model (the persona's `request` to
+    ask_brain), a workflow's is the brain's text or what was typed to /task.
+    `status` can be model or search text."""
     return json.dumps({
         "id": id, "kind": kind, "guild": _text_id(guild), "channel": _text_id(channel),
         "user": _text_id(user), "request": str(request)[:RUN_TEXT_MAX["request"]],

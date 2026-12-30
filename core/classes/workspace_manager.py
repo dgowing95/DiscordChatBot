@@ -489,7 +489,7 @@ class Workspaces:
                         raise WorkspaceUnavailable(str(e)) from e
                     raise
                 self._live[guild] = workspace
-                self.lifecycle.started(guild, self._clock())
+                self.lifecycle.started(guild, self._clock(), dirty=kind == "resumed")
                 self._gauge()
                 workspace.restore_failed_untold = restore_failed
                 try:

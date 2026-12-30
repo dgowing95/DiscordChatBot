@@ -21,6 +21,14 @@ A CancelledError that is the caller's own (shutdown, a voice call ending, the
 BRAIN_TIMEOUT around the run) is passed on as ever: it is never reported as
 an admin's stop, even when one was asked for too.
 
+A call that has handed its job to a workflow is not stopped: the workflow
+runs on by itself and is listed (and cancelled) as its own row, so cancel()
+says so instead.
+
+What is listed is not the user's own words: `request` is the persona's
+`request` argument to ask_brain, written by the model, and the status line can
+be model or search text.
+
 For one event loop only: the functions that change the list never await, so
 each is atomic (as in thread_inbox.py).
 
@@ -46,6 +54,7 @@ POSTING = "posting"
 STOPPED = "stopped"
 ALREADY_POSTING = "posting"
 FINISHED = "finished"
+HANDED_OVER = "workflow"
 
 # What Discord sees of a cancel: never who did it.
 STOPPED_LINE = "An admin stopped it."
@@ -67,6 +76,7 @@ class Run:
         self.kind = kind
         self.started = time.time() if now is None else now
         self.stopped_by_admin = False
+        self.handed_over = False   # start_workflow gave the job to a workflow
         # () -> (the card's status line, turns, tokens), once there is a run.
         self.progress = None
         self._state = WAITING_SLOT
@@ -111,7 +121,10 @@ class Run:
         `make()` takes hold of (a slot, a lease) it must record itself,
         before it returns, where the caller's clean-up finds it: an admin or
         a shutdown can arrive after it took it and before this returns."""
-        self.check()   # no await from here to the handle: a cancel lands on one side
+        # A stop taken while no wait was running (stop() had no task to
+        # cancel) must keep the next one from starting. No await from here to
+        # the handle, so a cancel lands on one side.
+        self.check()
         task = asyncio.create_task(make(), context=asyncio.current_task().get_context())
         self._handle = task
         self.enter(state)
@@ -123,13 +136,19 @@ class Run:
             # Already ending: an admin's press must not cancel it a second time.
             self._handle = None
             task.cancel()
-            await asyncio.wait({task})
+            # Cancelled again meanwhile: still wait for the task to unwind,
+            # and do not cancel it twice.
+            while not task.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait({task})
             if not task.cancelled():
                 task.exception()   # retrieved: the caller's cancel is what counts
             raise
         if self.stopped_by_admin:
             if not task.cancelled():
                 task.exception()
+            # The caller's own cancel, swallowed somewhere without uncancel(),
+            # still wins over the admin's.
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError()
             raise Stopped()
@@ -137,6 +156,8 @@ class Run:
 
     def stop(self) -> str:
         """cancel() for this run."""
+        if self.handed_over:
+            return HANDED_OVER
         if self._state == POSTING:
             return ALREADY_POSTING
         if self.stopped_by_admin:
@@ -192,6 +213,7 @@ def all_runs() -> list[Run]:
 def cancel(run_id: str) -> str:
     """STOPPED when the call was running or waiting and is now being
     stopped, ALREADY_POSTING when it is left to finish posting its files,
+    HANDED_OVER when its job is a workflow's now (nothing is stopped),
     FINISHED when there is no such call."""
     run = _RUNS.get(run_id)
     return FINISHED if run is None else run.stop()
