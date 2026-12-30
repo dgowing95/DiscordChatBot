@@ -268,7 +268,9 @@ def _checked(values: Mapping, guild_id, report: Report, previous: Mapping, first
             continue
         try:
             out[name] = registry.canonical(name, text)
-        except registry.Invalid as exc:
+        except Exception as exc:
+            # registry.Invalid, or anything else a hostile value could raise:
+            # one bad value must never stop the rest from loading.
             report.invalid[(guild_id, name)] = str(exc)
             if setting.keep_on_invalid:
                 if first:

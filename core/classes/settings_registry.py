@@ -38,7 +38,9 @@ HOOK_LANES = "lanes"
 HOOK_QUEUE_WORKERS = "queue_workers"
 
 _TRUE, _FALSE = ("1", "true"), ("0", "false")
-_INT_RE = re.compile(r"^-?\d+$")
+# At most 18 digits: int() itself refuses a number of thousands of digits with
+# a plain ValueError, and no setting needs more.
+_INT_RE = re.compile(r"^-?\d{1,18}$")
 
 
 class Invalid(ValueError):

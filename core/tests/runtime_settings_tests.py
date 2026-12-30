@@ -175,3 +175,15 @@ def test_a_view_is_a_read_only_mapping():
     assert len(view) == 2
     with pytest.raises(TypeError):
         view["SHOW_THINKING"] = "0"
+
+
+def test_one_hostile_value_never_stops_the_rest_from_loading(monkeypatch):
+    """A value that makes the registry raise something other than Invalid is
+    still only an invalid setting: the block list in the same load applies."""
+    monkeypatch.setattr(rs.registry, "canonical",
+                        lambda name, text: (_ for _ in ()).throw(ValueError("boom"))
+                        if name == "BRAIN_MAX_TURNS" else text)
+    report = rs.load({"BRAIN_MAX_TURNS": "9" * 5000, "BLOCKED_USER_IDS": "123456789"},
+                                   {7: {"BRAIN_MAX_TURNS": "x"}})
+    assert (None, "BRAIN_MAX_TURNS") in report.invalid and (7, "BRAIN_MAX_TURNS") in report.invalid
+    assert rs.env().get("BLOCKED_USER_IDS") == "123456789"

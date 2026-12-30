@@ -160,13 +160,21 @@ def test_equal(name, a, b, same):
     assert registry.equal(name, a, b) is same
 
 
+def test_a_number_too_long_for_int_is_invalid_not_a_crash():
+    """int() refuses thousands of digits with a plain ValueError; one such
+    value in Redis must be an invalid setting, not a failed load."""
+    with pytest.raises(registry.Invalid):
+        registry.parse("BRAIN_MAX_TURNS", "9" * 5000)
+    with pytest.raises(registry.Invalid):
+        registry.parse("WORKFLOW_MAX_COST", "9" * 5000)
+
+
 # --- the registry against the parsers ----------------------------------------
 
 def _reader(module: str, function: str):
-    """The real parser, or a skip while it does not take `env`."""
+    """The real parser. Every reader of a managed setting takes `env`."""
     reader = getattr(importlib.import_module(f"classes.{module}"), function)
-    if "env" not in inspect.signature(reader).parameters:
-        pytest.skip(f"{module}.{function} does not take env")
+    assert "env" in inspect.signature(reader).parameters, f"{module}.{function} does not take env"
     return reader
 
 
