@@ -93,7 +93,8 @@ async def match_message(message, queue):
 
 async def poll_schedules(queue):
     # The global switch; each due row below is then read with its server's
-    # own settings (quotas, the minimum interval).
+    # own settings (the switch, quotas, the minimum interval). A server that
+    # is on while the global switch is off does not run yet (admin-plan 4.7).
     if not settings(runtime_settings.env(None))["enabled"]:
         return
     store = AutomationStore()
@@ -104,6 +105,10 @@ async def poll_schedules(queue):
             return
         guild, ident = member.split(":", 1)
         with runtime_settings.use_guild(guild):
+            if not settings()["enabled"]:
+                # Switched off for this server: left due, like a voice call,
+                # so it runs once it is on again.
+                continue
             if voice_gate.active(guild):
                 # In a voice call: left due, so it runs once the bot leaves.
                 continue

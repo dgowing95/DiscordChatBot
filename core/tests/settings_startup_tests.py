@@ -288,6 +288,40 @@ async def test_a_schedule_tick_does_nothing_while_the_switch_is_off(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_schedule_tick_leaves_a_server_that_is_switched_off_alone(monkeypatch):
+    """Global on, one server off: its due schedule is neither read nor run,
+    and stays due; another server's is read as before."""
+    from types import SimpleNamespace
+    from classes import automation_runner
+    read = []
+
+    class Store:
+        redis = SimpleNamespace(zrem=AsyncMock())
+
+        async def purge_terminal(self):
+            pass
+
+        async def due(self):
+            return ["111:a", "222:b"]
+
+        async def get(self, guild, ident):
+            read.append(guild)
+
+    monkeypatch.setattr(automation_runner, "AutomationStore", Store)
+    rs.load({"AUTOMATIONS_ENABLED": "1"}, {111: {"AUTOMATIONS_ENABLED": "0"}})
+    await automation_runner.poll_schedules(asyncio.Queue())
+    assert read == ["222"]
+    Store.redis.zrem.assert_awaited_once()      # only 222's missing row left the due set
+
+
+def test_a_stored_queue_workers_typo_cannot_start_workers_without_end():
+    from classes import settings_registry
+    with pytest.raises(settings_registry.Invalid):
+        settings_registry.parse("QUEUE_WORKERS", "2000000000")
+    assert settings_registry.parse("QUEUE_WORKERS", "100") == 100
+
+
+@pytest.mark.asyncio
 async def test_a_tidy_up_round_skips_a_server_with_skills_off():
     from classes.skill_curator import Curator
     rs.load({"SKILLS_ENABLED": "1"}, {GUILD: {"SKILLS_ENABLED": "0"}})

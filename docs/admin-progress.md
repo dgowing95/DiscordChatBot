@@ -75,8 +75,12 @@ Differences from the plan (the plan is updated where it said otherwise):
   exists is never resumed.
 - **A hook has its own limit** (30 seconds each) and is not retried; the slow ones (the voice
   sidecar, the lanes) run in a task of their own.
-- **Rules follow a server's `AUTOMATIONS_ENABLED` already**, because rule matching runs inside
-  `on_message`'s server. The schedule poll checks the global switch only (see the notes).
+- **A server's `AUTOMATIONS_ENABLED` already works one way**: rule matching runs inside
+  `on_message`'s server, and the schedule poll leaves a due schedule alone (still due) in a server
+  that is switched off. A server switched on while the global switch is off does not run yet (see
+  the notes).
+- **A stored `QUEUE_WORKERS` is at most 100.** The env var has no maximum, but a typo in Redis
+  would start workers until memory ran out, on every restart.
 - **The skills tidy-up skips a server with skills off** on each tick, so that server is also left
   out of the live-skills gauge until skills are on again.
 - **84 settings are managed and 66 are chart-only.** `DASHBOARD_ENABLED` is chart-only and is read
@@ -94,10 +98,10 @@ Notes for later phases:
   `.limit`; `workspace_manager.workspaces().max_warm`. `LLM_CHAT_RESERVED` and
   `SUBAGENT_MAX_CONCURRENT` are also cut at run time to the slots the LLM server has, so show the
   running value, not only the stored one.
-- **Phase 3, per-server switches**: `automation_runner.poll_schedules` checks only the global
-  `AUTOMATIONS_ENABLED` before it reads due rows; it must skip a server that is off and run one
-  that is on while the global switch is off. `register_commands` still reads the global switches
-  once at startup (4.7). The tidy-up already checks per server.
+- **Phase 3, per-server switches**: `automation_runner.poll_schedules` returns early when the
+  global `AUTOMATIONS_ENABLED` is off; it must then still run a server that is on (the early return
+  becomes "off everywhere"). `register_commands` still reads the global switches once at startup
+  (4.7). The tidy-up already checks per server.
 - **New work for a server must start under `runtime_settings.use_guild`**, and the entry goes in
   `settings_entry_points_tests.py`, which fails for a new event handler, startup loop or
   empty-context task that is not listed. Two places have no server set and read no setting today:
@@ -113,7 +117,9 @@ Notes for later phases:
 - **Checks on real services**: `WORKSPACE_TEST_DOCKER=1 pytest core/tests/workspace_docker_tests.py`
   runs the resume path on a real Docker daemon. The import, a change by hand, pub/sub, the `rev`
   poll and the emptied-Redis rule were run once by hand against Redis 7 (the import's script
-  included); phase 2's E2E check ("a saved setting reaches core") should keep that covered.
+  included), and once with the bot itself running: a block and an unblock, a server's timezone and
+  `SHOW_THINKING` each took effect without a restart, and a workspace container was resumed.
+  Phase 2's E2E check ("a saved setting reaches core") should keep that covered.
 
 ## Phase 2: The dashboard, login and global settings
 

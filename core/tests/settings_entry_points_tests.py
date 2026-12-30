@@ -139,7 +139,7 @@ def test_no_allowlist_entry_is_stale():
 def test_every_loop_started_at_startup_is_accounted_for():
     main = dict(_sources())["main.py"]
     started = {ast.unparse(node.args[0].func)
-               for function in _functions(main) if function.name in ("on_ready", "_load_stored_settings")
+               for function in _functions(main) if function.name in ("on_ready", "setup_hook", "_load_stored_settings")
                for node in ast.walk(function)
                if isinstance(node, ast.Call) and _name(node.func) == "create_task"}
     assert started == set(STARTUP_LOOPS)

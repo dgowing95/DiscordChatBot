@@ -366,7 +366,7 @@ SETTINGS: tuple[Setting, ...] = (
             help="A page with fewer characters is loaded again in the browser.", min=1),
     # Capacity
     Setting("QUEUE_WORKERS", INT, GLOBAL, LIVE, "Capacity", "Queue workers", "queue.workers",
-            help="Messages answered at the same time.", min=1, hook=HOOK_QUEUE_WORKERS),
+            help="Messages answered at the same time.", min=1, max=100, hook=HOOK_QUEUE_WORKERS),
     Setting("QUEUE_MAX_SIZE", INT, GLOBAL, RESTART, "Capacity", "Messages waiting", "queue.maxSize",
             help="When the queue is full, a mention gets a short busy reply.", min=1),
     Setting("LLM_CHAT_RESERVED", INT, GLOBAL, LIVE, "Capacity", "LLM slots kept for chat", "llm.chatReserved",

@@ -182,9 +182,9 @@ _hook_tasks: set = set()
 
 
 def _in_background(run):
-    """An on-change hook that does `await run()` in a task of its own: the
-    reload that calls hooks has a time limit (settings_sync.run_forever),
-    which a slow LLM server or voice sidecar must not trip."""
+    """An on-change hook that does `await run()` in a task of its own, so a
+    slow LLM server or voice sidecar never holds up the settings loop or the
+    hooks after it (settings_sync gives a hook it awaits 30 seconds)."""
     async def _logged():
         try:
             await run()
@@ -810,12 +810,17 @@ async def _process_messages():
 
 
 def _item_guild_id(item):
-    """The server a queue item is for."""
-    if isinstance(item, WorkflowDone):
-        return item.workflow.guild_id
-    if isinstance(item, automation_runner.AutomationJob):
-        return item.records[0]["guild_id"]
-    return item.guild.id if item.guild else None
+    """The server a queue item is for. Never raises: the worker has an item
+    it must still mark done."""
+    try:
+        if isinstance(item, WorkflowDone):
+            return item.workflow.guild_id
+        if isinstance(item, automation_runner.AutomationJob):
+            return item.records[0]["guild_id"]
+        return item.guild.id if item.guild else None
+    except Exception:
+        logger.exception("No server for a queue item; using the global settings")
+        return None
 
 
 async def _process_item(message):
