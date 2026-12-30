@@ -12,7 +12,7 @@ from fastapi import APIRouter, Form
 from fastapi.routing import iter_route_contexts
 from starlette.routing import Mount
 
-from dashboard import auth
+from dashboard import app as dashboard_app, auth
 
 PUBLIC = {"/healthz", "/login", "/auth/callback", "/logout", "/static"}
 USER_ID = "123456789012345678"
@@ -107,6 +107,11 @@ def test_the_menu_pages(client, path, title):
     assert page.status_code == 200
     assert f'<a href="{path}" aria-current="page">{title}</a>' in page.text
     assert "Sign out" in page.text and "Test Admin" in page.text
+
+
+def test_the_menu_order():
+    assert [path for path, _ in dashboard_app.MENU] == [
+        "/", "/running", "/servers", "/settings", "/blocked", "/requests"]
 
 
 def test_the_bot_state(client, fake_redis, clock):

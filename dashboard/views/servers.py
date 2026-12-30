@@ -2,6 +2,9 @@
 tab and its "Personality and chat" tab. Settings are read and written through
 settings_store, the chat values through chat_store.
 
+Each row of the list says how much is running there, while the bot reports:
+the Running work page's own list and its rule for what is out of date.
+
 A row saves on its own, with HTMX when the browser has it and as a plain form
 post when not, and carries what it was drawn with, as on Global settings.
 
@@ -12,6 +15,7 @@ Everything read from Redis is untrusted: a wrong shape is skipped or said,
 never an error page, and all of it reaches the template as plain text. The
 server's id comes from the path and is checked before it names a key.
 """
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,12 +24,14 @@ from redis.exceptions import ResponseError
 
 from classes import admin_protocol, config_manager, settings_registry as registry
 
-from dashboard import chat_store, redis_store, settings_store as store
+from dashboard import chat_store, published, redis_store, settings_store as store
 from dashboard.app import render
 from dashboard.auth import User, require
+from dashboard.views import running
 from dashboard.views.global_settings import _expected, _names, _origin_text, _shown, applies_text
 
 router = APIRouter()
+log = logging.getLogger("dashboard.servers")
 
 _GUILD_RE = re.compile(r"[1-9][0-9]{16,19}")
 _CHAT_KEY_RE = re.compile(
@@ -76,6 +82,18 @@ def _in_force(overrides: dict) -> int:
     return count
 
 
+async def _running() -> dict:
+    """Server id -> how much is running there; {} when the bot is not
+    reporting, since what is listed is then out of date."""
+    try:
+        if await redis_store.get_json(redis_store.key(admin_protocol.CORE)) is None:
+            return {}
+        return running.per_server(await published.runs())
+    except ResponseError:
+        log.exception("could not read the running work for the servers list")
+        return {}
+
+
 @router.get("/servers")
 async def servers(request: Request, user: User = Depends(require("servers.read"))):
     known = await _known()
@@ -86,12 +104,14 @@ async def servers(request: Request, user: User = Depends(require("servers.read")
     async for key in redis_store.redis().scan_iter(match="dcb:[1-9]*", count=1000):
         if found := _CHAT_KEY_RE.fullmatch(key):
             ids.add(found[1])
+    active = await _running()
     listed = []
     for guild_id in ids:
         entry = known.get(guild_id, {})
         listed.append({
             "id": guild_id, "name": entry.get("name", guild_id), "icon": entry.get("icon", ""),
             "members": entry.get("members"), "overrides": _in_force(overrides.get(guild_id, {})),
+            "running": active.get(guild_id, 0),
             # With no list at all, the bot has not reported, so nothing is "left".
             "left": bool(known) and guild_id not in known,
         })

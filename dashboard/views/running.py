@@ -26,6 +26,7 @@ one that is open stays open.
 """
 import logging
 import re
+from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
@@ -109,10 +110,20 @@ def _plural(number: int, word: str) -> str:
     return f"{number} {word}{'' if number == 1 else 's'}"
 
 
+def _going(runs: list) -> list:
+    """Those not ended yet: a workflow stays listed for a moment after."""
+    return [run for run in runs if run["state"] not in published.ENDED_STATES]
+
+
+def per_server(runs: list) -> Counter:
+    """Server id (text) -> how much is running there, for the Servers list."""
+    return Counter(run["guild"] for run in _going(runs))
+
+
 def summary(runs: list) -> dict | None:
     """For the Overview, or None when nothing is running. `runs` is
     published.runs(), so the first one has run the longest."""
-    going = [run for run in runs if run["state"] not in published.ENDED_STATES]
+    going = _going(runs)
     if not going:
         return None
     workflows = sum(run["kind"] == "workflow" for run in going)
