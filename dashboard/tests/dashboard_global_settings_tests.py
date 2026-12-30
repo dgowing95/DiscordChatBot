@@ -4,6 +4,7 @@ confirmation, the chart changes panel, and export and import.
 Run from the repo root: pytest dashboard/tests/dashboard_global_settings_tests.py
 """
 import asyncio
+import html
 import json
 import pathlib
 import re
@@ -11,7 +12,7 @@ import re
 import pytest
 
 import settings_script
-from classes import settings_registry as registry
+from classes import admin_protocol, settings_registry as registry
 
 PREFIX = "dcb:settings:v1:test:"
 HX = {"HX-Request": "true"}
@@ -191,10 +192,12 @@ def test_turning_the_guard_off_needs_a_confirmation(client, started):
 def test_the_charts_value_cannot_turn_the_guard_off_unconfirmed(client, started):
     put(started, "chart", CONTENT_GUARD_ENABLED="0")
     assert post(client, "CONTENT_GUARD_ENABLED", expected="1", path="/chart").status_code == 422
-    panel = client.post("/settings/chart-changes", data={"action": "apply", "all": "1"})
+    drawn = hidden(page_panel(client.get("/settings").text))
+    panel = client.post("/settings/chart-changes", data={**drawn, "action": "apply", "all": "1"})
     assert panel.status_code == 422
     assert values(started)["CONTENT_GUARD_ENABLED"] == "1"
-    reply = client.post("/settings/chart-changes", data={"action": "apply", "all": "1", "confirm": "1"})
+    reply = client.post("/settings/chart-changes",
+                        data={**drawn, "action": "apply", "all": "1", "confirm": "1"})
     assert reply.status_code == 303 and values(started)["CONTENT_GUARD_ENABLED"] == "0"
 
 
@@ -202,7 +205,8 @@ def test_use_chart_value(client, started):
     post(client, "BRAIN_TIMEOUT", "60", "1800")
     row = row_of(client.get("/settings").text, "BRAIN_TIMEOUT")
     assert "differs from chart" in row and "Use chart value" in row
-    reply = post(client, "BRAIN_TIMEOUT", expected="60", path="/chart", headers=HX)
+    reply = post(client, "BRAIN_TIMEOUT", expected="60", path="/chart", headers=HX,
+                 extra={"had_chart": "1", "chart": "1800"})
     assert reply.status_code == 200 and "differs from chart" not in reply.text
     assert values(started)["BRAIN_TIMEOUT"] == "1800"
     assert actions(started) == ["settings.save", "settings.use_chart"]
@@ -219,10 +223,12 @@ def test_the_chart_changes_panel(client, started):
 
     reply = client.post("/settings/chart-changes", data={
         "action": "apply", "names": ["BRAIN_TIMEOUT"], "had_BRAIN_TIMEOUT": "1",
-        "expected_BRAIN_TIMEOUT": "1800"})
+        "expected_BRAIN_TIMEOUT": "1800", "had_chart_BRAIN_TIMEOUT": "1", "chart_BRAIN_TIMEOUT": "900"})
     assert reply.status_code == 303 and values(started)["BRAIN_TIMEOUT"] == "900"
 
-    assert client.post("/settings/chart-changes", data={"action": "keep", "all": "1"}).status_code == 303
+    drawn = hidden(page_panel(client.get("/settings").text))
+    keep = client.post("/settings/chart-changes", data={**drawn, "action": "keep", "all": "1"})
+    assert keep.status_code == 303
     assert values(started)["SHOW_THINKING"] == "0"
     assert "Chart changes" not in client.get("/settings").text
     assert actions(started) == ["settings.apply_chart", "settings.keep_mine"]
@@ -329,3 +335,274 @@ def test_no_template_of_these_pages_turns_escaping_off():
         text = path.read_text(encoding="utf-8")
         for banned in ("|safe", "| safe", "style=", "<script"):
             assert banned not in text, f"{path.name}: {banned}"
+
+
+# --- confirming applies only what was shown ----------------------------------------
+BLOCKED = "BLOCKED_USER_IDS"
+ONE, TWO, THREE = "111111111111111111", "222222222222222222", "333333333333333333"
+
+
+def hidden(page: str) -> dict:
+    """The hidden fields of a page's forms, as a browser would send them."""
+    found = re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page)
+    return {name: html.unescape(value) for name, value in found}
+
+
+def preview_of(client, **wanted):
+    page = client.post("/settings/import", data={"data": _document(**wanted)})
+    assert page.status_code == 200
+    return page.text
+
+
+def confirm(client, page, **extra):
+    return client.post("/settings/import", data={**hidden(page), **extra})
+
+
+def test_a_confirmed_import_applies_only_what_the_preview_showed(client, started):
+    put(started, "global", BRAIN_MAX_TURNS="100", CONTENT_GUARD_ENABLED="0")
+    page = preview_of(client, BLOCKED_USER_IDS=f"{ONE},{TWO}", CONTENT_GUARD_ENABLED="0",
+                      BRAIN_MAX_TURNS="100", QUEUE_WORKERS="3")
+    assert "had_QUEUE_WORKERS" in page and f"had_{BLOCKED}" not in page
+    # Another operator, between the preview and the confirm.
+    put(started, "global", BLOCKED_USER_IDS=f"{ONE},{TWO},{THREE}", CONTENT_GUARD_ENABLED="1",
+        BRAIN_MAX_TURNS="40")
+    before = values(started)
+    reply = confirm(client, page)
+    assert reply.status_code == 409
+    assert values(started) == {**before, "QUEUE_WORKERS": "3"}
+    assert actions(started) == ["settings.import"]
+    assert "Blocked users: Someone else changed this" in reply.text
+    assert "Model turns per call: Someone else changed this" in reply.text
+    # The preview is drawn again, with what would change now.
+    assert "Apply these changes" in reply.text and f"had_{BLOCKED}" in reply.text
+    assert "Unblocks:" in reply.text and THREE in reply.text
+
+
+def test_all_on_the_panel_means_all_the_panel_showed(client, started):
+    put(started, "chart", BRAIN_TIMEOUT="900")
+    page = client.get("/settings").text
+    put(started, "chart", BLOCKED_USER_IDS="")      # core restarted meanwhile
+    reply = client.post("/settings/chart-changes",
+                        data={**hidden(page_panel(page)), "action": "apply", "all": "1"})
+    assert reply.status_code == 409
+    assert values(started)["BRAIN_TIMEOUT"] == "900"
+    assert values(started)[BLOCKED] == f"{ONE},{TWO}"
+    assert "Blocked users: Someone else changed this" in reply.text
+    assert 'name="names" value="BLOCKED_USER_IDS"' in reply.text
+
+
+def page_panel(page: str) -> str:
+    start = page.index('<div id="chart-changes"')
+    return page[start:page.index("</section>", start)]
+
+
+@pytest.mark.parametrize("action", ["apply", "keep"])
+def test_a_name_without_what_was_drawn_is_left_alone(client, started, action):
+    put(started, "chart", BRAIN_TIMEOUT="900")
+    before = values(started), run(started.hgetall(PREFIX + "origin"))
+    reply = client.post("/settings/chart-changes", data={"action": action, "names": ["BRAIN_TIMEOUT"]})
+    assert reply.status_code == 409 and "Someone else changed this" in reply.text
+    assert (values(started), run(started.hgetall(PREFIX + "origin"))) == before
+
+
+# --- unblocking is never silent ------------------------------------------------------
+def test_apply_cannot_unblock_without_saying_so(client, started, clock):
+    put(started, "chart", BLOCKED_USER_IDS=f"{ONE},{THREE}")
+    run(started.hset("dcb:admin:v1:test:users", TWO, admin_protocol.user_entry("Bob Example", now=clock.now)))
+    page = client.get("/settings").text
+    panel = page_panel(page)
+    assert f"Unblocks: Bob Example ({TWO})" in panel and f"Blocks: {THREE}" in panel
+    assert f'name="confirm_unblock" value="{TWO}"' in panel
+    fields = {**hidden(panel), "action": "apply", "names": [BLOCKED]}
+    # The guard's tick is not this one.
+    reply = client.post("/settings/chart-changes", data={**fields, "confirm": "1"})
+    assert reply.status_code == 422 and "Unblocking" in reply.text
+    assert values(started)[BLOCKED] == f"{ONE},{TWO}" and not actions(started)
+    reply = client.post("/settings/chart-changes", data={**fields, "confirm_unblock": TWO})
+    assert reply.status_code == 303 and values(started)[BLOCKED] == f"{ONE},{THREE}"
+
+
+def test_apply_that_only_blocks_needs_no_tick(client, started):
+    put(started, "chart", BLOCKED_USER_IDS=f"{ONE},{TWO},{THREE}")
+    panel = page_panel(client.get("/settings").text)
+    assert "Unblocks:" not in panel and "confirm_unblock" not in panel
+    reply = client.post("/settings/chart-changes",
+                        data={**hidden(panel), "action": "apply", "names": [BLOCKED]})
+    assert reply.status_code == 303
+
+
+@pytest.mark.parametrize("stored, shown", [(f"{ONE},{TWO}", f"Unblocks: {TWO}"),
+                                           ("nobody", "who this unblocks is not known")])
+def test_an_import_cannot_unblock_without_saying_so(client, started, stored, shown):
+    put(started, "global", BLOCKED_USER_IDS=stored)
+    page = preview_of(client, BLOCKED_USER_IDS=f"{ONE},{THREE}", QUEUE_WORKERS="3")
+    assert shown in page and 'name="confirm_unblock"' in page
+    reply = confirm(client, page)
+    assert reply.status_code == 422 and "Unblocking" in reply.text
+    assert values(started)[BLOCKED] == stored and "QUEUE_WORKERS" not in values(started)
+    assert not actions(started)
+    token = re.search(r'name="confirm_unblock" value="([^"]+)"', page).group(1)
+    assert confirm(client, page, confirm_unblock=token).status_code == 200
+    assert values(started)[BLOCKED] == f"{ONE},{THREE}"
+
+
+def test_an_import_with_nothing_stored_compares_with_the_charts_list(client, redis):
+    put(redis, "global", QUEUE_WORKERS="2")
+    put(redis, "chart", BLOCKED_USER_IDS=f"{ONE}")
+    page = preview_of(client, BLOCKED_USER_IDS="")
+    assert f"Unblocks: {ONE}" in page
+    put(redis, "chart", BLOCKED_USER_IDS=f"{ONE},{TWO}")    # not what the tick was for
+    reply = confirm(client, page, confirm_unblock=ONE)
+    assert reply.status_code == 422 and BLOCKED not in values(redis)
+
+
+def test_an_invalid_block_list_is_never_stored(client, started):
+    page = preview_of(client, BLOCKED_USER_IDS="11111,22222x", QUEUE_WORKERS="3")
+    assert "Refused: BLOCKED_USER_IDS" in page and f"had_{BLOCKED}" not in page
+    assert confirm(client, page).status_code == 200
+    assert values(started)[BLOCKED] == f"{ONE},{TWO}"
+
+    put(started, "chart", BLOCKED_USER_IDS="11111,22222x")
+    panel = page_panel(client.get("/settings").text)
+    reply = client.post("/settings/chart-changes",
+                        data={**hidden(panel), "action": "apply", "names": [BLOCKED]})
+    assert reply.status_code == 422 and values(started)[BLOCKED] == f"{ONE},{TWO}"
+
+
+@pytest.mark.parametrize("path", ["", "/chart"])
+def test_no_row_route_acts_on_the_block_list(client, started, path):
+    put(started, "chart", BLOCKED_USER_IDS="")
+    reply = post(client, BLOCKED, "", f"{ONE},{TWO}", path=path,
+                 extra={"had_chart": "1", "chart": "", "confirm": "1"})
+    assert reply.status_code == 404 and values(started)[BLOCKED] == f"{ONE},{TWO}"
+
+
+# --- the chart value the page showed -------------------------------------------------
+def test_apply_refuses_a_chart_value_the_panel_did_not_show(client, started):
+    put(started, "chart", BRAIN_TIMEOUT="900")
+    panel = page_panel(client.get("/settings").text)
+    put(started, "chart", BRAIN_TIMEOUT="5")
+    for action in ("apply", "keep"):
+        reply = client.post("/settings/chart-changes",
+                            data={**hidden(panel), "action": action, "names": ["BRAIN_TIMEOUT"]})
+        assert reply.status_code == 409 and "chart&#39;s value changed since" in reply.text
+    assert values(started)["BRAIN_TIMEOUT"] == "1800" and not actions(started)
+
+
+@pytest.mark.parametrize("now", ["5", None])
+def test_use_chart_value_refuses_a_chart_value_the_row_did_not_show(client, started, now):
+    post(client, "BRAIN_TIMEOUT", "60", "1800")
+    row = row_of(client.get("/settings").text, "BRAIN_TIMEOUT")
+    form = row[row.index('action="/settings/BRAIN_TIMEOUT/chart"'):]
+    if now is None:
+        run(started.hdel(PREFIX + "chart", "BRAIN_TIMEOUT"))
+    else:
+        put(started, "chart", BRAIN_TIMEOUT=now)
+    reply = client.post("/settings/BRAIN_TIMEOUT/chart", data=hidden(form), headers=HX)
+    assert reply.status_code == 409 and values(started)["BRAIN_TIMEOUT"] == "60"
+
+
+# --- the block list's row ------------------------------------------------------------
+@pytest.mark.parametrize("stored, chart, text", [
+    ("11111,22222x", "", "the bot keeps its last good list"),
+    ("", ONE, "Nobody is blocked"),
+    (f"{ONE},{TWO},{THREE}", "", "3 users blocked"),
+    (None, ONE, "1 user blocked"),
+    (None, None, "Nobody is blocked"),
+    (None, "junk", "The chart&#39;s list cannot be read"),
+], ids=["invalid", "stored empty", "stored", "chart's", "nothing", "chart unreadable"])
+def test_the_block_lists_row_says_what_the_bot_does(client, redis, stored, chart, text):
+    put(redis, "global", QUEUE_WORKERS="2")
+    if stored is not None:
+        put(redis, "global", BLOCKED_USER_IDS=stored)
+    if chart is not None:
+        put(redis, "chart", BLOCKED_USER_IDS=chart)
+    row = row_of(client.get("/settings").text, BLOCKED)
+    assert re.search(r'<a href="/blocked">[^<]*' + re.escape(text), row), row
+    assert "In use: Default" not in row
+    if "last good" in text:
+        assert "users blocked" not in row
+
+
+# --- odd data is never a 500 -----------------------------------------------------------
+ODD = [5, 1.5, True, "text", [], [1], {}, {"a": 1}, None]
+
+
+@pytest.mark.parametrize("field", ["version", "started", "at", "queue", "brain", "lanes", "guild_count",
+                                   "rev", "restart_pending", "invalid", "chart_features"])
+@pytest.mark.parametrize("value", ODD, ids=repr)
+def test_odd_shapes_from_core(client, started, field, value):
+    core = {"version": "v3.12", "at": 1_800_000_000, field: value}
+    run(started.set("dcb:admin:v1:test:core", json.dumps(core)))
+    for path in ("/settings", "/", "/blocked"):
+        assert client.get(path).status_code == 200, path
+
+
+@pytest.mark.parametrize("entry", ODD + [{"running": value, "saved": value} for value in ODD], ids=repr)
+def test_an_odd_restart_entry(client, started, entry):
+    core = {"restart_pending": {"VOICE_ENABLED": entry, "QUEUE_MAX_SIZE": entry}}
+    run(started.set("dcb:admin:v1:test:core", json.dumps(core)))
+    for path in ("/settings", "/", "/blocked"):
+        assert client.get(path).status_code == 200, path
+    running = entry.get("running") if isinstance(entry, dict) else 0
+    if running is not None and not isinstance(running, str):
+        assert "Running now: unknown" in row_of(client.get("/settings").text, "QUEUE_MAX_SIZE")
+
+
+@pytest.mark.parametrize("value", ODD, ids=repr)
+def test_odd_shapes_elsewhere(client, started, value):
+    entry = json.dumps({"name": value, "icon": value, "members": value, "at": value, "by": value,
+                        "text": value, "source": value, "chart": value})
+    put(started, "origin", BRAIN_TIMEOUT=entry)
+    put(started, "notes", **{f"blocked:{ONE}": entry, "BRAIN_TIMEOUT": entry})
+    run(started.hset("dcb:admin:v1:test:users", mapping={ONE: entry, TWO: entry}))
+    run(started.hset("dcb:admin:v1:test:guilds", mapping={ONE: entry}))
+    core = {"invalid": [{"guild": value, "name": value, "reason": value}, value], "lanes": [value]}
+    run(started.set("dcb:admin:v1:test:core", json.dumps(core)))
+    run(started.xadd("dcb:admin:v1:test:audit", {"action": "x", "at": str(value), "by": str(value)}))
+    for path in ("/settings", "/", "/blocked"):
+        assert client.get(path).status_code == 200, path
+
+
+SURROGATE = "\\ud800"
+
+
+@pytest.mark.parametrize("content", [
+    _document(AUTOMATIONS_TIMEZONE="x").replace('"x"', f'"{SURROGATE}"').encode(),
+    f'{{"version": 1, "global": {{"{SURROGATE}": "1"}}}}'.encode(),
+    f'{{"version": 1, "global": {{}}, "extra": ["{SURROGATE}"]}}'.encode(),
+    b'{"version": 1, "global": {"BRAIN_TIMEOUT": "60"}, "by": "\xff"}',
+    b"\xff\xfe\x00", b"not json", b"[1]", b'"text"', b'{"version": 1, "global": "x"}',
+    b"[" * 100_000, b'{"version": ' + b"9" * 10_000 + b"}",
+], ids=["surrogate value", "surrogate name", "surrogate elsewhere", "not utf-8", "bytes", "not json",
+        "a list", "a string", "wrong global", "deep", "long number"])
+@pytest.mark.parametrize("confirmed", [{}, {"confirm": "1"}], ids=["preview", "confirm"])
+def test_a_bad_file_is_a_422(client, started, content, confirmed):
+    reply = client.post("/settings/import", files={"file": ("s.json", content, "application/json")},
+                        data=confirmed)
+    assert reply.status_code == 422 and 'role="alert"' in reply.text
+    assert not actions(started)
+
+
+def test_a_long_value_from_a_file_is_cut_and_escaped(client, started):
+    page = preview_of(client, AUTOMATIONS_TIMEZONE="x", **{"<b>" + "n" * 5000: "1"})
+    assert "<b>n" not in page and "n" * 400 not in page
+
+
+def test_all_on_the_panel_still_needs_the_unblock_tick(client, started):
+    put(started, "chart", BLOCKED_USER_IDS=f"{ONE}", BRAIN_TIMEOUT="900")
+    panel = page_panel(client.get("/settings").text)
+    reply = client.post("/settings/chart-changes",
+                        data={**hidden(panel), "action": "apply", "all": "1", "confirm": "1"})
+    assert reply.status_code == 422 and "Unblocking" in reply.text
+    assert values(started)[BLOCKED] == f"{ONE},{TWO}" and values(started)["BRAIN_TIMEOUT"] == "1800"
+    assert not actions(started)
+
+
+def test_a_long_block_list_is_cut_on_the_page_and_stored_whole(client, started):
+    ids = ",".join(str(100_000_000_000_000_000 + n) for n in range(500))
+    page = preview_of(client, BLOCKED_USER_IDS=ids)
+    assert "and 400 more" in page
+    token = re.search(r'name="confirm_unblock" value="([^"]+)"', page).group(1)
+    assert confirm(client, page, confirm_unblock=token).status_code == 200
+    assert values(started)[BLOCKED] == ids

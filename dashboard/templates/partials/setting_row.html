@@ -7,6 +7,11 @@
 <input type="hidden" name="had_value" value="{{ '0' if item.row.stored is none else '1' }}">
 <input type="hidden" name="expected" value="{{ '' if item.row.stored is none else item.row.stored }}">
 {%- endmacro %}
+{# The chart's value on this page, for the buttons that take it. #}
+{% macro drawn_chart() -%}
+<input type="hidden" name="had_chart" value="{{ '0' if item.row.chart is none else '1' }}">
+<input type="hidden" name="chart" value="{{ '' if item.row.chart is none else item.row.chart }}">
+{%- endmacro %}
 {% macro form_attributes(action) -%}
 method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }}" hx-swap="outerHTML"
 {%- endmacro %}
@@ -19,7 +24,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
 
   {% if name == "BLOCKED_USER_IDS" %}
   <div class="setting-control">
-    <a href="/blocked">{{ item.blocked }} user{{ "" if item.blocked == 1 else "s" }} blocked</a>
+    <a href="/blocked">{{ item.blocked }}</a>
   </div>
   {% elif item.guard %}
   <div class="setting-control">
@@ -100,6 +105,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
         <p>The chart has the content guard off. Turn it off?</p>
         <form {{ form_attributes("/settings/" ~ name ~ "/chart") }}>
           {{ drawn_with() }}
+          {{ drawn_chart() }}
           <input type="hidden" name="confirm" value="1">
           <button type="submit" class="button button-danger"{% if item.locked %} disabled{% endif %}>Yes, turn it off</button>
         </form>
@@ -108,6 +114,7 @@ method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }
     {% else %}
     <form {{ form_attributes("/settings/" ~ name ~ "/chart") }}>
       {{ drawn_with() }}
+      {{ drawn_chart() }}
       <button type="submit" class="button"{% if item.locked %} disabled{% endif %}>{{ label }}</button>
     </form>
     {% endif %}

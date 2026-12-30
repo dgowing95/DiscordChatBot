@@ -328,7 +328,9 @@ def test_an_import_replaces_an_unreadable_list(client, redis):
     block(redis, "nobody")
     text = json.dumps({"version": 1, "global": {NAME: ALICE}})
     answer = client.post("/settings/import", data={"data": text, "confirm": "1", f"had_{NAME}": "1",
-                                                   f"expected_{NAME}": "nobody"})
+                                                   f"expected_{NAME}": "nobody",
+                                                   # Nobody knows who the bot's last good list holds.
+                                                   "confirm_unblock": "unknown"})
     assert answer.status_code == 200 and stored(redis) == ALICE
 
 

@@ -310,11 +310,13 @@ async def callback(request: Request, code: str = "", state: str = ""):
                           "It took too long, was cancelled, or was already used. Start again.")
     if not await auth.sign_in_allowed(request, "callback"):
         return error_page(request, 429)
+    if not await auth.token_request_allowed():
+        return error_page(request, 429)
     try:
         user = await auth.discord_user(code, str(stored.get("verifier", "")), request.app.state.http)
     except auth.DiscordError as exc:
         log.warning("sign-in failed: %s", exc)
-        return error_page(request, 502)
+        return error_page(request, 429 if isinstance(exc, auth.DiscordBusy) else 502)
     if not await auth.within_limit("signin-id", user.id, auth.RATE_PER_ID):
         return error_page(request, 429)
     if user.id not in settings.admins:

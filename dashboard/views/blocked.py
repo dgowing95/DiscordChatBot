@@ -45,21 +45,6 @@ PENDING, UNKNOWN, UNAVAILABLE = "pending", "unknown", "unavailable"
 
 
 # --- the list -------------------------------------------------------------------
-def _in_force(stored) -> str:
-    """The list as text. An absent value is not an empty one: the chart's list
-    is in force until something is saved, so a first change must start from it."""
-    text = stored.globals.get(NAME)
-    return stored.chart.get(NAME, "") if text is None else text
-
-
-def _ids(text: str) -> frozenset[int] | None:
-    """None for a list that cannot be read."""
-    try:
-        return settings_registry.parse_id_list(text)
-    except settings_registry.Invalid:
-        return None
-
-
 def _one_id(text: str) -> str:
     """The id in `text`, checked as the registry does. Raises Invalid."""
     # parse_id_list alone takes nothing at all, and two ids, as a valid list.
@@ -105,12 +90,12 @@ async def _change(request: Request, user_id: str, *, add: bool, expected: str | 
         stored = await settings_store.read()
         if reason := settings_store.locked_reason(stored):
             return _locked(reason)
-        current = _ids(_in_force(stored))
+        current = settings_store.block_ids(settings_store.block_list_text(stored))
         if current is None:
             return UNREADABLE
         if (wanted in current) == add:
             return Outcome()
-        base = _ids(stored.chart.get(NAME, "") if expected is None else expected)
+        base = settings_store.block_ids(stored.chart.get(NAME, "") if expected is None else expected)
         if base is not None:
             new = base | {wanted} if add else base - {wanted}
             saved = await settings_store.save(request, NAME, ",".join(str(i) for i in sorted(new)),
@@ -124,7 +109,7 @@ async def _change(request: Request, user_id: str, *, add: bool, expected: str | 
 
 
 # --- names ------------------------------------------------------------------------
-def _fresh_name(entry: str | None) -> str:
+def fresh_name(entry: str | None) -> str:
     """The name in a `users` hash entry, or "" when there is none or it is old."""
     data = admin_protocol.load(entry) or {}
     try:
@@ -137,11 +122,12 @@ def _fresh_name(entry: str | None) -> str:
 async def _look_up(user_id: str, by: str) -> tuple[str, str]:
     """(state, name): state is "name", PENDING, UNKNOWN or UNAVAILABLE."""
     client = redis_store.redis()
-    name = _fresh_name(await client.hget(redis_store.key(admin_protocol.USERS), user_id))
+    name = fresh_name(await client.hget(redis_store.key(admin_protocol.USERS), user_id))
     if name:
         return "name", name
-    # A browser asks only a few things at once, so lookups that each wait 15
-    # seconds for a bot that is not there would hold up the page's own buttons.
+    # A browser asks only a few things at once, so lookups that each wait out a
+    # command (dashboard/commands.py) for a bot that is not there would hold up
+    # the page's own buttons.
     if not await client.exists(redis_store.key(admin_protocol.CORE)):
         return UNAVAILABLE, ""
     marker = admin_protocol.rate_key(redis_store.instance(), "lookup", user_id)
@@ -173,8 +159,8 @@ def _when(at) -> str:
 
 async def _context(user: User, added: str = "") -> dict:
     stored = await settings_store.read()
-    text = _in_force(stored)
-    ids = _ids(text)
+    text = settings_store.block_list_text(stored)
+    ids = settings_store.block_ids(text)
     context = {"locked": settings_store.locked_reason(stored), "invalid": ids is None, "raw": text, "from_chart": stored.globals.get(NAME) is None,
                "expected": stored.globals.get(NAME), "rows": [], "note_max": NOTE_MAX}
     if not ids:
@@ -183,7 +169,7 @@ async def _context(user: User, added: str = "") -> dict:
     admins = config.current().admins
     looked_up = 0
     for user_id in (str(i) for i in sorted(ids)):
-        name = _fresh_name(names.get(user_id))
+        name = fresh_name(names.get(user_id))
         note = stored.notes.get(f"blocked:{user_id}") or {}
         by = str(note.get("by") or "")
         if by == user.id:
@@ -278,7 +264,7 @@ async def edit_note(request: Request, user_id: str, user: User = Depends(require
     stored = await settings_store.read()
     if reason := settings_store.locked_reason(stored):
         return await _answer(request, user, _locked(reason))
-    ids = _ids(_in_force(stored))
+    ids = settings_store.block_ids(settings_store.block_list_text(stored))
     if ids is None:
         return await _answer(request, user, UNREADABLE)
     if int(user_id) not in ids:

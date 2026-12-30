@@ -143,7 +143,7 @@ def test_nothing_is_written_into_an_empty_hash(redis, chart, origin, reason):
 
 def test_the_last_stored_value_is_not_removed(redis):
     put(redis, "global", BRAIN_TIMEOUT="100")
-    saved = run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="100"))
+    saved = run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="100", chart=None))
     assert not saved.ok and saved.error == store.LAST_VALUE
     assert values(redis) == {"BRAIN_TIMEOUT": "100"}
 
@@ -152,7 +152,7 @@ def test_use_chart_value_stores_it_as_from_the_chart(redis):
     take_over(redis, BRAIN_TIMEOUT="100")
     run(store.save(request(), "BRAIN_TIMEOUT", "200", expected="100"))
     assert row("BRAIN_TIMEOUT").differs_from_chart
-    saved = run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="200"))
+    saved = run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="200", chart="100"))
     assert saved.ok and saved.value == "100"
     after = row("BRAIN_TIMEOUT")
     assert after.stored == "100" and after.origin["source"] == "chart" and not after.differs_from_chart
@@ -166,7 +166,7 @@ def test_use_chart_value_removes_what_the_chart_does_not_set(redis, chart):
         put(redis, "chart", BRAIN_TIMEOUT=chart)
     put(redis, "global", BRAIN_TIMEOUT="200")
     put(redis, "origin", BRAIN_TIMEOUT=json.dumps({"source": "admin", "chart": ""}))
-    assert run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="200")).ok
+    assert run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="200", chart=chart)).ok
     assert "BRAIN_TIMEOUT" not in values(redis)
     assert run(redis.hget(PREFIX + "origin", "BRAIN_TIMEOUT")) is None
     assert audit_entries(redis)[-1]["old"] == "200"
@@ -176,7 +176,7 @@ def test_a_chart_value_the_registry_refuses_is_not_taken(redis):
     take_over(redis, MSG_HISTORY_LIMIT="5")
     put(redis, "chart", BRAIN_TIMEOUT="soon")
     put(redis, "global", BRAIN_TIMEOUT="200")
-    saved = run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="200"))
+    saved = run(store.use_chart_value(request(), "BRAIN_TIMEOUT", expected="200", chart="soon"))
     assert not saved.ok and "not accepted" in saved.error and values(redis)["BRAIN_TIMEOUT"] == "200"
 
 
@@ -187,12 +187,15 @@ def test_apply_and_keep_mine(redis):
         "BRAIN_MAX_TURNS", "BRAIN_TIMEOUT"]
 
     # MSG_HISTORY_LIMIT did not change, so it is left alone.
-    results = run(store.apply_chart(request(), ["BRAIN_TIMEOUT", "MSG_HISTORY_LIMIT"]))
+    drawn = {"BRAIN_TIMEOUT": "100", "BRAIN_MAX_TURNS": "50"}
+    charts = {"BRAIN_TIMEOUT": "300", "BRAIN_MAX_TURNS": "70"}
+    results = run(store.apply_chart(request(), ["BRAIN_TIMEOUT", "MSG_HISTORY_LIMIT"],
+                                    expected=drawn, charts=charts))
     assert [(name, saved.ok) for name, saved in results] == [("BRAIN_TIMEOUT", True)]
     assert values(redis)["BRAIN_TIMEOUT"] == "300"
     assert row("BRAIN_TIMEOUT").origin["source"] == "chart" and not row("BRAIN_TIMEOUT").chart_changed
 
-    [(name, saved)] = run(store.keep_mine(request(), ["BRAIN_MAX_TURNS"]))
+    [(name, saved)] = run(store.keep_mine(request(), ["BRAIN_MAX_TURNS"], expected=drawn, charts=charts))
     after = row("BRAIN_MAX_TURNS")
     assert saved.ok and after.stored == "50" and not after.chart_changed and after.differs_from_chart
     assert after.origin == {"source": "chart", "by": "", "at": "2026-01-01T00:00:00+00:00", "chart": "70"}
@@ -203,7 +206,8 @@ def test_apply_refuses_a_value_that_changed_since_the_panel_was_drawn(redis):
     take_over(redis, BRAIN_TIMEOUT="100")
     put(redis, "chart", BRAIN_TIMEOUT="300")
     put(redis, "global", BRAIN_TIMEOUT="150")
-    [(_, saved)] = run(store.apply_chart(request(), ["BRAIN_TIMEOUT"], {"BRAIN_TIMEOUT": "100"}))
+    [(_, saved)] = run(store.apply_chart(request(), ["BRAIN_TIMEOUT"], expected={"BRAIN_TIMEOUT": "100"},
+                                         charts={"BRAIN_TIMEOUT": "300"}))
     assert saved.conflict and values(redis)["BRAIN_TIMEOUT"] == "150"
 
 
@@ -378,7 +382,8 @@ def test_export_and_import(redis):
 
     data = {"version": 1, "global": {"BRAIN_TIMEOUT": "500", "SHOW_THINKING": "true",
                                      "DISCORD_TOKEN": "x", "MSG_HISTORY_LIMIT": "0"}}
-    report = run(store.import_(request(), data))
+    drawn = {name: old for name, old, _ in store.plan_import(stored(), data).changes}
+    report = run(store.import_(request(), data, drawn))
     assert report.applied == ("BRAIN_TIMEOUT",) and not report.failed
     assert [name for name, _ in report.refused] == ["DISCORD_TOKEN", "MSG_HISTORY_LIMIT"]
     assert values(redis)["BRAIN_TIMEOUT"] == "500" and "DISCORD_TOKEN" not in values(redis)
@@ -389,3 +394,16 @@ def test_export_and_import(redis):
 def test_what_is_not_an_export_is_refused_whole(redis, data):
     with pytest.raises(store.BadImport):
         store.plan_import(stored(), data)
+
+
+def test_a_name_the_caller_did_not_carry_is_a_conflict_even_if_never_stored(redis):
+    take_over(redis, BRAIN_TIMEOUT="100")
+    report = run(store.import_(request(), {"version": 1, "global": {"QUEUE_WORKERS": "3"}}, {}))
+    assert report.applied == () and report.failed == (("QUEUE_WORKERS", store.CONFLICT),)
+    assert "QUEUE_WORKERS" not in values(redis)
+    put(redis, "chart", BRAIN_TIMEOUT="300")
+    for do in (store.apply_chart, store.keep_mine):
+        for expected, charts in (({}, {"BRAIN_TIMEOUT": "300"}), ({"BRAIN_TIMEOUT": "100"}, {})):
+            [(_, saved)] = run(do(request(), ["BRAIN_TIMEOUT"], expected=expected, charts=charts))
+            assert saved.conflict and not saved.ok
+    assert values(redis) == {"BRAIN_TIMEOUT": "100"} and not audit_entries(redis)

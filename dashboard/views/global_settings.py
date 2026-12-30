@@ -8,6 +8,15 @@ someone else's change is refused and the row drawn again.
 
 Turning the content guard off is checked here, not only in the template: every
 way of doing it (the row, the chart's value, an import) needs a confirmation.
+
+So does unblocking anyone by replacing the block list (an import, "Apply" on
+the chart changes panel): the page names who, and its tick carries those ids,
+so a confirmation never covers somebody it did not show. No row here saves the
+block list, or takes the chart's.
+
+What confirms a preview or the panel acts only on what it showed: the form
+carries the stored value (and on the panel the chart's) of each name, and the
+store refuses the rest.
 """
 import json
 import re
@@ -22,13 +31,18 @@ from classes import admin_protocol, settings_registry as registry
 from dashboard import redis_store, settings_store as store
 from dashboard.app import render
 from dashboard.auth import User, require
+from dashboard.views.blocked import fresh_name
 
 router = APIRouter()
 
 GUARD = "CONTENT_GUARD_ENABLED"
-BLOCKLIST = "BLOCKED_USER_IDS"
+BLOCKLIST = store.BLOCKLIST
 IMPORT_MAX_BYTES = 256 * 1024
 GUARD_NEEDS_CONFIRM = "Turning the content guard off needs confirming."
+UNBLOCK_NEEDS_CONFIRM = "Unblocking people needs confirming: tick the box that names them."
+NOT_APPLIED = "Some of it was not applied. Check what would change now, and apply again."
+SHOWN_MAX = 500           # characters of one value
+IDS_SHOWN = 100           # of a block list's difference
 
 APPLIES = {registry.LIVE: "applies at once", registry.NEW_WORK: "applies to new work",
            registry.NEXT_CALL: "applies to the next voice call",
@@ -38,6 +52,10 @@ FILTERS = (("", "All"), ("changed", "Changed here"), ("differs", "Differs from c
 
 
 # --- what a row shows ----------------------------------------------------------
+def _cut(text: str) -> str:
+    return text if len(text) <= SHOWN_MAX else text[:SHOWN_MAX] + "..."
+
+
 def _shown(setting: registry.Setting, text: str | None, *, as_core: bool = False) -> str:
     """`as_core` for a text core reads unchecked (the chart's, a running one):
     a switch then shows what its reader makes of it."""
@@ -51,8 +69,32 @@ def _shown(setting: registry.Setting, text: str | None, *, as_core: bool = False
         try:
             return "On" if registry.parse(setting.name, text) else "Off"
         except registry.Invalid:
-            return text
-    return text
+            return _cut(text)
+    return _cut(text)
+
+
+def _block_diff(before: str | None, after: str, users: dict) -> dict:
+    """Who replacing the list `before` with `after` unblocks and blocks.
+    `before` None = not known, as for a stored list that cannot be read: the
+    bot keeps its last good one. `token` is what the confirming tick must
+    carry, "" when nobody is unblocked."""
+    old = None if before is None else store.block_ids(before)
+    new = store.block_ids(after)
+    if new is None:     # refused by the registry, so nothing would be replaced
+        return {"unknown": False, "unblocks": "", "blocks": "", "token": ""}
+    if old is None:
+        return {"unknown": True, "unblocks": "", "blocks": "", "token": "unknown"}
+
+    def who(ids) -> str:
+        shown = []
+        for user_id in (str(i) for i in sorted(ids)[:IDS_SHOWN]):
+            name = fresh_name(users.get(user_id))
+            shown.append(f"{_cut(name)} ({user_id})" if name else user_id)
+        more = f" and {len(ids) - IDS_SHOWN} more" if len(ids) > IDS_SHOWN else ""
+        return ", ".join(shown) + more
+
+    return {"unknown": False, "unblocks": who(old - new), "blocks": who(new - old),
+            "token": ",".join(str(i) for i in sorted(old - new))}
 
 
 def _guard_off(text: str | None) -> bool:
@@ -101,8 +143,9 @@ def _origin_text(row: store.Row, names: dict) -> str:
 class _Page:
     """One read of everything the rows need."""
 
-    def __init__(self, stored: store.Stored, core: dict, names: dict):
+    def __init__(self, stored: store.Stored, core: dict, names: dict, users: dict):
         self.stored = stored
+        self.users = users
         self.rows = {row.setting.name: row for row in store.rows(stored)}
         pending = core.get("restart_pending")
         self.pending = pending if isinstance(pending, dict) else {}
@@ -125,7 +168,6 @@ class _Page:
     def item(self, name: str, error: str = "", typed: str | None = None) -> dict:
         row = self.rows[name]
         setting = row.setting
-        running = self.pending.get(name)
         if typed is not None:
             value = typed
         elif setting.kind == registry.BOOL:
@@ -148,19 +190,35 @@ class _Page:
             "use_chart": row.stored is not None and (row.differs_from_chart or bool(row.invalid)),
             "use_chart_off": name == GUARD and _guard_off(row.chart) and not _guard_off(row.value),
         }
-        if isinstance(running, dict):
-            item["running"] = _shown(setting, running.get("running"), as_core=True)
+        if name in self.pending:
+            # What core wrote is not trusted to be an object, or to hold text.
+            entry = self.pending[name]
+            running = entry.get("running") if isinstance(entry, dict) else entry
+            if isinstance(entry, dict) and (running is None or isinstance(running, str)):
+                item["running"] = _shown(setting, running, as_core=True)
+            else:
+                item["running"] = "unknown"
         if setting.kind == registry.BOOL and item["value"]:
             try:
                 item["value"] = "1" if registry.parse(name, item["value"]) else "0"
             except registry.Invalid:
                 pass
         if name == BLOCKLIST:
-            try:
-                item["blocked"] = len(registry.parse_id_list(row.value))
-            except registry.Invalid:
-                item["blocked"] = 0
+            item["blocked"], item["in_force"] = self.block_list()
         return item
+
+    def block_list(self) -> tuple:
+        """(the row's link, what is in use). Not row.value: for a stored list
+        that cannot be read that holds the chart's, which the bot does not."""
+        if self.rows[BLOCKLIST].invalid:
+            return "The stored list cannot be read; the bot keeps its last good list", "the last good list"
+        ids = store.block_ids(store.block_list_text(self.stored))
+        if ids is None:
+            return "The chart's list cannot be read", "unknown"
+        if not ids:
+            return "Nobody is blocked", "nobody"
+        text = f"{len(ids)} user{'' if len(ids) == 1 else 's'} blocked"
+        return text, text
 
     def matches(self, name: str, wanted: str, query: str) -> bool:
         row = self.rows[name]
@@ -177,19 +235,29 @@ class _Page:
         return True
 
     def chart_changes(self) -> list:
-        return [{"name": row.setting.name, "label": row.setting.label, "stored": row.stored,
-                 "yours": _shown(row.setting, row.stored),
-                 "chart": _shown(row.setting, row.chart, as_core=True),
-                 "guard_off": (row.setting.name == GUARD and _guard_off(row.chart)
-                               and not _guard_off(row.value))}
-                for row in self.rows.values() if row.chart_changed]
+        changes = []
+        for row in self.rows.values():
+            if not row.chart_changed:
+                continue
+            name = row.setting.name
+            diff = None
+            if name == BLOCKLIST:
+                before = None if row.invalid else row.stored
+                diff = _block_diff(before, row.chart or "", self.users)
+            changes.append({
+                "name": name, "label": row.setting.label, "stored": row.stored,
+                "chart_text": row.chart, "yours": _shown(row.setting, row.stored),
+                "chart": _shown(row.setting, row.chart, as_core=True), "diff": diff,
+                "guard_off": name == GUARD and _guard_off(row.chart) and not _guard_off(row.value)})
+        return changes
 
 
 async def _load(user: User) -> _Page:
     stored = await store.read()
     core = await redis_store.get_json(redis_store.key(admin_protocol.CORE)) or {}
+    users = await redis_store.redis().hgetall(redis_store.key(admin_protocol.USERS))
     ids = {str(origin.get("by")) for origin in stored.origin.values() if origin.get("by")}
-    return _Page(stored, core, await _names(user, ids))
+    return _Page(stored, core, await _names(user, ids), users)
 
 
 def _page(request: Request, page: _Page, *, wanted: str = "", query: str = "", errors: dict | None = None,
@@ -226,7 +294,7 @@ async def export_settings(request: Request, user: User = Depends(require("settin
 
 def _import_page(request: Request, *, status_code: int = 200, **context):
     context = {"error": "", "plan": None, "report": None, "data": "", "locked": "", "guard_off": False,
-               **context}
+               "diff": None, **context}
     return render(request, "settings_import.html", status_code=status_code, title="Import settings",
                   **context)
 
@@ -238,12 +306,12 @@ def _labelled(name: str) -> str:
 
 def _value(name: str, text: str | None) -> str:
     setting = registry.get(name)
-    return _shown(setting, text) if setting is not None else str(text)
+    return _shown(setting, text) if setting is not None else _cut(str(text))
 
 
 async def _upload(form) -> str | None:
     """The export's text, from the file or else the text box. None when it is
-    larger than an export can be."""
+    larger than an export can be. Raises UnicodeDecodeError."""
     upload = form.get("file")
     raw = b""
     if upload is not None and not isinstance(upload, str):
@@ -252,7 +320,28 @@ async def _upload(form) -> str | None:
         raw = str(form.get("data") or "").encode()
     if len(raw) > IMPORT_MAX_BYTES:
         return None
-    return raw.decode("utf-8-sig", errors="replace").strip()
+    return raw.decode("utf-8-sig").strip()
+
+
+def _block_list_diff(stored: store.Stored, plan: store.ImportPlan, users: dict) -> dict | None:
+    """The difference an import makes to the list in force, None for none."""
+    for name, _, new in plan.changes:
+        if name == BLOCKLIST:
+            return _block_diff(store.block_list_text(stored), new, users)
+    return None
+
+
+async def _preview(request: Request, stored: store.Stored, data, plan: store.ImportPlan, *,
+                   status_code: int = 200, **context):
+    """What would change, with the form that confirms exactly that."""
+    users = await redis_store.redis().hgetall(redis_store.key(admin_protocol.USERS))
+    changes = [{"name": name, "label": _labelled(name), "old": old, "shown_old": _value(name, old),
+                "shown_new": _value(name, new)} for name, old, new in plan.changes]
+    return _import_page(request, status_code=status_code, plan=plan, changes=changes,
+                        data=json.dumps(data, ensure_ascii=False, separators=(",", ":")),
+                        locked=store.locked_reason(stored), diff=_block_list_diff(stored, plan, users),
+                        guard_off=any(name == GUARD and _guard_off(new) for name, _, new in plan.changes),
+                        **context)
 
 
 @router.post("/settings/import")
@@ -263,34 +352,48 @@ async def import_settings(request: Request, user: User = Depends(require("settin
     if length.isdigit() and int(length) > 4 * IMPORT_MAX_BYTES:
         return _import_page(request, status_code=413, error=too_large)
     form = await request.form()
-    text = await _upload(form)
-    if text is None:
-        return _import_page(request, status_code=413, error=too_large)
     stored = await store.read()
     try:
+        text = await _upload(form)
+        if text is None:
+            return _import_page(request, status_code=413, error=too_large)
         data = json.loads(text) if text else None
+        # JSON can spell half a surrogate pair, which no page or Redis can hold.
+        json.dumps(data, ensure_ascii=False).encode()
         plan = store.plan_import(stored, data)
     except store.BadImport as exc:
         return _import_page(request, status_code=422, error=str(exc))
+    except UnicodeError:
+        return _import_page(request, status_code=422,
+                            error="That file holds text that is not valid UTF-8. Choose a file made "
+                                  "with Export.")
     except (ValueError, RecursionError):
         return _import_page(request, status_code=422,
                             error="That is not JSON. Choose a file made with Export, or paste its text.")
-    guard_off = any(name == GUARD and _guard_off(new) for name, _, new in plan.changes)
-    locked = store.locked_reason(stored)
-    if form.get("confirm") != "1" or locked:
-        changes = [{"name": name, "label": _labelled(name), "old": old, "shown_old": _value(name, old),
-                    "shown_new": _value(name, new)} for name, old, new in plan.changes]
-        return _import_page(request, plan=plan, changes=changes, data=json.dumps(data, ensure_ascii=False, separators=(",", ":")),
-                            locked=locked,
-                            guard_off=guard_off)
+    if form.get("confirm") != "1" or store.locked_reason(stored):
+        return await _preview(request, stored, data, plan)
     expected = {}
-    for name, old, _ in plan.changes:
+    for name, _, _ in plan.changes:
         had = form.get(f"had_{name}")
         if had is not None:
             expected[name] = _expected(had, form.get(f"expected_{name}"))
+    if BLOCKLIST in expected:
+        users = await redis_store.redis().hgetall(redis_store.key(admin_protocol.USERS))
+        token = _block_list_diff(stored, plan, users)["token"]
+        if stored.globals.get(BLOCKLIST) != expected[BLOCKLIST]:
+            del expected[BLOCKLIST]     # changed since the preview: a conflict, whatever was ticked
+        elif token and form.get("confirm_unblock") != token:
+            return await _preview(request, stored, data, plan, status_code=422,
+                                  error=UNBLOCK_NEEDS_CONFIRM)
     report = await store.import_(request, data, expected)
-    return _import_page(request, report=report, applied=[_labelled(name) for name in report.applied],
-                        failed=[(_labelled(name), why) for name, why in report.failed])
+    context = {"report": report, "applied": [_labelled(name) for name in report.applied],
+               "failed": [(_labelled(name), why) for name, why in report.failed]}
+    if not report.failed:
+        return _import_page(request, **context)
+    stored = await store.read()
+    return await _preview(request, stored, data, store.plan_import(stored, data),
+                          status_code=409 if any(why == store.CONFLICT for _, why in report.failed) else 422,
+                          error=NOT_APPLIED, **context)
 
 
 # --- the chart changes panel ------------------------------------------------------
@@ -300,6 +403,16 @@ def _expected(had, value) -> str | None:
     return str(value or "").replace("\r\n", "\n") if had == "1" else None
 
 
+def _drawn_charts(form, names) -> dict:
+    """name -> the chart's value the panel showed, for the names it carried."""
+    charts = {}
+    for name in names:
+        had = form.get(f"had_chart_{name}")
+        if had is not None:
+            charts[name] = _expected(had, form.get(f"chart_{name}"))
+    return charts
+
+
 @router.post("/settings/chart-changes")
 async def chart_changes(request: Request, user: User = Depends(require("settings.write"))):
     form = await request.form()
@@ -307,21 +420,41 @@ async def chart_changes(request: Request, user: User = Depends(require("settings
     if action not in ("apply", "keep"):
         raise HTTPException(400)
     page = await _load(user)
-    changed = page.chart_changes()
     if form.get("all") == "1":
-        names = [change["name"] for change in changed]
+        # What the panel showed, and anything changed since, which the store
+        # then reports and leaves alone.
+        names = [key.removeprefix("had_") for key in form
+                 if key.startswith("had_") and not key.startswith("had_chart_")]
+        names += [change["name"] for change in page.chart_changes()]
+        names = list(dict.fromkeys(name for name in names if name in page.rows))
     else:
         names = [str(name) for name in form.getlist("names")]
     if not names:
         return _page(request, page, status_code=422,
                      notices=[("notice-error", "Tick at least one setting first.")])
-    if action == "apply" and form.get("confirm") != "1" and any(
-            change["guard_off"] and change["name"] in names for change in changed):
-        return _page(request, page, status_code=422, notices=[("notice-error", GUARD_NEEDS_CONFIRM)])
     expected = {name: _expected(form.get(f"had_{name}"), form.get(f"expected_{name}"))
                 for name in names if form.get(f"had_{name}") is not None}
+    charts = _drawn_charts(form, names)
+    if action == "apply":
+        # Judged on what the panel showed: the store writes only if that is
+        # still both what is stored and what the chart has.
+        drawn = expected.keys() & charts.keys()
+        refused = []
+        if (GUARD in drawn and form.get("confirm") != "1" and _guard_off(charts[GUARD])
+                and not _guard_off(page.rows[GUARD].value)):
+            refused.append(GUARD_NEEDS_CONFIRM)
+        if BLOCKLIST in drawn:
+            before = expected[BLOCKLIST] or ""
+            before = None if store.block_ids(before) is None else before
+            token = _block_diff(before, charts[BLOCKLIST] or "", page.users)["token"]
+            if token and form.get("confirm_unblock") != token:
+                refused.append(UNBLOCK_NEEDS_CONFIRM)
+        if refused:
+            return _page(request, page, status_code=422,
+                         notices=[("notice-error", text) for text in refused])
     do = store.apply_chart if action == "apply" else store.keep_mine
-    failed = [(name, saved) for name, saved in await do(request, names, expected) if not saved.ok]
+    results = await do(request, names, expected=expected, charts=charts)
+    failed = [(name, saved) for name, saved in results if not saved.ok]
     if not failed:
         return RedirectResponse("/settings", status_code=303)
     return _page(request, await _load(user),
@@ -379,5 +512,9 @@ async def use_chart(name: str, request: Request, user: User = Depends(require("s
         row = next(row for row in store.rows(await store.read()) if row.setting.name == GUARD)
         if _guard_off(row.chart) and not _guard_off(row.value):
             return await _answer(request, user, name, store.Saved(False, GUARD_NEEDS_CONFIRM))
-    return await _answer(request, user, name,
-                         await store.use_chart_value(request, name, expected=expected))
+    had = form.get("had_chart")
+    if had is None:
+        return await _answer(request, user, name, store.Saved(False, store.CONFLICT, conflict=True))
+    saved = await store.use_chart_value(request, name, expected=expected,
+                                        chart=_expected(had, form.get("chart")))
+    return await _answer(request, user, name, saved)

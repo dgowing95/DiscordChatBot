@@ -3,6 +3,12 @@
 (classes.runtime_settings), and every value is checked with the registry core
 checks with, so a saved value is one core accepts.
 
+**A confirmation applies what was shown, nothing else.** An import, "Apply"
+and "Keep mine" are planned again when confirmed, so each takes what the page
+was drawn with: the stored text of every name, and for the chart's side the
+chart's value. A name the caller does not carry is a conflict, never "whatever
+is stored now", which would compare a value with itself and always pass.
+
 **A save is one step.** A Lua script compares the stored text with the text the
 form was drawn with, writes the value and its origin, raises `rev` and
 publishes `changed`. Two operators editing at once cannot overwrite each other,
@@ -39,6 +45,7 @@ from dashboard import audit, redis_store
 
 EXPORT_VERSION = 1
 NOTE_MAX = 500
+BLOCKLIST = "BLOCKED_USER_IDS"
 
 CONFLICT = "Someone else changed this since the page was drawn. Check the value now and try again."
 NOTHING_STORED = ("Nothing is stored yet. Start the bot with the dashboard on; it copies the chart's "
@@ -47,6 +54,8 @@ LOST = ("The stored settings are gone from Redis, so nothing was saved: saving o
         "the bot drop all the others. Restart the bot; it copies the chart's values in again.")
 LAST_VALUE = ("This is the only value stored, and the bot ignores an empty store. Save the value you "
               "want instead.")
+
+CHART_MOVED = "The chart's value changed since the page was drawn. Check it and try again."
 
 # The compare and the write in one step (see the module docstring).
 # KEYS: global, origin, rev. ARGV: name, "1" if the form saw a value, that
@@ -320,6 +329,22 @@ def resolved(stored: Stored, guild_id: int | None = None) -> Mapping:
             runtime_settings.reset()
 
 
+# --- the block list ----------------------------------------------------------
+def block_list_text(stored: Stored) -> str:
+    """The list in force, as text. An absent value is not an empty one: the
+    chart's list is in force until something is saved."""
+    text = stored.globals.get(BLOCKLIST)
+    return stored.chart.get(BLOCKLIST, "") if text is None else text
+
+
+def block_ids(text: str) -> frozenset | None:
+    """None for a list that cannot be read."""
+    try:
+        return registry.parse_id_list(text)
+    except registry.Invalid:
+        return None
+
+
 # --- writing -----------------------------------------------------------------
 def _user_id(request: Request) -> str:
     session = getattr(request.state, "session", None)
@@ -372,11 +397,23 @@ async def save(request: Request, name: str, text: str, *, expected: str | None,
     return await _set(request, name, text, expected=expected, action="settings.save", entry=entry)
 
 
-async def _take_chart(request: Request, name: str, *, expected: str | None, action: str) -> Saved:
+def _same_chart(now: str | None, shown: str | None) -> bool:
+    """A browser sends a line break as CRLF."""
+    if now is None or shown is None:
+        return now is shown
+    return now.replace("\r\n", "\n") == shown.replace("\r\n", "\n")
+
+
+async def _take_chart(request: Request, name: str, *, expected: str | None, shown: str | None,
+                      action: str) -> Saved:
+    """`shown` is the chart's value on the page the operator clicked, None when
+    the chart did not set it: core may have restarted with another since."""
     if registry.get(name) is None:
         return Saved(False, f"{name} is not a managed setting")
     stored = await read()
     chart = stored.chart.get(name)
+    if not _same_chart(chart, shown):
+        return Saved(False, CHART_MOVED, conflict=True, value=stored.globals.get(name, ""))
     value = None
     if chart is not None:
         try:
@@ -401,44 +438,54 @@ async def _take_chart(request: Request, name: str, *, expected: str | None, acti
     return saved
 
 
-async def use_chart_value(request: Request, name: str, *, expected: str | None) -> Saved:
-    return await _take_chart(request, name, expected=expected, action="settings.use_chart")
+async def use_chart_value(request: Request, name: str, *, expected: str | None,
+                          chart: str | None) -> Saved:
+    return await _take_chart(request, name, expected=expected, shown=chart,
+                             action="settings.use_chart")
 
 
-async def _changed_by_chart(names, expected: dict | None):
-    """(name, the text to compare with) of each of `names` whose chart value
-    changed, and the read it came from."""
+async def _changed_by_chart(names):
+    """Those of `names` whose chart value changed, and the read they came
+    from."""
     stored = await read()
     changed = {row.setting.name for row in rows(stored) if row.chart_changed}
-    picked = []
-    for name in dict.fromkeys(names):
-        if name in changed:
-            seen = stored.globals.get(name)
-            picked.append((name, seen if expected is None else expected.get(name, seen)))
-    return picked, stored
+    return [name for name in dict.fromkeys(names) if name in changed], stored
 
 
-async def apply_chart(request: Request, names, expected: dict | None = None) -> list:
+async def apply_chart(request: Request, names, *, expected: dict, charts: dict) -> list:
     """"Apply" on the chart changes panel: [(name, Saved)]. A name whose chart
-    value has not changed is left out. `expected` (name -> stored text) is what
-    the panel was drawn with."""
-    picked, _ = await _changed_by_chart(names, expected)
-    return [(name, await _take_chart(request, name, expected=seen, action="settings.apply_chart"))
-            for name, seen in picked]
-
-
-async def keep_mine(request: Request, names, expected: dict | None = None) -> list:
-    """"Keep mine": the value stays, and origin records the chart's new one, so
-    it is no longer reported as changed."""
-    picked, stored = await _changed_by_chart(names, expected)
+    value has not changed is left out. `expected` (name -> stored text) and
+    `charts` (name -> chart text) are what the panel showed; a name missing
+    from either is a conflict."""
+    picked, _ = await _changed_by_chart(names)
     results = []
-    for name, seen in picked:
-        chart = stored.chart.get(name, "")
-        origin = {**stored.origin[name], "chart": chart}
-        saved = await _write(name, stored.globals[name], seen, origin)
+    for name in picked:
+        if name in expected and name in charts:
+            saved = await _take_chart(request, name, expected=expected[name], shown=charts[name],
+                                      action="settings.apply_chart")
+        else:
+            saved = Saved(False, CONFLICT, conflict=True)
+        results.append((name, saved))
+    return results
+
+
+async def keep_mine(request: Request, names, *, expected: dict, charts: dict) -> list:
+    """"Keep mine": the value stays, and origin records the chart's new one, so
+    it is no longer reported as changed. Takes what apply_chart takes."""
+    picked, stored = await _changed_by_chart(names)
+    results = []
+    for name in picked:
+        chart = stored.chart.get(name)
+        if name not in expected or name not in charts or expected[name] is None:
+            saved = Saved(False, CONFLICT, conflict=True)
+        elif not _same_chart(chart, charts[name]):
+            saved = Saved(False, CHART_MOVED, conflict=True)
+        else:
+            origin = {**stored.origin[name], "chart": chart or ""}
+            saved = await _write(name, expected[name], expected[name], origin)
         if saved.ok:
             await audit.record(request, "settings.keep_mine", target=name,
-                               old=str(stored.origin[name].get("chart") or ""), new=chart,
+                               old=str(stored.origin[name].get("chart") or ""), new=chart or "",
                                detail=f"kept {saved.value}")
         results.append((name, saved))
     return results
@@ -496,15 +543,18 @@ def plan_import(stored: Stored, data) -> ImportPlan:
     return ImportPlan(tuple(changes), tuple(refused), unchanged)
 
 
-async def import_(request: Request, data, expected: dict | None = None) -> ImportReport:
+async def import_(request: Request, data, expected: dict) -> ImportReport:
     """Applies an export through the same save path, one audit entry for each
     changed setting. `expected` (name -> stored text or None) is what the
-    preview showed. Raises BadImport."""
+    preview showed: a change it does not name is not applied, and is reported
+    as a conflict. Raises BadImport."""
     plan = plan_import(await read(), data)
     applied, failed = [], []
-    for name, old, value in plan.changes:
-        seen = old if expected is None else expected.get(name, old)
-        saved = await _set(request, name, value, expected=seen, action="settings.import")
+    for name, _, value in plan.changes:
+        if name in expected:
+            saved = await _set(request, name, value, expected=expected[name], action="settings.import")
+        else:
+            saved = Saved(False, CONFLICT, conflict=True)
         if saved.ok:
             applied.append(name)
         else:

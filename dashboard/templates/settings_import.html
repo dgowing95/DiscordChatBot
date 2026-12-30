@@ -10,7 +10,8 @@
   {% if applied %}<ul>{% for label in applied %}<li>{{ label }}</li>{% endfor %}</ul>{% endif %}
   {% for label, why in failed %}<div class="notice notice-error">{{ label }}: {{ why }}</div>{% endfor %}
   {% for name, why in report.refused %}<div class="notice notice-warn">Left out: {{ name }}. {{ why }}</div>{% endfor %}
-{% elif plan %}
+{% endif %}
+{% if plan %}
   {% for name, why in plan.refused %}<div class="notice notice-warn">Refused: {{ name }}. {{ why }}</div>{% endfor %}
   {% if plan.unchanged %}<p class="muted">{{ plan.unchanged }} already have the value in the file.</p>{% endif %}
   {% if changes %}
@@ -28,12 +29,16 @@
       </tbody>
     </table>
   </div>
+  {% if diff %}<div class="notice {{ 'notice-warn' if diff.token else 'notice-info' }}">{% include "partials/blocked_diff.html" %}</div>{% endif %}
   {% if not locked %}
   {% if guard_off %}<div class="notice notice-warn">This turns the content guard off: nothing would be checked.</div>{% endif %}
   <form method="post" action="/settings/import" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="data" value="{{ data }}">
     <input type="hidden" name="confirm" value="1">
+    {% if diff and diff.token %}
+    <p><label class="check"><input type="checkbox" name="confirm_unblock" value="{{ diff.token }}" required> Unblock them, and I mean to</label></p>
+    {% endif %}
     {% for change in changes %}
     <input type="hidden" name="had_{{ change.name }}" value="{{ '0' if change.old is none else '1' }}">
     <input type="hidden" name="expected_{{ change.name }}" value="{{ '' if change.old is none else change.old }}">

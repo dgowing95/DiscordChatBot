@@ -88,9 +88,13 @@ dashboard:
     #    hosts:
     #      - bot-admin.example.com
   # Addresses (CIDRs) of the proxies whose X-Forwarded-* headers are trusted:
-  # the ingress controller's pods. Empty = none are trusted, and login limits
-  # cannot tell visitors apart. A string (comma-separated) or a list; a /0 is
-  # refused.
+  # EVERY proxy between the visitor and the dashboard, so the ingress
+  # controller's pods and, with a CDN in front, the CDN's address ranges too.
+  # Use the narrowest ranges that cover them. With only the ingress listed
+  # behind a CDN, everyone coming through one CDN edge shares one login limit;
+  # a range that also covers the address the last proxy appends lets a visitor
+  # choose their own address. Empty = none are trusted, and login limits cannot
+  # tell visitors apart. A string (comma-separated) or a list; a /0 is refused.
   trustedProxies: ""
   networkPolicy:
     enabled: true

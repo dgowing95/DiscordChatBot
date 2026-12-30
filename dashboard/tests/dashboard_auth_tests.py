@@ -25,6 +25,9 @@ class Discord:
     def __init__(self, user):
         self.user = user
         self.token_status = 200
+        self.token_extra = {}    # more arguments of the token answer
+        self.user_status = 200
+        self.user_extra = {}
         self.token_form = None
         self.requests = []
 
@@ -32,10 +35,11 @@ class Discord:
         self.requests.append(request)
         if str(request.url) == auth.TOKEN_URL:
             self.token_form = dict(parse_qs(request.content.decode()))
-            return httpx2.Response(self.token_status, json={"access_token": "the-token"})
+            extra = self.token_extra or {"json": {"access_token": "the-token"}}
+            return httpx2.Response(self.token_status, **extra)
         assert str(request.url) == auth.ME_URL
         assert request.headers["authorization"] == "Bearer the-token"
-        return httpx2.Response(200, json=self.user)
+        return httpx2.Response(self.user_status, **(self.user_extra or {"json": self.user}))
 
 
 @pytest.fixture
@@ -285,3 +289,62 @@ def test_discord_answering_badly_is_a_plain_page(make_web, browser, fake_redis, 
     reply = _finish(client, _start(client)["state"])
     assert reply.status_code == 502 and "Discord did not answer" in reply.text
     assert not _sessions(fake_redis)
+
+
+def _sign_in_try(client):
+    return _finish(client, _start(client)["state"])
+
+
+@pytest.mark.parametrize("answer, seconds", [
+    ({"headers": {"Retry-After": "90"}}, 90),
+    ({"headers": {"Retry-After": "90"}, "json": {"retry_after": 5}}, 90),
+    ({"json": {"retry_after": 64.57}}, 65),
+    ({"headers": {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, "json": {"retry_after": 30}}, 30),
+    ({"headers": {"Retry-After": "inf"}, "text": "<html>blocked</html>"}, 60),
+    ({"json": {}}, 60),
+    ({"json": ["a list"]}, 60),
+    ({"json": {"retry_after": True}}, 60),
+    ({"text": '{"retry_after": NaN}'}, 60),
+    ({"text": '{"retry_after": %s}' % ("9" * 400)}, 60),
+    ({"headers": {"Retry-After": "999999999"}}, 600),
+    ({"headers": {"Retry-After": "0"}}, 1),
+    ({"json": {"retry_after": -5}}, 1),
+])
+@pytest.mark.parametrize("endpoint", ["token", "user"])
+def test_a_429_from_discord_pauses_token_requests(anon, discord, clock, fake_redis, endpoint, answer, seconds):
+    setattr(discord, f"{endpoint}_status", 429)
+    setattr(discord, f"{endpoint}_extra", answer)
+    reply = _sign_in_try(anon)
+    assert reply.status_code == 429 and "Too many tries" in reply.text
+    assert fake_redis.expires["dcb:admin:v1:test:token-pause"] == clock() + seconds
+
+    discord.token_status = discord.user_status = 200
+    discord.token_extra = discord.user_extra = {}
+    asked = len(discord.requests)
+    clock.advance(seconds - 0.5)
+    assert _sign_in_try(anon).status_code == 429
+    assert len(discord.requests) == asked and not _sessions(fake_redis)
+    # a paused attempt is not an exchange
+    assert fake_redis.data.get("dcb:admin:v1:test:rate:token:all", "1") == "1"
+    clock.advance(0.5)
+    assert _sign_in_try(anon).status_code == 303
+
+
+def test_a_shorter_429_does_not_cut_a_longer_pause(fake_redis, clock, make_web):
+    make_web()
+    asyncio.run(auth.pause_token_requests(300))
+    asyncio.run(auth.pause_token_requests(5))
+    assert fake_redis.expires["dcb:admin:v1:test:token-pause"] == clock() + 300
+
+
+def test_no_token_request_past_the_cap(anon, discord, monkeypatch):
+    monkeypatch.setattr(auth, "RATE_TOKENS", 1)
+    assert _sign_in_try(anon).status_code == 303
+    asked = len(discord.requests)
+    assert _sign_in_try(anon).status_code == 429
+    assert len(discord.requests) == asked
+
+
+def test_sessions_keep_working_during_a_pause(client, make_web):
+    asyncio.run(auth.pause_token_requests(600))
+    assert client.get("/").status_code == 200

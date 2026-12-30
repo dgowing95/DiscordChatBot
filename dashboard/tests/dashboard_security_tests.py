@@ -179,7 +179,7 @@ def test_a_real_callback_has_a_counter_of_its_own(anon, monkeypatch, fake_redis)
     for state, expected in zip(states, (502, 502)):
         anon.cookies.set("__Host-dcb_state", state)
         assert anon.get(f"/auth/callback?code=c&state={state}").status_code == expected
-    assert sorted(key.split(":rate:")[1] for key in _rate_keys(fake_redis)) == ["callback:all", "login:all"]
+    assert sorted(key.split(":rate:")[1] for key in _rate_keys(fake_redis)) == ["callback:all", "login:all", "token:all"]
 
 
 @pytest.fixture
@@ -221,6 +221,48 @@ def test_a_limit_per_discord_id(make_web, browser, monkeypatch, admin_id):
     client = browser(make_web())
     state = client.get("/login").headers["location"].split("state=")[1].split("&")[0]
     assert client.get(f"/auth/callback?code=c&state={state}").status_code == 429
+
+
+def test_token_exchanges_have_an_overall_cap(make_web, browser, monkeypatch, clock):
+    """Each one is a request to Discord, which blocks an address for too many
+    refused ones. Visitors with a counter of their own count too."""
+    assert auth.RATE_TOKENS == 1500
+    monkeypatch.setattr(auth, "RATE_TOKENS", 2)
+    asked = []
+
+    async def who(code, *args):
+        asked.append(code)
+        raise auth.DiscordError("invalid_grant")
+    monkeypatch.setattr(auth, "discord_user", who)
+    client = browser(make_web({"DASHBOARD_TRUSTED_PROXIES": "10.0.0.0/8"}), client=("10.0.0.1", 1234))
+
+    def attempt(forwarded):
+        headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+        state = _state_of(client.get("/login", headers=headers))
+        return client.get(f"/auth/callback?code=junk&state={state}", headers=headers)
+
+    assert [attempt(address).status_code for address in ("1.1.1.1", None)] == [502, 502]
+    for address in ("2.2.2.2", None):
+        reply = attempt(address)
+        assert reply.status_code == 429 and "Too many tries" in reply.text
+    assert len(asked) == 2
+    assert client.get("/login").status_code == 303
+    clock.advance(auth.RATE_WINDOW_SECONDS)
+    assert attempt("2.2.2.2").status_code == 502
+
+
+def test_a_visitor_over_their_own_limit_uses_none_of_the_token_cap(proxied, monkeypatch, fake_redis):
+    async def who(*args):
+        raise auth.DiscordError("invalid_grant")
+    monkeypatch.setattr(auth, "discord_user", who)
+    monkeypatch.setattr(auth, "RATE_PER_ADDRESS", 1)
+    headers = {"X-Forwarded-For": "1.1.1.1"}
+    state = _state_of(proxied.get("/login", headers=headers))
+    assert proxied.get(f"/auth/callback?code=c&state={state}", headers=headers).status_code == 502
+    fake_redis.data.pop("dcb:admin:v1:test:rate:login:1.1.1.1")
+    state = _state_of(proxied.get("/login", headers=headers))
+    assert proxied.get(f"/auth/callback?code=c&state={state}", headers=headers).status_code == 429
+    assert fake_redis.data["dcb:admin:v1:test:rate:token:all"] == "1"
 
 
 class _Peer:

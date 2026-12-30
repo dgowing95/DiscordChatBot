@@ -43,8 +43,9 @@
      reach {{ .Release.Name }}-dashboard-service, port {{ .Values.dashboard.service.port }}.
 {{- end }}
 {{- if not .Values.dashboard.trustedProxies }}
-   - Behind an ingress, set dashboard.trustedProxies to the ingress
-     controller's pod addresses, or login limits cannot tell visitors apart.
+   - Behind an ingress, set dashboard.trustedProxies to every proxy in front
+     of it (the ingress controller's pods, and a CDN's ranges if there is one),
+     or login limits cannot tell visitors apart.
 {{- end }}
 {{- if and .Values.dashboard.networkPolicy.enabled (not .Values.dashboard.networkPolicy.ingressFrom) }}
    - Its NetworkPolicy lets in pods only. An ingress controller on the node's

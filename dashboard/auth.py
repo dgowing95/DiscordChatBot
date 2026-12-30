@@ -27,6 +27,11 @@ Discord do, without letting them lock the operators out:
   address forwarded, a low one would let any visitor use up everybody's. A state
   is about 1 KB for 10 minutes, so this still bounds Redis.
 - Once Discord has said who it is, 10 per account.
+- Token requests to Discord have a cap of their own (1500, every visitor
+  together), and stop for a while after Discord answers 429: it blocks an
+  address that gets too many refused requests, and the bot may share this one.
+  A flood (about 5 a second) can use the cap up and make real sign-ins wait,
+  which is the lesser harm than that block; existing sessions keep working.
 
 This module never imports dashboard.app: app imports it.
 """
@@ -36,6 +41,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import re
 import secrets
 from dataclasses import asdict, dataclass
@@ -60,6 +66,9 @@ RATE_WINDOW_SECONDS = 300
 RATE_PER_ADDRESS = 30
 RATE_OVERALL = 6000     # everyone without a counter of their own, together
 RATE_PER_ID = 10
+RATE_TOKENS = 1500      # requests for a token, from all visitors together
+PAUSE_DEFAULT_SECONDS = 60  # after a 429 that does not say how long
+PAUSE_MAX_SECONDS = 600
 NEXT_MAX = 1000
 
 _AVATAR_RE = re.compile(r"(a_)?[0-9a-f]{32}")
@@ -90,6 +99,10 @@ class SignedOut(Exception):
 
 class DiscordError(Exception):
     """Discord did not give what the sign-in needs."""
+
+
+class DiscordBusy(DiscordError):
+    """Discord answered 429; token requests are paused."""
 
 
 # --- who is asking ---------------------------------------------------------------
@@ -256,6 +269,53 @@ async def sign_in_allowed(request: Request, kind: str) -> bool:
     return await within_limit(kind, who, RATE_PER_ADDRESS)
 
 
+def _pause_key() -> str:
+    return redis_store.key("token-pause")
+
+
+async def token_request_allowed() -> bool:
+    """Asked just before a code is swapped for a token: not during a pause, and
+    within the cap. A paused attempt is not counted."""
+    if await redis_store.redis().get(_pause_key()) is not None:
+        return False
+    return await within_limit("token", "all", RATE_TOKENS)
+
+
+async def pause_token_requests(seconds: int) -> None:
+    """No worker asks for a token until then. A longer pause stays."""
+    if await redis_store.redis().ttl(_pause_key()) < seconds:
+        await redis_store.redis().set(_pause_key(), "1", ex=seconds)
+
+
+def _retry_after(reply: httpx2.Response) -> int:
+    """How long a 429 asks to wait, from the header or else the body, as whole
+    seconds from 1 to PAUSE_MAX_SECONDS."""
+    values = [reply.headers.get("retry-after")]
+    try:
+        body = reply.json().get("retry_after")
+    except (ValueError, AttributeError, RecursionError):  # not JSON, or not an object
+        body = None
+    if type(body) in (int, float):
+        values.append(body)
+    for value in values:
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(seconds):
+            return max(1, math.ceil(min(seconds, PAUSE_MAX_SECONDS)))
+    return PAUSE_DEFAULT_SECONDS
+
+
+async def _expect_ok(reply: httpx2.Response, what: str) -> None:
+    if reply.status_code == 429:
+        seconds = _retry_after(reply)
+        await pause_token_requests(seconds)
+        raise DiscordBusy(f"the {what} request answered 429; no token requests for {seconds} s")
+    if reply.status_code != 200:
+        raise DiscordError(f"the {what} request answered {reply.status_code}")
+
+
 # --- the Discord sign-in ------------------------------------------------------------
 def safe_next(value: str | None) -> str:
     """`value` when it is a path on this dashboard, else "/". Browsers read a
@@ -305,12 +365,10 @@ async def discord_user(code: str, verifier: str, http: httpx2.AsyncClient | None
                                   auth=(settings.client_id, settings.client_secret),
                                   data={"grant_type": "authorization_code", "code": code,
                                         "redirect_uri": settings.redirect_uri, "code_verifier": verifier})
-        if reply.status_code != 200:
-            raise DiscordError(f"the token request answered {reply.status_code}")
+        await _expect_ok(reply, "token")
         token = reply.json()["access_token"]
         reply = await client.get(ME_URL, headers={**headers, "Authorization": f"Bearer {token}"})
-        if reply.status_code != 200:
-            raise DiscordError(f"the user request answered {reply.status_code}")
+        await _expect_ok(reply, "user")
         data = reply.json()
         user_id = str(data["id"])
         if not _ID_RE.fullmatch(user_id):
