@@ -660,15 +660,20 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     - **Sign-in limits** (`auth.sign_in_allowed`) must never let a stranger lock the operators
       out: a per-address limit only for a public address the proxy really passed on (IPv6 by its
       /64), else one high limit for everyone; the callback is counted only after its `state` was
-      accepted.
+      accepted. Requests to Discord's token endpoint have a lower limit of their own and pause
+      after a 429 from Discord, so a flood cannot get the address blocked there.
     - **The CSP allows nothing inline**: no `<script>` or `style=` in a template, no `hx-on`
       (htmx's eval is off). Styles go in `static/app.css`, behaviour is HTMX attributes.
     - **Settings are changed only through `settings_store.py`**: checked by the registry, stored in
       its canonical form, written with the origin in one atomic step that also refuses a save made
       from a stale page, then `rev` is raised and `changed` published, which is what core's
       `settings_sync` waits for. It refuses to save into a store that has lost its values (core
-      would load the one field and drop the rest to the chart's). Every change is audited, one
-      entry per thing the operator did. A row shows what core runs with (`resolved()`, core's own
+      would load the one field and drop the rest to the chart's). **A confirming post acts only on
+      what its page showed**: an import and the chart changes' "Apply" / "Keep mine" take the
+      names, stored values and chart values the form carries (`had_`, `expected_`, `had_chart_`, `chart_`), and
+      anything changed meanwhile is a conflict, never applied. Removing ids from the block list
+      as a side effect needs its own tick (`confirm_unblock`, whose value is those ids). Every
+      change is audited, one entry per thing the operator did. A row shows what core runs with (`resolved()`, core's own
       resolution with the `chart` hash as the env step), not what the registry would accept.
     - **What core tells it** (`admin_status.py`, only with `DASHBOARD_ENABLED`): the `core` key
       every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
