@@ -54,7 +54,7 @@ dashboard:
     tls:
       - secretName: bot-admin-tls
         hosts: [bot-admin.example.com]
-  trustedProxies: "10.42.0.0/16"              # your ingress controller's pod addresses
+  trustedProxies: "10.42.3.17/32"             # every proxy in front of it; see "Behind a proxy"
 
 redis:
   password: "..."                             # required with the dashboard; see "Redis" below
@@ -63,10 +63,12 @@ redis:
 Then:
 
 1. `helm upgrade` (or let your GitOps tool sync).
-2. **Restart Redis, then core.** Redis has to start with its new password, and core's pod does
-   not restart by itself for a changed ConfigMap:
-   `kubectl rollout restart deploy/<release>-redis-deployment deploy/<release>-core-deployment -n <namespace>`.
-   The bot is away for a minute. Nothing stored is lost: the password does not touch the data.
+2. **Check that Redis and core restarted.** Adding the password changes both pods, so they
+   restart by themselves, and the bot is away for a minute. Nothing stored is lost: the password
+   does not touch the data. If the dashboard says the bot is not reporting, restart core:
+   `kubectl rollout restart deploy/<release>-core-deployment -n <namespace>`.
+   (A later change of the password alone restarts nothing: restart Redis, core and the dashboard
+   together then.)
 3. Open the address and sign in with Discord.
 
 The chart refuses to render when something is missing or unsafe (no address, an address that is not
@@ -78,15 +80,15 @@ To keep the client secret out of your values, make a Secret yourself with the ke
 ### What happens to the chart's settings
 
 On its first start with the dashboard on, the bot copies the chart's value of every managed setting
-into Redis. From then on **the stored value wins**, and the chart's value is only where a setting
-starts.
+into Redis. From then on **the stored value is what the bot uses**, and the chart's value is only
+where a setting started.
 
-- A setting you never touched in the dashboard keeps following the chart: change it in the chart
-  and the bot takes the new value at its next start.
-- A setting you changed in the dashboard keeps your value. When the chart's value for it changes
-  later, the dashboard shows "chart changed" and lets you choose: **Apply** (take the chart's) or
-  **Keep mine**.
-- **Use chart value** on a setting hands it back to the chart.
+- **Changing a managed setting in the chart no longer changes the bot.** This includes
+  `blockedUserIds`: add someone there and they are not blocked until you apply it. The dashboard
+  shows "chart changed" on the setting and on the Overview, and the **Chart changes** panel lets
+  you choose, for each one or for all: **Apply** (take the chart's value) or **Keep mine**.
+- **Use chart value** on a setting copies the chart's current value in, once.
+- A setting a later release adds is copied in at the bot's next start, like the first time.
 
 `values.yaml` marks every setting the dashboard manages. Everything else is changed in the chart,
 as before.
@@ -137,10 +139,15 @@ its current value comes from (set here and by whom, from the chart, or the bot's
   call, or after a restart of core.
 - If someone else changed the same setting while you had the page open, your save is refused and
   the page shows their value: nothing is overwritten silently.
-- **Use chart value** hands the setting back to the chart.
+- **Use chart value** copies the chart's current value in. It does not make the setting follow
+  the chart afterwards.
 - The **chart changes** panel appears when the chart's value moved for settings you had set here.
 - **Export** downloads the stored values as JSON. **Import** reads such a file, shows what would
-  change and what it refuses, and changes nothing until you confirm.
+  change and what it refuses, and changes nothing until you confirm. It applies only what the
+  preview showed: if someone changed a setting in between, that one is left alone and you are
+  told.
+- Anything that would **unblock** someone as a side effect (an import, or applying a changed
+  chart list) names who, and asks first.
 - A feature with its own pods (voice calls, pictures) can only be switched on here if the chart
   installed it.
 - Turning the **content guard** off asks you to confirm, and the Overview warns for as long as it
@@ -196,9 +203,16 @@ signing in to anything.
 
 ## Behind a proxy
 
-- `dashboard.trustedProxies` lists the addresses whose `X-Forwarded-For` the dashboard believes:
-  your ingress controller's pods. Without it every visitor looks like the proxy, and the sign-in
-  limits can only count everyone together.
+- `dashboard.trustedProxies` lists the addresses whose `X-Forwarded-For` the dashboard believes.
+  **List every proxy between the visitor and the dashboard**: the ingress controller's pods, and
+  a CDN's address ranges if one is in front. Use the narrowest ranges that cover them.
+  - With none listed, every visitor looks like the proxy, and the sign-in limits count everyone
+    together.
+  - With a CDN in front and only the ingress listed, everyone coming through one CDN edge shares
+    one small limit, and a few dozen requests from a stranger keep you from signing in.
+  - With a range wider than the proxies themselves (a whole pod network, say), a visitor may be
+    able to choose the address the dashboard sees, which dodges the limits and puts a false
+    address in the record of changes.
 - `dashboard.networkPolicy.ingressFrom` says which pods may reach the dashboard. Empty means any
   pod in the cluster. An ingress controller on the node's network, or a NodePort or LoadBalancer
   Service, needs an `ipBlock` entry there.

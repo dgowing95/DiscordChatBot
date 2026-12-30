@@ -3,7 +3,9 @@ services:
     image: redis:7.4.1
     volumes:
       - data:/data
-    command: redis-server --save 60 1 --loglevel warning
+    # REDIS_PASSWORD in your env file gives this Redis a password too (core and
+    # the dashboard read the same variable). Unset = none, as before.
+    command: redis-server --save 60 1 --loglevel warning ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
     ports:
       - "6379:6379"
   llamacpp:

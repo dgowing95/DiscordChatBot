@@ -17,7 +17,7 @@ on:
       - speechservice/requirements.txt
       - diffusionservice/requirements.txt
       - voicesidecar/package-lock.json
-      - dashboard/**
+      - dashboard/requirements.txt
       - e2e/**
   workflow_dispatch:
 
