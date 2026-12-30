@@ -9,8 +9,9 @@ Cancel.
 Waiting holds no thread, only this one browser request, and a cancel normally
 answers in under a second. "Did not answer" means it will not happen later.
 Every press is one audit entry, `brain.cancel` or `workflow.cancel`, with the
-outcome in `new`. The request's text is not logged: it is a server member's
-message, not something the operator wrote.
+outcome in `new`. The request's text is not logged: it comes from a server's
+conversation (the bot's own wording of what was asked, or the words given to
+/task), not from the operator.
 
 The list redraws every 5 seconds. Each row's confirm box has `hx-preserve`, so
 one that is open stays open.
@@ -53,17 +54,20 @@ STATES = {
     "interrupted": ("Interrupted", "over"),
 }
 
-# What a press came to -> (the notice, its level). The first three are core's
-# own words for it (brain_runs' outcomes).
+# What a press came to -> (the notice, its level). Those in
+# admin_protocol.CANCEL_OUTCOMES are core's own words for it.
 OUTCOMES = {
     "stopped": ("Stopped", "info"),
     "posting": ("It is already posting its files, so it was left to finish", "info"),
     "finished": ("It had already finished", "info"),
+    "workflow": ("It had already handed the job to a workflow, which was not stopped. "
+                 "The workflow has its own row here", "warn"),
     "no answer": (f"{commands.NO_ANSWER}. This press will not take effect later", "error"),
     "failed": ("The bot could not stop it", "error"),
     "not sent": ("The bot is not reporting, so nothing was sent", "warn"),
 }
-_FROM_CORE = ("stopped", "posting", "finished")
+_FROM_CORE = admin_protocol.CANCEL_OUTCOMES
+assert set(_FROM_CORE) <= set(OUTCOMES), "an outcome core can answer has no words here"
 
 # Longer than any run could last: a start time this far off is not one.
 _AGE_MAX = 10 ** 8

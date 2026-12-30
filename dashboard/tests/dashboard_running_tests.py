@@ -232,6 +232,8 @@ def test_other_boxes_stay(client, redis, bot):
     ({"outcome": "posting"}, "posting", "It is already posting its files, so it was left to finish",
      "which was already posting its files"),
     ({"outcome": "finished"}, "finished", "It had already finished", "that had already finished"),
+    ({"outcome": "workflow"}, "workflow", "It had already handed the job to a workflow, which was not stopped",
+     "that had already handed its job to a workflow"),
     (None, "no answer", "The bot did not answer. This press will not take effect later", "the bot did not answer"),
     ({"outcome": "exploded"}, "failed", "The bot could not stop it", "the bot could not"),
     ({}, "failed", "The bot could not stop it", "the bot could not"),

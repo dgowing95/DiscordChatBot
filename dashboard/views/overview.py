@@ -222,6 +222,7 @@ _CANCEL_WORDS = {
     "stopped": "stopped {}",
     "posting": "tried to stop {}, which was already posting its files",
     "finished": "tried to stop {} that had already finished",
+    "workflow": "tried to stop {} that had already handed its job to a workflow",
     "no answer": "tried to stop {}; the bot did not answer",
     "failed": "tried to stop {}; the bot could not",
     "not sent": "tried to stop {} while the bot was not reporting",
