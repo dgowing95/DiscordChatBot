@@ -4,7 +4,9 @@ settings_store, with the Python twin of its script (settings_script.py).
 Run from the repo root: pytest dashboard/tests/dashboard_blocked_tests.py
 """
 import asyncio
+import hashlib
 import json
+import re
 
 import pytest
 
@@ -77,11 +79,19 @@ def audit(redis, action=None):
     return [e for e in entries if action is None or e["action"] == action]
 
 
+def digest(text):
+    """What a form carries for the stored text it was drawn with."""
+    return "none" if text is None else hashlib.sha256(text.encode()).hexdigest()
+
+
 def add(client, user_id, note_text="", expected=None, **kwargs):
-    data = {"user_id": user_id, "note": note_text}
-    if expected is not None:
-        data["expected"] = expected
+    """`expected` is the stored list the form was drawn with, None for none."""
+    data = {"user_id": user_id, "note": note_text, "expected_hash": digest(expected)}
     return client.post("/blocked", data=data, headers=HTMX, **kwargs)
+
+
+def remove(client, user_id, expected=None):
+    return client.post(f"/blocked/{user_id}/remove", data={"expected_hash": digest(expected)}, headers=HTMX)
 
 
 # --- the page ---------------------------------------------------------------------
@@ -92,7 +102,7 @@ def test_an_empty_redis(client):
     assert "They are never told." in page.text
     assert "Nothing is stored yet" in page.text and 'action="/blocked' not in page.text
     assert "add their Discord user id" not in page.text
-    assert 'name="expected"' not in page.text
+    assert f'name="expected_hash"' not in page.text
     assert "<script>" not in page.text and "style=" not in page.text
 
 
@@ -109,7 +119,7 @@ def test_a_list(client, redis, clock, admin_id):
     assert "&lt;b&gt;spam&lt;/b&gt;" in page and "<b>spam</b>" not in page
     assert "Recorded by Test Admin, 2027-01-15 08:00 UTC" in page
     assert "Recorded by Other Operator, 2027-01-15 08:00 UTC" in page
-    assert f'name="expected" value="{ALICE},{BOB}"' in page
+    assert f'name="expected_hash" value="{digest(f"{ALICE},{BOB}")}"' in page
     assert f'hx-get="/blocked/{BOB}/name" hx-trigger="load"' in page
     assert f'hx-get="/blocked/{ALICE}/name"' not in page
     assert "also a dashboard admin" not in page
@@ -127,7 +137,7 @@ def test_a_stored_empty_list_is_not_the_charts(client, redis):
     block(redis, ALICE, "chart")
     block(redis, "")
     assert "Nobody is blocked" in client.get("/blocked").text
-    assert 'name="expected" value=""' in client.get("/blocked").text
+    assert f'name="expected_hash" value="{digest("")}"' in client.get("/blocked").text
     add(client, BOB, expected="")
     assert stored(redis) == BOB
 
@@ -143,7 +153,7 @@ def test_add(client, redis, admin_id):
     assert answer.status_code == 200
     assert f"Blocked {ALICE}." in answer.text and 'id="blocked-body"' in answer.text
     assert "<html" not in answer.text
-    assert f'name="expected" value="{ALICE}"' in answer.text
+    assert f'name="expected_hash" value="{digest(ALICE)}"' in answer.text
     assert f'hx-get="/blocked/{ALICE}/name" hx-trigger="load"' in answer.text
     assert stored(redis) == ALICE
     assert note(redis, ALICE)["text"] == "spamming the channel" and note(redis, ALICE)["by"] == admin_id
@@ -168,7 +178,8 @@ def test_a_left_over_note_does_not_keep_its_old_author(client, redis, admin_id):
 
 def test_a_plain_form(client, redis):
     csrf = client.headers.pop("X-CSRF-Token")
-    answer = client.post("/blocked", data={"user_id": ALICE, "note": "", "csrf": csrf})
+    answer = client.post("/blocked", data={"user_id": ALICE, "note": "", "csrf": csrf,
+                                           "expected_hash": "none"})
     assert answer.status_code == 303 and answer.headers["location"] == "/blocked"
     assert stored(redis) == ALICE
     answer = client.post("/blocked", data={"user_id": "nope", "csrf": csrf})
@@ -194,7 +205,7 @@ def test_a_note_too_long(client, redis):
 
 def test_already_blocked(client, redis):
     block(redis, ALICE)
-    answer = add(client, ALICE, "again")
+    answer = add(client, ALICE, "again", expected=ALICE)
     assert answer.status_code == 200 and "already blocked" in answer.text
     assert stored(redis) == ALICE and note(redis, ALICE) is None and not audit(redis)
 
@@ -202,24 +213,29 @@ def test_already_blocked(client, redis):
 def test_a_plain_form_is_told_when_nothing_changed(client, redis):
     block(redis, BOB)
     csrf = client.headers["X-CSRF-Token"]
-    answer = client.post("/blocked", data={"user_id": BOB, "expected": BOB, "csrf": csrf})
+    answer = client.post("/blocked", data={"user_id": BOB, "expected_hash": digest(BOB), "csrf": csrf})
     assert answer.status_code == 200 and "already blocked" in answer.text and "<html" in answer.text
-    answer = client.post(f"/blocked/{ALICE}/remove", data={"expected": BOB, "csrf": csrf})
+    answer = client.post(f"/blocked/{ALICE}/remove", data={"expected_hash": digest(BOB), "csrf": csrf})
     assert answer.status_code == 200 and "was not blocked" in answer.text
 
 
-def test_two_adds_at_once_lose_neither(client, redis):
-    block(redis, "")
-    assert add(client, ALICE, expected="").status_code == 200
-    # Drawn before the first add landed.
-    assert add(client, BOB, expected="").status_code == 200
-    assert stored(redis) == f"{ALICE},{BOB}"
-
-
-def test_a_stale_form_never_brings_an_id_back(client, redis):
+@pytest.mark.parametrize("drawn", ["", f"{ALICE},{BOB}", None])
+def test_a_stale_form_writes_nothing(client, redis, drawn):
+    """Drawn before the list became what it is: for an add and a remove."""
     block(redis, BOB)
-    add(client, OPERATOR, expected=f"{ALICE},{BOB}")   # Alice was removed since
-    assert stored(redis) == f"{BOB},{OPERATOR}"
+    for answer in (add(client, OPERATOR, expected=drawn), remove(client, BOB, expected=drawn)):
+        assert answer.status_code == 409 and "Someone else changed the list" in answer.text
+        # Drawn again, so the next try is from what is stored.
+        assert f'value="{digest(BOB)}"' in answer.text
+    assert stored(redis) == BOB and not audit(redis)
+
+
+@pytest.mark.parametrize("fields", [{}, {"expected": BOB}, {"expected_hash": ""}, {"expected_hash": BOB}])
+def test_a_form_without_the_digest_is_a_conflict(client, redis, fields):
+    block(redis, BOB)
+    for path, data in (("/blocked", {"user_id": ALICE}), (f"/blocked/{BOB}/remove", {})):
+        assert client.post(path, data={**data, **fields}, headers=HTMX).status_code == 409
+    assert stored(redis) == BOB and not audit(redis)
 
 
 def test_a_list_that_keeps_changing_is_reported(client, redis, monkeypatch):
@@ -227,7 +243,7 @@ def test_a_list_that_keeps_changing_is_reported(client, redis, monkeypatch):
         return settings_store.Saved(False, "changed", conflict=True)
 
     monkeypatch.setattr(settings_store, "save", conflict)
-    answer = add(client, ALICE, "spam")
+    answer = add(client, ALICE, "spam")     # the list moved between the read and the write
     assert answer.status_code == 409 and "Someone else changed the list" in answer.text
     assert note(redis, ALICE) is None and not audit(redis)
 
@@ -260,7 +276,7 @@ def test_lost_settings_are_not_written_into(client, redis):
 def test_remove(client, redis):
     add(client, ALICE, "spam")
     add(client, BOB, expected=ALICE)
-    answer = client.post(f"/blocked/{ALICE}/remove", data={"expected": f"{ALICE},{BOB}"}, headers=HTMX)
+    answer = remove(client, ALICE, expected=f"{ALICE},{BOB}")
     assert answer.status_code == 200 and f"Removed {ALICE}." in answer.text
     assert stored(redis) == BOB and note(redis, ALICE) is None
     [entry] = audit(redis, "blocked.remove")
@@ -270,20 +286,14 @@ def test_remove(client, redis):
 
 def test_remove_the_last_one_stores_an_empty_list(client, redis):
     block(redis, ALICE, "chart")
-    answer = client.post(f"/blocked/{ALICE}/remove", data={}, headers=HTMX)
+    answer = remove(client, ALICE)
     assert answer.status_code == 200 and stored(redis) == ""
     assert "Nobody is blocked" in answer.text
 
 
-def test_remove_with_a_stale_form(client, redis):
-    block(redis, f"{ALICE},{BOB}")
-    client.post(f"/blocked/{ALICE}/remove", data={"expected": ALICE}, headers=HTMX)
-    assert stored(redis) == BOB
-
-
 def test_remove_one_that_is_not_blocked(client, redis):
     block(redis, BOB)
-    answer = client.post(f"/blocked/{ALICE}/remove", data={"expected": BOB}, headers=HTMX)
+    answer = remove(client, ALICE, expected=BOB)
     assert "was not blocked" in answer.text and not audit(redis)
 
 
@@ -317,7 +327,7 @@ def test_an_invalid_stored_list_is_shown_and_left_alone(client, redis):
     assert "&lt;script&gt;alert(1)" in page and "<script>alert" not in page
     assert 'action="/blocked' not in page
     for answer in (add(client, BOB, expected=bad),
-                   client.post(f"/blocked/{ALICE}/remove", data={"expected": bad}, headers=HTMX),
+                   remove(client, ALICE, expected=bad),
                    client.post(f"/blocked/{ALICE}/note", data={"note": "x"}, headers=HTMX)):
         assert answer.status_code == 409 and "not changed" in answer.text
     assert stored(redis) == bad and note(redis, ALICE) is None and not audit(redis)
@@ -332,6 +342,19 @@ def test_an_import_replaces_an_unreadable_list(client, redis):
                                                    # Nobody knows who the bot's last good list holds.
                                                    "confirm_unblock": "unknown"})
     assert answer.status_code == 200 and stored(redis) == ALICE
+
+
+# --- size ------------------------------------------------------------------------------
+def test_the_page_grows_in_a_straight_line(client, redis):
+    """A copy of the list in every row's form made 500 ids a 5.7 MB page."""
+    def page(count):
+        block(redis, ",".join(str(100_000_000_000_000_000 + n) for n in range(count)))
+        return client.get("/blocked").text
+
+    small, large = page(500), page(600)
+    assert 'name="expected"' not in small
+    assert len(small) < 1_200_000
+    assert (len(large) - len(small)) / 100 < 2_200     # the same for every id added
 
 
 # --- names ------------------------------------------------------------------------------

@@ -11,7 +11,8 @@ way of doing it (the row, the chart's value, an import) needs a confirmation.
 
 So does unblocking anyone by replacing the block list (an import, "Apply" on
 the chart changes panel): the page names who, and its tick carries those ids,
-so a confirmation never covers somebody it did not show. No row here saves the
+so a confirmation never covers somebody it did not show. A long list is folded
+away, never left out. No row here saves the
 block list, or takes the chart's.
 
 What confirms a preview or the panel acts only on what it showed: the form
@@ -42,7 +43,7 @@ GUARD_NEEDS_CONFIRM = "Turning the content guard off needs confirming."
 UNBLOCK_NEEDS_CONFIRM = "Unblocking people needs confirming: tick the box that names them."
 NOT_APPLIED = "Some of it was not applied. Check what would change now, and apply again."
 SHOWN_MAX = 500           # characters of one value
-IDS_SHOWN = 100           # of a block list's difference
+IDS_SHOWN = 100           # of a block list's difference, with names and not folded away
 
 APPLIES = {registry.LIVE: "applies at once", registry.NEW_WORK: "applies to new work",
            registry.NEXT_CALL: "applies to the next voice call",
@@ -85,16 +86,22 @@ def _block_diff(before: str | None, after: str, users: dict) -> dict:
     if old is None:
         return {"unknown": True, "unblocks": "", "blocks": "", "token": "unknown"}
 
-    def who(ids) -> str:
+    def named(ids: list) -> str:
         shown = []
-        for user_id in (str(i) for i in sorted(ids)[:IDS_SHOWN]):
+        for user_id in (str(i) for i in ids[:IDS_SHOWN]):
             name = fresh_name(users.get(user_id))
             shown.append(f"{_cut(name)} ({user_id})" if name else user_id)
-        more = f" and {len(ids) - IDS_SHOWN} more" if len(ids) > IDS_SHOWN else ""
-        return ", ".join(shown) + more
+        return ", ".join(shown)
 
-    return {"unknown": False, "unblocks": who(old - new), "blocks": who(new - old),
-            "token": ",".join(str(i) for i in sorted(old - new))}
+    unblocked, blocked = sorted(old - new), sorted(new - old)
+    blocks = named(blocked)
+    if len(blocked) > IDS_SHOWN:
+        blocks += f" and {len(blocked) - IDS_SHOWN} more"
+    # The tick covers every unblocked id, so the page has to show every one.
+    rest = unblocked[IDS_SHOWN:]
+    return {"unknown": False, "unblocks": named(unblocked), "unblocks_more": len(rest),
+            "unblocks_rest": ", ".join(str(i) for i in rest), "blocks": blocks,
+            "token": ",".join(str(i) for i in unblocked)}
 
 
 def _guard_off(text: str | None) -> bool:
@@ -209,7 +216,11 @@ class _Page:
 
     def block_list(self) -> tuple:
         """(the row's link, what is in use). Not row.value: for a stored list
-        that cannot be read that holds the chart's, which the bot does not."""
+        that cannot be read that holds the chart's, which the bot does not.
+        The same goes for stored settings that are gone."""
+        if self.locked == store.LOST:
+            return ("The stored settings are gone; the bot keeps the list it last loaded",
+                    "the list it last loaded")
         if self.rows[BLOCKLIST].invalid:
             return "The stored list cannot be read; the bot keeps its last good list", "the last good list"
         ids = store.block_ids(store.block_list_text(self.stored))

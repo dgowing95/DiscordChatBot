@@ -7,8 +7,9 @@ dashboard.settings_store like every other. Two things make it special:
 - A bad stored value never unblocks anyone (plan 4.4). When the list cannot be
   read, nothing here changes it: any edit would have to guess what it held.
   The same while the stored settings are locked (settings_store.locked_reason).
-- A change adds or removes one id, so it is safe to make again on a newer list
-  when another operator saved first.
+- A change adds or removes one id, and only to the list the page showed. A
+  form carries a digest of the stored text, not the text: one copy of the list
+  per row made the page grow with the square of the list.
 
 Each thing an operator does here writes one audit entry, `blocked.*`, in place
 of the store's own.
@@ -18,6 +19,7 @@ Names are only for show. They are asked of core (`user.lookup`) when the
 plan audits every command, but a lookup only reads a name for display, so it
 is not audited.
 """
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -39,6 +41,8 @@ NO_REASON = "No reason given"
 AUTO_LOOKUPS = 25               # a long list must not flood the command stream
 LOOKUP_EVERY_SECONDS = 60
 NO_SUCH_USER = "No such user"   # core's answer
+
+NOTHING_STORED_DIGEST = "none"  # no digest of a text can be this
 
 # What the marker of a lookup holds, for the other tabs that ask meanwhile.
 PENDING, UNKNOWN, UNAVAILABLE = "pending", "unknown", "unavailable"
@@ -76,36 +80,41 @@ class Outcome:
 UNREADABLE = Outcome(error="The stored list cannot be read, so it was not changed.", status=409)
 
 
+CHANGED = Outcome(error="Someone else changed the list just now. Check it and try again.", status=409)
+
+
+def _digest(text: str | None) -> str:
+    """Stands for the stored text in a form. None = nothing stored."""
+    return NOTHING_STORED_DIGEST if text is None else hashlib.sha256(text.encode()).hexdigest()
+
+
 def _locked(reason: str) -> Outcome:
     return Outcome(error=reason, status=409)
 
 
-async def _change(request: Request, user_id: str, *, add: bool, expected: str | None,
+async def _change(request: Request, user_id: str, *, add: bool, drawn: str | None,
                   entry: dict) -> Outcome:
-    """Adds or removes one id. `expected` is the stored text the form was drawn
-    with. Each save is built from the very text it is compared with, so it can
-    never write over a change it has not seen."""
+    """Adds or removes one id. `drawn` is the digest the form carried. The new
+    list is built from the very text the save is compared with, so a change
+    made between the read and the write is a conflict too."""
     wanted = int(user_id)
-    for _ in range(2):
-        stored = await settings_store.read()
-        if reason := settings_store.locked_reason(stored):
-            return _locked(reason)
-        current = settings_store.block_ids(settings_store.block_list_text(stored))
-        if current is None:
-            return UNREADABLE
-        if (wanted in current) == add:
-            return Outcome()
-        base = settings_store.block_ids(stored.chart.get(NAME, "") if expected is None else expected)
-        if base is not None:
-            new = base | {wanted} if add else base - {wanted}
-            saved = await settings_store.save(request, NAME, ",".join(str(i) for i in sorted(new)),
-                                              expected=expected, entry=entry)
-            if saved.ok:
-                return Outcome(done=True)
-            if not saved.conflict:
-                return Outcome(error=saved.error, status=409)
-        expected = (await settings_store.read()).globals.get(NAME)
-    return Outcome(error="Someone else changed the list just now. Check it and try again.", status=409)
+    stored = await settings_store.read()
+    if reason := settings_store.locked_reason(stored):
+        return _locked(reason)
+    current = settings_store.block_ids(settings_store.block_list_text(stored))
+    if current is None:
+        return UNREADABLE
+    expected = stored.globals.get(NAME)
+    if drawn != _digest(expected):
+        return CHANGED
+    if (wanted in current) == add:
+        return Outcome()
+    new = current | {wanted} if add else current - {wanted}
+    saved = await settings_store.save(request, NAME, ",".join(str(i) for i in sorted(new)),
+                                      expected=expected, entry=entry)
+    if saved.ok:
+        return Outcome(done=True)
+    return CHANGED if saved.conflict else Outcome(error=saved.error, status=409)
 
 
 # --- names ------------------------------------------------------------------------
@@ -162,7 +171,7 @@ async def _context(user: User, added: str = "") -> dict:
     text = settings_store.block_list_text(stored)
     ids = settings_store.block_ids(text)
     context = {"locked": settings_store.locked_reason(stored), "invalid": ids is None, "raw": text, "from_chart": stored.globals.get(NAME) is None,
-               "expected": stored.globals.get(NAME), "rows": [], "note_max": NOTE_MAX}
+               "expected_hash": _digest(stored.globals.get(NAME)), "rows": [], "note_max": NOTE_MAX}
     if not ids:
         return context
     names = await redis_store.redis().hgetall(redis_store.key(admin_protocol.USERS))
@@ -201,12 +210,10 @@ async def _answer(request: Request, user: User, outcome: Outcome, message: str =
                   **form, **await _context(user, added))
 
 
-async def _fields(request: Request) -> tuple[dict, str | None]:
-    """The form's text fields, and `expected`: absent (None) is not the same as
-    empty, which FastAPI's Form() would not keep apart."""
+async def _fields(request: Request) -> dict:
+    """The form's text fields."""
     form = await request.form()
-    fields = {key: value for key, value in form.items() if isinstance(value, str)}
-    return fields, fields.get("expected")
+    return {key: value for key, value in form.items() if isinstance(value, str)}
 
 
 @router.get("/blocked")
@@ -216,7 +223,7 @@ async def blocked(request: Request, user: User = Depends(require("blocked.read")
 
 @router.post("/blocked")
 async def add(request: Request, user: User = Depends(require("blocked.write"))):
-    fields, expected = await _fields(request)
+    fields = await _fields(request)
     typed, note = fields.get("user_id", "").strip(), fields.get("note", "").strip()
     errors = {}
     try:
@@ -227,7 +234,7 @@ async def add(request: Request, user: User = Depends(require("blocked.write"))):
         errors["note_error"] = f"Keep the note to {NOTE_MAX} characters; this one has {len(note)}."
     if errors:
         return await _answer(request, user, Outcome(status=422), typed_id=typed, typed_note=note, **errors)
-    outcome = await _change(request, user_id, add=True, expected=expected,
+    outcome = await _change(request, user_id, add=True, drawn=fields.get("expected_hash"),
                             entry={"action": "blocked.add", "target": user_id, "detail": note})
     if outcome.error:
         return await _answer(request, user, outcome, typed_id=typed, typed_note=note)
@@ -240,9 +247,9 @@ async def add(request: Request, user: User = Depends(require("blocked.write"))):
 @router.post("/blocked/{user_id}/remove")
 async def remove(request: Request, user_id: str, user: User = Depends(require("blocked.write"))):
     user_id = _path_id(user_id)
-    _, expected = await _fields(request)
+    drawn = (await _fields(request)).get("expected_hash")
     note = (await settings_store.read()).notes.get(f"blocked:{user_id}") or {}
-    outcome = await _change(request, user_id, add=False, expected=expected,
+    outcome = await _change(request, user_id, add=False, drawn=drawn,
                             entry={"action": "blocked.remove", "target": user_id,
                                    "detail": str(note.get("text") or "")})
     if outcome.error:
@@ -256,7 +263,7 @@ async def remove(request: Request, user_id: str, user: User = Depends(require("b
 @router.post("/blocked/{user_id}/note")
 async def edit_note(request: Request, user_id: str, user: User = Depends(require("blocked.write"))):
     user_id = _path_id(user_id)
-    fields, _ = await _fields(request)
+    fields = await _fields(request)
     note = fields.get("note", "").strip()
     if len(note) > NOTE_MAX:
         return await _answer(request, user, Outcome(

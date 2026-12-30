@@ -310,10 +310,10 @@ def _sign_in_try(client):
     ({"headers": {"Retry-After": "0"}}, 1),
     ({"json": {"retry_after": -5}}, 1),
 ])
-@pytest.mark.parametrize("endpoint", ["token", "user"])
-def test_a_429_from_discord_pauses_token_requests(anon, discord, clock, fake_redis, endpoint, answer, seconds):
-    setattr(discord, f"{endpoint}_status", 429)
-    setattr(discord, f"{endpoint}_extra", answer)
+def test_a_429_from_the_token_endpoint_pauses_token_requests(anon, discord, clock, fake_redis, answer,
+                                                            seconds):
+    discord.token_status = 429
+    discord.token_extra = answer
     reply = _sign_in_try(anon)
     assert reply.status_code == 429 and "Too many tries" in reply.text
     assert fake_redis.expires["dcb:admin:v1:test:token-pause"] == clock() + seconds
@@ -327,6 +327,20 @@ def test_a_429_from_discord_pauses_token_requests(anon, discord, clock, fake_red
     # a paused attempt is not an exchange
     assert fake_redis.data.get("dcb:admin:v1:test:rate:token:all", "1") == "1"
     clock.advance(0.5)
+    assert _sign_in_try(anon).status_code == 303
+
+
+def test_a_429_from_the_user_endpoint_pauses_nobody(anon, discord, fake_redis):
+    """That limit is on one visitor's own token."""
+    discord.user_status = 429
+    discord.user_extra = {"headers": {"Retry-After": "600"}, "json": {}}
+    reply = _sign_in_try(anon)
+    assert reply.status_code == 429 and "Too many tries" in reply.text
+    assert "dcb:admin:v1:test:token-pause" not in fake_redis.data and not _sessions(fake_redis)
+    # It still counts against the visitor's own limits.
+    assert fake_redis.data["dcb:admin:v1:test:rate:callback:all"] == "1"
+
+    discord.user_status, discord.user_extra = 200, {}
     assert _sign_in_try(anon).status_code == 303
 
 

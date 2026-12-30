@@ -27,11 +27,16 @@ Discord do, without letting them lock the operators out:
   address forwarded, a low one would let any visitor use up everybody's. A state
   is about 1 KB for 10 minutes, so this still bounds Redis.
 - Once Discord has said who it is, 10 per account.
-- Token requests to Discord have a cap of their own (1500, every visitor
-  together), and stop for a while after Discord answers 429: it blocks an
-  address that gets too many refused requests, and the bot may share this one.
-  A flood (about 5 a second) can use the cap up and make real sign-ins wait,
-  which is the lesser harm than that block; existing sessions keep working.
+- Token requests to Discord stop for a while after its token endpoint answers
+  429. That pause is the protection: Discord blocks an address that gets too
+  many refused requests, and the bot may share this one. A 429 from the user
+  endpoint is about one visitor's own token, so it pauses nobody else.
+- Token requests also have a cap, every visitor together, the same size as the
+  shared limit (6000). It is only a backstop. A lower one would be the cheap
+  way to lock the operators out.
+- Locking the operators out is expensive, not impossible. With trusted proxies
+  set it takes hundreds of addresses. Without them everyone shares one limit,
+  so about 20 requests a second do it. Existing sessions keep working.
 
 This module never imports dashboard.app: app imports it.
 """
@@ -66,7 +71,7 @@ RATE_WINDOW_SECONDS = 300
 RATE_PER_ADDRESS = 30
 RATE_OVERALL = 6000     # everyone without a counter of their own, together
 RATE_PER_ID = 10
-RATE_TOKENS = 1500      # requests for a token, from all visitors together
+RATE_TOKENS = RATE_OVERALL  # requests for a token, from all visitors together
 PAUSE_DEFAULT_SECONDS = 60  # after a 429 that does not say how long
 PAUSE_MAX_SECONDS = 600
 NEXT_MAX = 1000
@@ -102,7 +107,7 @@ class DiscordError(Exception):
 
 
 class DiscordBusy(DiscordError):
-    """Discord answered 429; token requests are paused."""
+    """Discord answered 429."""
 
 
 # --- who is asking ---------------------------------------------------------------
@@ -307,8 +312,12 @@ def _retry_after(reply: httpx2.Response) -> int:
     return PAUSE_DEFAULT_SECONDS
 
 
-async def _expect_ok(reply: httpx2.Response, what: str) -> None:
+async def _expect_ok(reply: httpx2.Response, what: str, *, pause: bool = False) -> None:
+    """`pause` is for the token endpoint only: a 429 from the user endpoint
+    belongs to one visitor's token, so it must not stop everyone else."""
     if reply.status_code == 429:
+        if not pause:
+            raise DiscordBusy(f"the {what} request answered 429")
         seconds = _retry_after(reply)
         await pause_token_requests(seconds)
         raise DiscordBusy(f"the {what} request answered 429; no token requests for {seconds} s")
@@ -365,7 +374,7 @@ async def discord_user(code: str, verifier: str, http: httpx2.AsyncClient | None
                                   auth=(settings.client_id, settings.client_secret),
                                   data={"grant_type": "authorization_code", "code": code,
                                         "redirect_uri": settings.redirect_uri, "code_verifier": verifier})
-        await _expect_ok(reply, "token")
+        await _expect_ok(reply, "token", pause=True)
         token = reply.json()["access_token"]
         reply = await client.get(ME_URL, headers={**headers, "Authorization": f"Bearer {token}"})
         await _expect_ok(reply, "user")

@@ -56,6 +56,7 @@ LAST_VALUE = ("This is the only value stored, and the bot ignores an empty store
               "want instead.")
 
 CHART_MOVED = "The chart's value changed since the page was drawn. Check it and try again."
+SETTLED = "Already settled: someone applied or kept it, or the chart's value changed back."
 
 # The compare and the write in one step (see the module docstring).
 # KEYS: global, origin, rev. ARGV: name, "1" if the form saw a value, that
@@ -444,23 +445,25 @@ async def use_chart_value(request: Request, name: str, *, expected: str | None,
                              action="settings.use_chart")
 
 
-async def _changed_by_chart(names):
-    """Those of `names` whose chart value changed, and the read they came
+async def _changed_by_chart():
+    """The names whose chart value is still changed, and the read they came
     from."""
     stored = await read()
-    changed = {row.setting.name for row in rows(stored) if row.chart_changed}
-    return [name for name in dict.fromkeys(names) if name in changed], stored
+    return {row.setting.name for row in rows(stored) if row.chart_changed}, stored
 
 
 async def apply_chart(request: Request, names, *, expected: dict, charts: dict) -> list:
-    """"Apply" on the chart changes panel: [(name, Saved)]. A name whose chart
-    value has not changed is left out. `expected` (name -> stored text) and
+    """"Apply" on the chart changes panel: [(name, Saved)], one for every name.
+    A name whose chart value no longer counts as changed is not written, and
+    says so: left out, it would look done. `expected` (name -> stored text) and
     `charts` (name -> chart text) are what the panel showed; a name missing
     from either is a conflict."""
-    picked, _ = await _changed_by_chart(names)
+    changed, _ = await _changed_by_chart()
     results = []
-    for name in picked:
-        if name in expected and name in charts:
+    for name in dict.fromkeys(names):
+        if name not in changed:
+            saved = Saved(False, SETTLED, conflict=True)
+        elif name in expected and name in charts:
             saved = await _take_chart(request, name, expected=expected[name], shown=charts[name],
                                       action="settings.apply_chart")
         else:
@@ -472,11 +475,13 @@ async def apply_chart(request: Request, names, *, expected: dict, charts: dict) 
 async def keep_mine(request: Request, names, *, expected: dict, charts: dict) -> list:
     """"Keep mine": the value stays, and origin records the chart's new one, so
     it is no longer reported as changed. Takes what apply_chart takes."""
-    picked, stored = await _changed_by_chart(names)
+    changed, stored = await _changed_by_chart()
     results = []
-    for name in picked:
+    for name in dict.fromkeys(names):
         chart = stored.chart.get(name)
-        if name not in expected or name not in charts or expected[name] is None:
+        if name not in changed:
+            saved = Saved(False, SETTLED, conflict=True)
+        elif name not in expected or name not in charts or expected[name] is None:
             saved = Saved(False, CONFLICT, conflict=True)
         elif not _same_chart(chart, charts[name]):
             saved = Saved(False, CHART_MOVED, conflict=True)

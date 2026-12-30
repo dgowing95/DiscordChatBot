@@ -93,17 +93,27 @@ def _forget_dashboard_state():
     redis_store.use(None)
 
 
-def _browser(app, **kwargs):
-    """A TestClient whose address is the app's base URL, so that its Secure
-    cookie is sent back."""
-    kwargs.setdefault("follow_redirects", False)
-    return TestClient(app, base_url=config.current().base_url, **kwargs)
-
-
 @pytest.fixture
 def browser():
-    """browser(app, **TestClient arguments) -> a signed-out TestClient."""
-    return _browser
+    """browser(app, **TestClient arguments) -> a signed-out TestClient whose
+    address is the app's base URL, so that its Secure cookie is sent back.
+
+    Each client is entered, so it keeps one event loop for all its requests.
+    Without that every request starts a loop, on Windows each loop makes a
+    loopback socket pair, and after thousands of them one accept() can wait for
+    ever, which hangs the run."""
+    opened = []
+
+    def open_client(app, **kwargs):
+        kwargs.setdefault("follow_redirects", False)
+        client = TestClient(app, base_url=config.current().base_url, **kwargs)
+        client.__enter__()
+        opened.append(client)
+        return client
+
+    yield open_client
+    for client in reversed(opened):
+        client.__exit__(None, None, None)
 
 
 @pytest.fixture
@@ -112,8 +122,8 @@ def admin_id():
 
 
 @pytest.fixture
-def anon(web):
-    return _browser(web)
+def anon(web, browser):
+    return browser(web)
 
 
 @pytest.fixture
@@ -128,7 +138,7 @@ def sign_in():
 
 
 @pytest.fixture
-def client(web, sign_in):
-    signed = _browser(web)
+def client(web, browser, sign_in):
+    signed = browser(web)
     sign_in(signed)
     return signed

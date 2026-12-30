@@ -226,7 +226,8 @@ def test_a_limit_per_discord_id(make_web, browser, monkeypatch, admin_id):
 def test_token_exchanges_have_an_overall_cap(make_web, browser, monkeypatch, clock):
     """Each one is a request to Discord, which blocks an address for too many
     refused ones. Visitors with a counter of their own count too."""
-    assert auth.RATE_TOKENS == 1500
+    # As high as the shared sign-in limit: a low cap is a cheap way to lock operators out.
+    assert auth.RATE_TOKENS == auth.RATE_OVERALL
     monkeypatch.setattr(auth, "RATE_TOKENS", 2)
     asked = []
 

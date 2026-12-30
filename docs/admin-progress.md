@@ -187,9 +187,14 @@ Differences from the plan:
   only for a public address the trusted proxy really passed on (IPv6 by /64), else one limit of
   6000 per 5 minutes for everyone, and the callback is counted only once its `state` was accepted.
   The first shape let a stranger lock the operators out.
-- **Requests to Discord's token endpoint** have an overall limit of their own (1500 per 5
-  minutes) and stop for as long as Discord says after it answers 429, so a flood of callbacks
-  cannot get the address blocked by Discord (5.4 is updated).
+- **Requests to Discord's token endpoint** stop for as long as Discord says after it answers
+  429, so a flood of callbacks cannot get the address blocked by Discord, and have an overall
+  limit as a backstop (5.4 is updated). A 429 for one visitor's own token pauses nobody else.
+- **The Blocked users page** carries a digest of the stored list in each row's form, not the
+  list (the page grew with the square of the list). A form drawn before someone else's change is
+  refused as a conflict, where it used to be merged onto the newer list.
+- **"Apply" or "Keep mine" on a chart change someone else already settled** is refused and said
+  so, never reported as done.
 - **A confirmation covers only what its page showed** (4.5 and 6.3 do not say so): an import, and
   "Apply" / "Keep mine" on the chart changes, act only on the settings the page was drawn with,
   each compared with the stored value and the chart value it showed. Anything changed meanwhile is
@@ -259,6 +264,14 @@ Notes for later phases:
 - **A chart's proxy list** is checked for its shape only at render time: a malformed IPv6 network
   or anything inside an `existingSecret` is still found by the dashboard at startup, which then
   does not start.
+- **The dashboard's tests hung twice on Windows** (about one run in ten, never on Linux so far):
+  a thread stuck in `socket.accept` while asyncio made a new event loop's socket pair. A
+  `TestClient` used without `with` makes a loop per request, so the fixtures now enter each
+  client, which halved the loops made. If it comes back, `-o faulthandler_timeout=90` prints
+  where it is stuck. It is in the tests' setup, not in the dashboard.
+- **The Blocked users page is about 2 KB per blocked id** (1 MB at 500). Fine for the lists this
+  bot has; a list in the thousands wants paging. With the stored settings lost, that page still
+  shows the chart's list (the notice at the top says the settings are gone).
 - **An import's preview is its confirmation for the content guard** (a warning on the preview, no
   tick of its own); unblocking has the tick.
 

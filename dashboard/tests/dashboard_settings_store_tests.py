@@ -186,13 +186,15 @@ def test_apply_and_keep_mine(redis):
     assert [r.setting.name for r in store.rows(stored()) if r.chart_changed] == [
         "BRAIN_MAX_TURNS", "BRAIN_TIMEOUT"]
 
-    # MSG_HISTORY_LIMIT did not change, so it is left alone.
+    # MSG_HISTORY_LIMIT did not change, so it is not written, and says so.
     drawn = {"BRAIN_TIMEOUT": "100", "BRAIN_MAX_TURNS": "50"}
     charts = {"BRAIN_TIMEOUT": "300", "BRAIN_MAX_TURNS": "70"}
     results = run(store.apply_chart(request(), ["BRAIN_TIMEOUT", "MSG_HISTORY_LIMIT"],
                                     expected=drawn, charts=charts))
-    assert [(name, saved.ok) for name, saved in results] == [("BRAIN_TIMEOUT", True)]
-    assert values(redis)["BRAIN_TIMEOUT"] == "300"
+    assert [(name, saved.ok) for name, saved in results] == [("BRAIN_TIMEOUT", True),
+                                                             ("MSG_HISTORY_LIMIT", False)]
+    assert results[1][1] == store.Saved(False, store.SETTLED, conflict=True)
+    assert values(redis)["BRAIN_TIMEOUT"] == "300" and values(redis)["MSG_HISTORY_LIMIT"] == "5"
     assert row("BRAIN_TIMEOUT").origin["source"] == "chart" and not row("BRAIN_TIMEOUT").chart_changed
 
     [(name, saved)] = run(store.keep_mine(request(), ["BRAIN_MAX_TURNS"], expected=drawn, charts=charts))

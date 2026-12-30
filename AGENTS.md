@@ -657,11 +657,12 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       signed-out one is refused before its body is read, and no body may pass 2 MiB (`app.Guard`).
       The address always comes from `DASHBOARD_BASE_URL`, never from the request (so
       `redirect_slashes` is off: FastAPI builds that redirect from the `Host` header).
-    - **Sign-in limits** (`auth.sign_in_allowed`) must never let a stranger lock the operators
-      out: a per-address limit only for a public address the proxy really passed on (IPv6 by its
+    - **Sign-in limits** (`auth.sign_in_allowed`) must never let one address lock the operators
+      out (a flood from hundreds still can, for new sign-ins only; sessions keep working): a per-address limit only for a public address the proxy really passed on (IPv6 by its
       /64), else one high limit for everyone; the callback is counted only after its `state` was
-      accepted. Requests to Discord's token endpoint have a lower limit of their own and pause
-      after a 429 from Discord, so a flood cannot get the address blocked there.
+      accepted. Requests to Discord's token endpoint pause after a 429 from it (its own answer
+      says for how long), so a flood cannot get the address blocked there; a 429 for one
+      visitor's own token pauses nobody else.
     - **The CSP allows nothing inline**: no `<script>` or `style=` in a template, no `hx-on`
       (htmx's eval is off). Styles go in `static/app.css`, behaviour is HTMX attributes.
     - **Settings are changed only through `settings_store.py`**: checked by the registry, stored in

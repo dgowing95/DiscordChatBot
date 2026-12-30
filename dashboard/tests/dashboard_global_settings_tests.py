@@ -337,6 +337,35 @@ def test_no_template_of_these_pages_turns_escaping_off():
             assert banned not in text, f"{path.name}: {banned}"
 
 
+TEMPLATES = pathlib.Path(__file__).resolve().parents[1] / "templates"
+
+
+def test_no_template_uses_hx_on():
+    """htmx runs with eval off, and hx-on in any spelling is code in the page."""
+    for path in TEMPLATES.rglob("*.html"):
+        assert not re.search(r"hx-on", path.read_text(encoding="utf-8"), re.IGNORECASE), path.name
+
+
+def test_every_post_form_carries_the_csrf_field():
+    """The `client` fixture sends the header, so no other test misses the field.
+    A row's forms get their method and their field from two macros."""
+    found = 0
+    for path in TEMPLATES.rglob("*.html"):
+        text = path.read_text(encoding="utf-8")
+        forms = re.findall(r"<form\b.*?</form>", text, re.DOTALL)
+        assert len(forms) == len(re.findall(r"<form\b", text)), path.name
+        for form in forms:
+            if 'method="get"' in form:
+                continue
+            found += 1
+            macro = "drawn_with()" in form
+            if macro:
+                body = re.search(r"macro drawn_with\(\).*?endmacro", text, re.DOTALL).group(0)
+                assert 'name="csrf"' in body, path.name
+            assert macro or 'name="csrf"' in form, f"{path.name}: {form[:200]}"
+    assert found == 12
+
+
 # --- confirming applies only what was shown ----------------------------------------
 BLOCKED = "BLOCKED_USER_IDS"
 ONE, TWO, THREE = "111111111111111111", "222222222222222222", "333333333333333333"
@@ -599,6 +628,91 @@ def test_all_on_the_panel_still_needs_the_unblock_tick(client, started):
     assert reply.status_code == 422 and "Unblocking" in reply.text
     assert values(started)[BLOCKED] == f"{ONE},{TWO}" and values(started)["BRAIN_TIMEOUT"] == "1800"
     assert not actions(started)
+
+
+def _read_by_a_person(page: str) -> str:
+    """The page without the fields nobody sees."""
+    return re.sub(r"<input\b[^>]*>", "", page)
+
+
+@pytest.mark.parametrize("source", ["import", "panel"])
+def test_the_unblock_tick_covers_only_ids_the_page_shows(client, started, source):
+    ids = [str(100_000_000_000_000_000 + n) for n in range(300)]
+    put(started, "global", BLOCKED_USER_IDS=",".join(ids))
+    if source == "import":
+        page = preview_of(client, BLOCKED_USER_IDS="")
+    else:
+        put(started, "chart", BLOCKED_USER_IDS="")
+        page = page_panel(client.get("/settings").text)
+    assert re.search(r'name="confirm_unblock" value="([^"]+)"', page).group(1) == ",".join(ids)
+    shown = _read_by_a_person(page)
+    assert "<summary>and 200 more: show them</summary>" in shown
+    missing = [user_id for user_id in ids if user_id not in shown]
+    assert not missing, f"{len(missing)} ids are ticked but not shown"
+
+
+@pytest.mark.parametrize("ticked", [THREE, ONE, f"{ONE},{TWO},{THREE}", ""],
+                         ids=["wrong", "a subset", "a superset", "empty"])
+def test_the_panels_unblock_tick_must_match_exactly(client, started, ticked):
+    put(started, "chart", BLOCKED_USER_IDS=THREE)
+    panel = page_panel(client.get("/settings").text)
+    assert f'name="confirm_unblock" value="{ONE},{TWO}"' in panel
+    before = values(started)
+    reply = client.post("/settings/chart-changes", data={**hidden(panel), "action": "apply",
+                                                         "names": [BLOCKED], "confirm_unblock": ticked})
+    assert reply.status_code == 422 and "Unblocking" in reply.text
+    assert values(started) == before and not actions(started)
+
+
+# --- the guard's warning on an import ------------------------------------------------
+GUARD_WARNING = "This turns the content guard off"
+
+
+def test_an_import_that_turns_the_guard_off_says_so(client, started):
+    assert GUARD_WARNING in preview_of(client, CONTENT_GUARD_ENABLED="0")
+
+
+@pytest.mark.parametrize("stored, imported", [("0", {"CONTENT_GUARD_ENABLED": "1"}),
+                                              ("1", {"QUEUE_WORKERS": "3"}),
+                                              ("0", {"CONTENT_GUARD_ENABLED": "0", "QUEUE_WORKERS": "3"})],
+                         ids=["turns it on", "not in the file", "already off"])
+def test_an_import_that_does_not_turn_the_guard_off_does_not_warn(client, started, stored, imported):
+    put(started, "global", CONTENT_GUARD_ENABLED=stored)
+    page = preview_of(client, **imported)
+    assert "Apply these changes" in page and GUARD_WARNING not in page
+
+
+# --- a chart change somebody else settled --------------------------------------------
+SETTLED = "Already settled: someone applied or kept it"
+
+
+@pytest.mark.parametrize("settled", ["kept", "chart back"])
+@pytest.mark.parametrize("action", ["apply", "keep"])
+@pytest.mark.parametrize("every", [False, True], ids=["ticked", "all of them"])
+def test_a_settled_chart_change_is_not_reported_as_done(client, started, settled, action, every):
+    put(started, "chart", BRAIN_TIMEOUT="900")
+    drawn = hidden(page_panel(client.get("/settings").text))
+    if settled == "kept":
+        other = client.post("/settings/chart-changes",
+                            data={**drawn, "action": "keep", "names": ["BRAIN_TIMEOUT"]})
+        assert other.status_code == 303
+    else:
+        put(started, "chart", BRAIN_TIMEOUT="1800")
+    before = values(started), run(started.hgetall(PREFIX + "origin")), actions(started)
+    picked = {"all": "1"} if every else {"names": ["BRAIN_TIMEOUT"]}
+    reply = client.post("/settings/chart-changes", data={**drawn, "action": action, **picked})
+    assert reply.status_code == 409 and SETTLED in reply.text
+    assert (values(started), run(started.hgetall(PREFIX + "origin")), actions(started)) == before
+
+
+# --- the block list's row when the stored settings are gone --------------------------
+@pytest.mark.parametrize("chart", ["", ONE])
+def test_the_block_lists_row_when_the_stored_settings_are_gone(client, redis, chart):
+    put(redis, "chart", BLOCKED_USER_IDS=chart)
+    page = client.get("/settings").text
+    row = row_of(page, BLOCKED)
+    assert re.search(r'<a href="/blocked">[^<]*the bot keeps the list it last loaded</a>', row), row
+    assert "Nobody is blocked" not in row and "user blocked" not in row
 
 
 def test_a_long_block_list_is_cut_on_the_page_and_stored_whole(client, started):

@@ -1,5 +1,5 @@
 {# The whole page under the menu: a change swaps it, so the count, the list and
-   every form's `expected` stay one read of the stored list. #}
+   every form's `expected_hash` stay one read of the stored list. #}
 <div id="blocked-body">
   <header class="page-header">
     <h1 class="page-title">Blocked users</h1>
@@ -22,7 +22,7 @@
   <form class="card" method="post" action="/blocked" hx-post="/blocked" hx-target="#blocked-body" hx-swap="outerHTML">
     <h2 class="card-title">Block someone</h2>
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if expected is not none %}<input type="hidden" name="expected" value="{{ expected }}">{% endif %}
+    <input type="hidden" name="expected_hash" value="{{ expected_hash }}">
     <div class="field">
       <label class="field-label" for="blocked-id">Discord user id</label>
       <input id="blocked-id" name="user_id" inputmode="numeric" autocomplete="off" value="{{ typed_id|default('') }}"{% if id_error %} aria-invalid="true" aria-describedby="blocked-id-error"{% endif %}>
@@ -74,7 +74,7 @@
               <p>Unblock {{ row.name or row.id }}? The bot will answer them again.</p>
               <form method="post" action="/blocked/{{ row.id }}/remove" hx-post="/blocked/{{ row.id }}/remove" hx-target="#blocked-body" hx-swap="outerHTML">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
-                {% if expected is not none %}<input type="hidden" name="expected" value="{{ expected }}">{% endif %}
+                <input type="hidden" name="expected_hash" value="{{ expected_hash }}">
                 <button type="submit" class="button button-danger">Yes, remove</button>
               </form>
             </div>
