@@ -25,32 +25,95 @@ Section numbers below are sections of the plan.
 
 ## Phase 1: Settings in core, no UI
 
-- [ ] `settings_registry.py`: every managed row of `admin-settings.md`, and the `CHART_ONLY` set
+- [x] `settings_registry.py`: every managed row of `admin-settings.md`, and the `CHART_ONLY` set
       with a reason for each entry (4.1)
-- [ ] `runtime_settings.py`: the four-step resolution, stored beats empty, `needs_chart`, and the
+- [x] `runtime_settings.py`: the four-step resolution, stored beats empty, `needs_chart`, and the
       `current_guild` context variable (4.3, 4.4)
-- [ ] `settings_sync.py`: first load in `Bot.setup_hook`, reload on pub/sub, the `rev` check every
+- [x] `settings_sync.py`: first load in `Bot.setup_hook`, reload on pub/sub, the `rev` check every
       15 seconds, failure rules (4.4)
-- [ ] The import from the chart: the `chart`, `global` and `origin` hashes, safe to repeat (4.2, 4.5)
-- [ ] The `env` argument on every reader listed in 4.4, and one parser for `SHOW_THINKING`
-- [ ] `current_guild` set at every entry point, with the test that walks them (4.4)
-- [ ] Only valid values reach a parser (4.4)
-- [ ] Fewer restarts: `SHOW_THINKING` read per reply, a brain-call limiter whose size can change,
+- [x] The import from the chart: the `chart`, `global` and `origin` hashes, safe to repeat (4.2, 4.5)
+- [x] The `env` argument on every reader listed in 4.4, and one parser for `SHOW_THINKING`
+- [x] `current_guild` set at every entry point, with the test that walks them (4.4)
+- [x] Only valid values reach a parser (4.4)
+- [x] Fewer restarts: `SHOW_THINKING` read per reply, a brain-call limiter whose size can change,
       the schedule loop and skills tidy-up always started and checking their switch (4.6)
-- [ ] Restart done right: the queue built after the first load, one value of `WORKSPACE_MAX_WARM`
+- [x] Restart done right: the queue built after the first load, one value of `WORKSPACE_MAX_WARM`
       per process (4.6)
-- [ ] A workflow takes its limits once, when it starts (`admin-settings.md`, workflows)
-- [ ] On-change hooks: block list to the voice sidecar, `LLM_CHAT_RESERVED`, `QUEUE_WORKERS` (4.8)
-- [ ] The container label check before a workspace container is resumed or removed (5.4)
-- [ ] `DASHBOARD_ENABLED`: `AGENTS.md` env row, `.env.example` line
-- [ ] Tests: resolution order, stored-empty against absent, the import, invalid values, the block
+- [x] A workflow takes its limits once, when it starts (`admin-settings.md`, workflows)
+- [x] On-change hooks: block list to the voice sidecar, `LLM_CHAT_RESERVED`, `QUEUE_WORKERS` (4.8)
+- [x] The container label check before a workspace container is resumed or removed (5.4)
+- [x] `DASHBOARD_ENABLED`: `AGENTS.md` env row, `.env.example` line
+- [x] Tests: resolution order, stored-empty against absent, the import, invalid values, the block
       list never unblocking on a bad value, dashboard-off behaviour identical to today, the two
       registry tests
-- [ ] `AGENTS.md`: layout, the new rule for where a setting goes
+- [x] `AGENTS.md`: layout, the new rule for where a setting goes
 
-Differences from the plan: none yet.
+Differences from the plan (the plan is updated where it said otherwise):
 
-Notes for later phases: none yet.
+- **`SHOW_THINKING` changes with the dashboard off, for unusual values only.** Its two readers
+  parsed it differently, and the one parser (`response_filter.show_thinking`) is on for `1`, `true`,
+  `yes`, `on` and off for anything else. Before, a blank value, `no`, `off` or other text meant on
+  in chat, and `yes` or `on` meant off in automatic runs. Unset, `0`, `1`, `true` and `false` (what
+  the chart renders) read as before.
+- **A voice call's tasks start from an empty context** with only the server set
+  (`VoiceSession._spawn`), also with the dashboard off. A call joined through `join_voice_channel`
+  used to inherit the brain call's context; every model call it makes names its lane, so nothing it
+  relied on is lost. A voice turn is always given `leave_voice_channel`; the switch only decides
+  who may start a call.
+- **A call takes all its settings when it starts**, the thinking switch included (the plan's
+  "next call").
+- **The registry is stricter than some parsers**, so a stored value means one thing: a switch is
+  stored as `1` or `0` and accepts only `1`, `true`, `0`, `false`; a timezone must be an exact IANA
+  name; `RESEARCH_FETCH_TIMEOUT` and `WEB_FETCH_TIMEOUT` have a minimum of 1. An env value the
+  registry does not accept is not imported: it is logged and still read from the env var.
+- **The import writes a value and its origin in one step** (a script), not `HSETNX` then `HSET`.
+- **Stored settings that vanish while core runs are not loaded**: core keeps the last values and
+  logs an error (4.4). The plan's order would have put the chart's block list back.
+- **The workspace check goes further than the labels** (5.4): nothing but the container id is
+  taken from a record. The stored session state is never given to the sandbox SDK (a forged one
+  could copy a file from core's disk into a workspace), and a recorded container that no longer
+  exists is never resumed.
+- **A hook has its own limit** (30 seconds each) and is not retried; the slow ones (the voice
+  sidecar, the lanes) run in a task of their own.
+- **Rules follow a server's `AUTOMATIONS_ENABLED` already**, because rule matching runs inside
+  `on_message`'s server. The schedule poll checks the global switch only (see the notes).
+- **The skills tidy-up skips a server with skills off** on each tick, so that server is also left
+  out of the live-skills gauge until skills are on again.
+- **84 settings are managed and 66 are chart-only.** `DASHBOARD_ENABLED` is chart-only and is read
+  from the real environment, never from Redis.
+
+Notes for later phases:
+
+- **Saving a setting** (phase 2): write the value `settings_registry.canonical` gives, then `INCR`
+  the `rev` key and `PUBLISH` on `changed`. Never save into a `global` hash that has lost its
+  values: core would load it and drop everything else to the chart's values. Check that the hash
+  still has what the dashboard last read, or refuse.
+- **A value with no origin** was set by hand (`redis-cli`). Show its origin as unknown.
+- **For the status core reports** (section 7): `runtime_settings.restart_pending()` (saved against
+  running), `invalid()` (values the registry refused), `rev()`; `brain._brain_slots().in_use` and
+  `.limit`; `workspace_manager.workspaces().max_warm`. `LLM_CHAT_RESERVED` and
+  `SUBAGENT_MAX_CONCURRENT` are also cut at run time to the slots the LLM server has, so show the
+  running value, not only the stored one.
+- **Phase 3, per-server switches**: `automation_runner.poll_schedules` checks only the global
+  `AUTOMATIONS_ENABLED` before it reads due rows; it must skip a server that is off and run one
+  that is on while the global switch is off. `register_commands` still reads the global switches
+  once at startup (4.7). The tidy-up already checks per server.
+- **New work for a server must start under `runtime_settings.use_guild`**, and the entry goes in
+  `settings_entry_points_tests.py`, which fails for a new event handler, startup loop or
+  empty-context task that is not listed. Two places have no server set and read no setting today:
+  `VoiceSession.on_speech`, and a view's `on_timeout` (it does not come through the interaction
+  parser).
+- **Hooks** run only on a reload, never on the first load, and a synchronous hook cannot be
+  time-limited: keep new ones async.
+- **Redis is still the trust boundary** (5.4): someone who can write to it can replace a server's
+  saved workspace snapshot (unpacked only into that server's own container) or delete its record.
+  The password and NetworkPolicy of phase 2 are what close that.
+- **Startup with Redis unreachable** takes about a minute to give up (five tries of 10 seconds).
+  The chart's probes in phase 2 should allow for it.
+- **Checks on real services**: `WORKSPACE_TEST_DOCKER=1 pytest core/tests/workspace_docker_tests.py`
+  runs the resume path on a real Docker daemon. The import, a change by hand, pub/sub, the `rev`
+  poll and the emptied-Redis rule were run once by hand against Redis 7 (the import's script
+  included); phase 2's E2E check ("a saved setting reaches core") should keep that covered.
 
 ## Phase 2: The dashboard, login and global settings
 
