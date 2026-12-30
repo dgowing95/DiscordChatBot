@@ -115,7 +115,7 @@ def test_the_list(client, redis, clock):
     assert "asked by Someone" in html and "asked by automatic" in html
     for words in ("Waiting for a free slot", "Waiting for the plan to be approved", "Working",
                   "Creating the script", "running for 45 s", "running for 10 min", "running for 1 h 5 min",
-                  "1 turn &middot; 4,200 tokens", "Workflow &middot;", "Automatic &middot;"):
+                  "<span>1 turn</span>", "<span>4,200 tokens</span>", "<span>Workflow</span>", "<span>Automatic</span>"):
         assert words in html, words
     assert html.count("Yes, stop it") == 3
     assert f'id="cancel-{BRAIN}" hx-preserve="true"' in html

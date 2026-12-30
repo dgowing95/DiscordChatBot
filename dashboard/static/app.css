@@ -457,4 +457,6 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 /* Running work */
 .running-what { flex: 1 1 16rem; min-width: 0; }
 .running-what p { margin: 0; }
-.running-server { font-weight: 600; margin-right: 0.5rem; }
+.running-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+.running-server { font-weight: 600; }
+.running-facts { display: flex; flex-wrap: wrap; gap: 0 1rem; }

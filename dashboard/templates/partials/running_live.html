@@ -11,16 +11,20 @@
       {% for row in rows %}
       <li>
         <div class="running-what">
-          <p>
+          <p class="running-head">
             <span class="running-server">{{ row.server }}</span>
             {% if row.channel %}<span class="muted mono">#{{ row.channel }}</span>{% endif %}
             <span class="badge state-{{ row.colour }}">{{ row.state }}</span>
           </p>
           {% if row.request %}<p>{{ row.request }}</p>{% endif %}
           {% if row.status %}<p class="muted">{{ row.status }}</p>{% endif %}
-          <p class="muted">{{ row.kind }} &middot; asked by {{ row.who }}
-            {% if stale and row.started %}&middot; started {{ row.started }}{% elif not stale and row.age %}&middot; <span title="{{ row.started }}">running for {{ row.age }}</span>{% endif %}
-            &middot; {{ row.turns }} &middot; {{ row.tokens }}</p>
+          <p class="running-facts muted">
+            <span>{{ row.kind }}</span>
+            <span>asked by {{ row.who }}</span>
+            {% if stale and row.started %}<span>started {{ row.started }}</span>{% elif not stale and row.age %}<span title="{{ row.started }}">running for {{ row.age }}</span>{% endif %}
+            <span>{{ row.turns }}</span>
+            <span>{{ row.tokens }}</span>
+          </p>
         </div>
         {% if row.cancel %}
         {# hx-preserve: the list's redrawing leaves an open box as it is. #}
