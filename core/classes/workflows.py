@@ -459,6 +459,10 @@ def get(workflow_id: str) -> Workflow | None:
     return _RUNNING.get(str(workflow_id))
 
 
+def running() -> list[Workflow]:
+    return list(_RUNNING.values())
+
+
 def _store():
     from classes.workflow_store import WorkflowStore
     return WorkflowStore()

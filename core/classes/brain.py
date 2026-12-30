@@ -36,6 +36,7 @@ call.
 The heavy imports (agents.sandbox) stay inside functions.
 """
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -61,7 +62,8 @@ from agents import (
     set_tracing_disabled,
 )
 
-from classes import blocklist, brain_policy, brain_result, context_trim, llm_lanes, token_usage
+from classes import (blocklist, brain_policy, brain_result, brain_runs, context_trim, llm_lanes,
+                     token_usage)
 from classes.brain_result import BrainReport
 from classes.brain_slots import SlotLimiter
 from classes.laned_model import LanedModel
@@ -99,7 +101,7 @@ MEMORY_CHARS = 1500
 _BRAIN_KEYS = ("session", "out_dir", "job_dir", "workspace_root", "deliverables",
                "delivery_chosen", "brain_request", "brain_report_args", "requester",
                "brain_deadline", "brain_questions", "skills_used", "skill_saved",
-               "brain_workflow", "brain_inputs")
+               "brain_workflow", "brain_inputs", "brain_run")
 
 # The brain's instructions. ONE home per concept (AGENTS.md "Prompt
 # surface"): if something here needs saying again, edit the existing bullet.
@@ -375,8 +377,10 @@ async def ask_user(wrapper: RunContextWrapper[dict], question: str,
     async def _speak(text):
         await _speak_question(ctx, text)
 
-    result = await brain_question.ask(ctx, question, options, lambda: _ask_wait(ctx),
-                                      before_wait=_speak if ctx.get("voice") else None)
+    run = ctx.get("brain_run")
+    with run.asking() if run is not None else contextlib.nullcontext():
+        result = await brain_question.ask(ctx, question, options, lambda: _ask_wait(ctx),
+                                          before_wait=_speak if ctx.get("voice") else None)
     if result.state == brain_question.SKIPPED:
         metrics.inc_brain_question("skipped")
         return NO_ONE_TO_ASK
@@ -722,7 +726,9 @@ def _counters(ctx: dict) -> dict:
 async def run_brain(ctx: dict, request: str, files=None) -> BrainReport:
     """One brain call for the persona: runs the brain to its report, posts
     the files it chose, and returns the report. Never raises (a failure is a
-    BrainReport with status "failed"), and never asks to be retried."""
+    BrainReport with status "failed"), and never asks to be retried. It is
+    listed in classes/brain_runs.py while it runs, where an admin can stop it:
+    ctx["brain_stopped"] is then set for the rest of the reply."""
     from classes import message_queue, metrics
     started = time.monotonic()
     token = llm_lanes.current_lane.set(llm_lanes.BRAIN)
@@ -730,10 +736,22 @@ async def run_brain(ctx: dict, request: str, files=None) -> BrainReport:
     # Chat replies and automatic runs hold a queue worker; a voice turn has
     # its own task, so it takes a slot but needs no spare worker.
     on_worker = not ctx.get("voice")
-    slot = None
-    try:
+    held = []   # the slot, once it is taken
+    counted = False
+    run = brain_runs.start(
+        guild=ctx.get("guild_id"), channel=getattr(ctx.get("channel"), "id", None),
+        user=ctx.get("user_id"), request=request,
+        kind="voice" if ctx.get("voice") else "automatic" if ctx.get("automatic") else "chat")
+    ctx["brain_run"] = run
+
+    async def _hold_slot():
         slot = await _take_slot()
-        if slot is None:
+        if slot is not None:
+            held.append(slot)
+
+    try:
+        await run.stoppable(brain_runs.WAITING_SLOT, _hold_slot)
+        if not held:
             report_out = BrainReport(
                 status=brain_result.FAILED,
                 note=("The bot is busy with other jobs, so nothing was done. "
@@ -741,18 +759,26 @@ async def run_brain(ctx: dict, request: str, files=None) -> BrainReport:
         else:
             if on_worker:
                 message_queue.brain_call_started()
+                counted = True
             report_out = await _run_brain(ctx, request, files, hooks_box)
     except asyncio.CancelledError:
         raise
+    except brain_runs.Stopped:
+        report_out = _stopped_waiting()
     except Exception:
         logger.exception("Brain: the call failed")
-        report_out = BrainReport(status=brain_result.FAILED,
-                                 note="Something went wrong on the bot's side. Say so briefly.")
+        report_out = (_stopped_waiting() if run.stopped_by_admin else BrainReport(
+            status=brain_result.FAILED,
+            note="Something went wrong on the bot's side. Say so briefly."))
     finally:
-        if slot is not None:
-            slot.release()
-            if on_worker:
+        if held:
+            held[0].release()
+            if counted:
                 message_queue.brain_call_finished()
+        if run.stopped_by_admin:
+            logger.info("Brain: an admin stopped the call")
+            ctx["brain_stopped"] = True
+        brain_runs.finish(run)
         llm_lanes.current_lane.reset(token)
         for key in _BRAIN_KEYS:
             ctx.pop(key, None)
@@ -764,6 +790,19 @@ async def run_brain(ctx: dict, request: str, files=None) -> BrainReport:
                 + (f", {hooks.turns} turn(s), {hooks.tool_calls} tool call(s), "
                    f"{hooks.usage.text()}" if hooks else ""))
     return report_out
+
+
+def _stopped_waiting() -> BrainReport:
+    """The report of a call an admin stopped before its brain ran."""
+    return BrainReport(status=brain_result.FAILED,
+                       note=(f"{brain_runs.STOPPED_LINE} Nothing was done. Tell the user an admin "
+                             "stopped it. Do not ask for the same thing again in this reply."))
+
+
+def _run_of(ctx: dict) -> brain_runs.Run:
+    """The call's entry in brain_runs (one nothing lists, for a caller that
+    did not come through run_brain)."""
+    return ctx.get("brain_run") or brain_runs.Run()
 
 
 _slots: SlotLimiter | None = None
@@ -802,9 +841,16 @@ async def _run_brain(ctx: dict, request: str, files, hooks_box: dict) -> BrainRe
     from classes.workspace_inputs import tool_note
     from classes.workspace_manager import WorkspaceUnavailable
 
-    inputs, problems, _names = await chat_input_files(ctx, files)
+    run = _run_of(ctx)
+    inputs, problems, _names = await run.stoppable(brain_runs.LOADING_FILES,
+                                                   lambda: chat_input_files(ctx, files))
     try:
-        async with _acquire_workspace(ctx.get("guild_id")) as lease:
+        # A stack, not `async with`: the lease is taken in a task an admin can
+        # cancel, and is given back here however this ends.
+        async with contextlib.AsyncExitStack() as stack:
+            lease = await run.stoppable(
+                brain_runs.WAITING_WORKSPACE,
+                lambda: stack.enter_async_context(_acquire_workspace(ctx.get("guild_id"))))
             return await _run_in_workspace(ctx, lease, request, inputs, problems, hooks_box)
     except WorkspaceUnavailable as e:
         logger.error(f"Brain: the server's workspace is unavailable: {e}")
@@ -889,6 +935,7 @@ async def _run_in_workspace(ctx, lease, request, inputs, problems, hooks_box) ->
     hooks = BrainHooks(ToolMetricsHooks(guild_id, caller="brain"), progress, guard)
     hooks.context_watch = context_watch(BRAIN)
     hooks_box["hooks"] = hooks
+    _run_of(ctx).progress = lambda: (progress.transcript.status, hooks.turns, hooks.usage.total)
     agent = build_brain_agent(automatic=bool(ctx.get("automatic")), voice=bool(ctx.get("voice")),
                               workflows=tier >= brain_policy.TIER_WORKFLOW)
     run_config = _run_config(lease, guard, hooks.context_watch)
@@ -915,11 +962,16 @@ async def _run_and_deliver(ctx, lease, agent, task, run_config, hooks, progress,
     # The deadline is what ask_user cuts its wait to.
     max_turns, timeout = brain_policy.brain_max_turns(), brain_policy.brain_timeout()
     ctx["brain_deadline"] = time.monotonic() + timeout
+    run = _run_of(ctx)
+    run.check()   # stopped while its folder was set up: nothing has run
     try:
+        # A task of its own, so an admin's cancel ends the run and nothing else.
         result = await asyncio.wait_for(
-            Runner.run(agent, task, max_turns=max_turns,
-                       run_config=run_config, hooks=hooks, context=ctx),
+            run.stoppable(brain_runs.RUNNING, lambda: Runner.run(
+                agent, task, max_turns=max_turns, run_config=run_config, hooks=hooks, context=ctx)),
             timeout=timeout)
+    except brain_runs.Stopped:
+        hooks.abandon_llm_call("cancelled")
     except asyncio.TimeoutError:
         hooks.abandon_llm_call("timeout")
         stopped = "It ran out of time and was stopped."
@@ -944,6 +996,10 @@ async def _run_and_deliver(ctx, lease, agent, task, run_config, hooks, progress,
             hooks.abandon_llm_call("error")
             logger.exception("Brain: the run failed")
             stopped = "It hit an error and was stopped."
+    # Over whatever else ended it meanwhile: the admin was told it stopped.
+    if run.stopped_by_admin:
+        stopped = brain_runs.STOPPED_LINE
+    run.enter(brain_runs.POSTING)   # from here it is left to finish
 
     workflow = ctx.get("brain_workflow")
     if workflow is not None:

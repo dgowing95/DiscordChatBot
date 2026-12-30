@@ -112,7 +112,7 @@ async def test_with_the_dashboard_on_the_load_comes_first_and_the_queue_is_rebui
     assert not bot.settings_task.done()
     # on_ready starts its loops only while this list is empty
     assert not getattr(bot, "background_tasks", None)
-    assert len(bot.admin_tasks) == 2 and not any(task.done() for task in bot.admin_tasks)
+    assert len(bot.admin_tasks) == 3 and not any(task.done() for task in bot.admin_tasks)
     await bot._shut_down()
     assert bot.settings_task.cancelled()
     assert all(task.cancelled() for task in bot.admin_tasks)

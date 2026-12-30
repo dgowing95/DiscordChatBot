@@ -21,6 +21,7 @@ import uuid
 CORE = "core"            # string, JSON: core's state. Expires, so a dead core shows.
 GUILDS = "guilds"        # hash: server id -> JSON {name, icon, members}
 USERS = "users"          # hash: user id -> JSON {name, at}
+RUNS = "runs"            # hash: run id -> JSON, one running brain call or workflow (run_entry)
 COMMANDS = "commands"    # stream: what the dashboard asks core to do
 AUDIT = "audit"          # stream: who did what (the dashboard writes it)
 REFUSED = "refused"      # list: refused sign-ins, apart from the audit log
@@ -73,6 +74,26 @@ def is_command_id(text) -> bool:
     return isinstance(text, str) and bool(_COMMAND_ID_RE.fullmatch(text))
 
 
+# A brain call's id is classes/brain_runs.py's (32 hex), a workflow's is
+# classes/workflows.start_workflow's (10).
+_WORKFLOW_ID_RE = re.compile(r"[0-9a-f]{10}")
+
+
+def _run_arg(args: dict, pattern, what: str) -> dict:
+    run = args.get("run")
+    if not isinstance(run, str) or not pattern.fullmatch(run):
+        raise ValueError(f"run is not a {what} id")
+    return {"run": run}
+
+
+def _brain_cancel(args: dict) -> dict:
+    return _run_arg(args, _COMMAND_ID_RE, "brain call")
+
+
+def _workflow_cancel(args: dict) -> dict:
+    return _run_arg(args, _WORKFLOW_ID_RE, "workflow")
+
+
 def _user_lookup(args: dict) -> dict:
     user_id = str(args.get("user_id", ""))
     if not _ID_RE.fullmatch(user_id):
@@ -84,6 +105,8 @@ def _user_lookup(args: dict) -> dict:
 # the type's check. A later phase adds its commands here.
 COMMANDS_ALLOWED = {
     "user.lookup": _user_lookup,
+    "brain.cancel": _brain_cancel,
+    "workflow.cancel": _workflow_cancel,
 }
 
 
@@ -156,6 +179,68 @@ def guild_entry(name: str, icon: str | None, members: int | None) -> str:
 
 def user_entry(name: str, *, now: float | None = None) -> str:
     return json.dumps({"name": name, "at": time.time() if now is None else now})
+
+
+# --- running work ------------------------------------------------------------------
+RUN_KINDS = ("chat", "automatic", "voice", "workflow")
+# Plain words; a brain call's are brain_runs', a workflow's workflow_policy's,
+# and "asking" is both's.
+RUN_STATES = ("waiting_slot", "loading_files", "waiting_workspace", "running", "asking", "posting",
+              "planning", "awaiting_approval", "verifying", "done", "partial", "failed", "cancelled",
+              "interrupted")
+RUN_TEXT_MAX = {"request": 200, "status": 200}
+
+
+def _text_id(value) -> str:
+    return "" if value is None else str(value)
+
+
+def run_entry(*, id: str, kind: str, guild, channel, user, request: str, started: float, state: str,
+              status: str = "", turns: int = 0, tokens: int = 0) -> str:
+    """One field of the `runs` hash. Ids are text ("" for none), as
+    everywhere between the two processes."""
+    return json.dumps({
+        "id": id, "kind": kind, "guild": _text_id(guild), "channel": _text_id(channel),
+        "user": _text_id(user), "request": str(request)[:RUN_TEXT_MAX["request"]],
+        "started": started, "state": state, "status": str(status)[:RUN_TEXT_MAX["status"]],
+        "turns": turns, "tokens": tokens,
+    })
+
+
+def parse_run(text) -> dict | None:
+    """A `runs` field for the dashboard, or None for anything of the wrong
+    shape. Long text is cut."""
+    entry = load(text)
+    if entry is None:
+        return None
+    run_id = entry.get("id")
+    if not isinstance(run_id, str) or not (_COMMAND_ID_RE.fullmatch(run_id)
+                                           or _WORKFLOW_ID_RE.fullmatch(run_id)):
+        return None
+    if entry.get("kind") not in RUN_KINDS or entry.get("state") not in RUN_STATES:
+        return None
+    out = {"id": run_id, "kind": entry["kind"], "state": entry["state"]}
+    for name in ("guild", "channel", "user"):
+        value = entry.get(name)
+        if not isinstance(value, str) or (value and not (value.isascii() and value.isdigit()
+                                                         and len(value) <= 25)):
+            return None
+        out[name] = value
+    for name, limit in RUN_TEXT_MAX.items():
+        value = entry.get(name)
+        if not isinstance(value, str):
+            return None
+        out[name] = value[:limit]
+    started = entry.get("started")
+    if not isinstance(started, (int, float)) or isinstance(started, bool) or not math.isfinite(started):
+        return None
+    out["started"] = started
+    for name in ("turns", "tokens"):
+        value = entry.get(name)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return None
+        out[name] = value
+    return out
 
 
 def _whole_number(text: str) -> int:
