@@ -446,3 +446,8 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 .page-title .avatar { vertical-align: middle; margin-right: 0.25rem; }
 .setting-long { grid-template-columns: minmax(0, 1fr); }
 .setting-long .setting-control { align-items: flex-start; justify-content: flex-start; }
+
+/* Requests */
+.request-who { flex: 1 1 16rem; min-width: 0; }
+.request-who p { margin: 0; }
+.request-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }

@@ -645,9 +645,11 @@ def _per_server(name: str) -> bool:
 
 
 async def save_guild(request: Request, guild_id: int, name: str, text: str, *,
-                     expected: str | None) -> Saved:
+                     expected: str | None, entry: dict | None = None) -> Saved:
     """A server's own value, typed by an operator. `expected` is the override
-    the form was drawn with, None when the server used the global value."""
+    the form was drawn with, None when the server used the global value.
+    `entry` (audit.record's arguments) replaces the "settings.override" audit
+    entry, as in `save`."""
     if not _per_server(name):
         return Saved(False, NOT_PER_SERVER)
     try:
@@ -661,8 +663,9 @@ async def save_guild(request: Request, guild_id: int, name: str, text: str, *,
         return Saved(True, value=value)
     saved = await _write_guild(guild_id, name, value, expected)
     if saved.ok:
-        await audit.record(request, "settings.override", target=name, old=expected or "", new=value,
-                           guild=str(guild_id))
+        await audit.record(request, **(entry or {"action": "settings.override", "target": name,
+                                                 "old": expected or "", "new": value,
+                                                 "guild": str(guild_id)}))
     return saved
 
 

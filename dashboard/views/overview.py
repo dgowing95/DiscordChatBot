@@ -15,12 +15,14 @@ import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
+from redis.exceptions import ResponseError
 
-from classes import admin_protocol, settings_registry as registry
+from classes import admin_protocol, feature_requests, settings_registry as registry
 
 from dashboard import chat_store, config, redis_store, settings_store
 from dashboard.app import render
 from dashboard.auth import User, require
+from dashboard.views.requests_page import open_requests
 
 router = APIRouter()
 
@@ -196,6 +198,19 @@ def _warnings(core: dict | None, stored, rows: list, servers: dict) -> list:
     return warnings
 
 
+async def _request_warning() -> list:
+    try:
+        waiting = len(await open_requests())
+    except ResponseError:
+        return [_warning("requests", "The feature requests cannot be read.", href="/requests",
+                         link="Look at Requests")]
+    if not waiting:
+        return []
+    return [_warning("requests", f"{_count(waiting, 'feature request')} "
+                                 f"{'is' if waiting == 1 else 'are'} waiting for an answer.",
+                     level="info", href="/requests", link="Answer on Requests")]
+
+
 # --- recent changes ----------------------------------------------------------------
 def _value(name: str, text: str) -> str:
     setting = registry.get(name)
@@ -255,6 +270,10 @@ def _what(entry: dict) -> str:
         field = chat_store.BY_NAME.get(target)
         what = field.label.lower() if field else _cut(target)
         return f"changed the {what}: " + (f"to {_cut(new)}" if new else "back to the default")
+    if action in ("requests.approve", "requests.refuse"):
+        feature = feature_requests.FEATURES.get(target)
+        verb = "approved" if action == "requests.approve" else "refused"
+        return f"{verb} the request for {feature.label if feature else _cut(target)}"
     note = f" ({_cut(entry['detail'])})" if entry.get("detail") else ""
     if action == "blocked.add":
         return f"blocked user {user}{note}"
@@ -303,7 +322,7 @@ async def _overview(request: Request) -> dict:
         "live": live,
         "never": never,
         "silent": bot.get("text") or "The bot has not reported in. Changes are saved and apply when it is back.",
-        "warnings": _warnings(core, stored, settings_store.rows(stored), servers),
+        "warnings": _warnings(core, stored, settings_store.rows(stored), servers) + await _request_warning(),
         "changes": await _changes(servers),
     }
 

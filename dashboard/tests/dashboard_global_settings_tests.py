@@ -342,9 +342,11 @@ def test_a_chart_number_the_registry_refuses(client, redis):
 
 def test_no_template_of_these_pages_turns_escaping_off():
     folder = pathlib.Path(__file__).resolve().parents[1] / "templates"
-    names = ["overview.html", "settings.html", "settings_import.html", "blocked.html"]
+    names = ["overview.html", "settings.html", "settings_import.html", "blocked.html",
+             "requests.html"]
     paths = [folder / name for name in names]
-    for pattern in ("overview_*.html", "setting_*.html", "chart_changes.html", "blocked_*.html"):
+    for pattern in ("overview_*.html", "setting_*.html", "chart_changes.html", "blocked_*.html",
+                    "requests_*.html"):
         paths += (folder / "partials").glob(pattern)
     for path in paths:
         text = path.read_text(encoding="utf-8")
@@ -373,12 +375,12 @@ def test_every_post_form_carries_the_csrf_field():
             if 'method="get"' in form:
                 continue
             found += 1
-            macro = "drawn_with()" in form
+            macro = "drawn_with(" in form
             if macro:
-                body = re.search(r"macro drawn_with\(\).*?endmacro", text, re.DOTALL).group(0)
+                body = re.search(r"macro drawn_with\(.*?endmacro", text, re.DOTALL).group(0)
                 assert 'name="csrf"' in body, path.name
             assert macro or 'name="csrf"' in form, f"{path.name}: {form[:200]}"
-    assert found == 15
+    assert found == 18
 
 
 # --- confirming applies only what was shown ----------------------------------------
