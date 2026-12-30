@@ -386,7 +386,10 @@ async def import_settings(request: Request, user: User = Depends(require("settin
             return await _preview(request, stored, data, plan, status_code=422,
                                   error=UNBLOCK_NEEDS_CONFIRM)
     report = await store.import_(request, data, expected)
-    context = {"report": report, "applied": [_labelled(name) for name in report.applied],
+    new = {name: text for name, _, text in plan.changes}
+    # With the value: a switch's label alone ("Content guard on") reads as its state.
+    context = {"report": report,
+               "applied": [f"{_labelled(name)}: {_value(name, new.get(name))}" for name in report.applied],
                "failed": [(_labelled(name), why) for name, why in report.failed]}
     if not report.failed:
         return _import_page(request, **context)
@@ -457,9 +460,13 @@ async def chart_changes(request: Request, user: User = Depends(require("settings
     failed = [(name, saved) for name, saved in results if not saved.ok]
     if not failed:
         return RedirectResponse("/settings", status_code=303)
+    # The rest was written: say so, or the page shows only what was not.
+    done = ", ".join(_labelled(name) for name, saved in results if saved.ok)
+    notices = [("notice-info", f"{'Applied' if action == 'apply' else 'Kept'}: {done}.")] if done else []
     return _page(request, await _load(user),
                  status_code=409 if any(saved.conflict for _, saved in failed) else 422,
-                 notices=[("notice-error", f"{_labelled(name)}: {saved.error}") for name, saved in failed])
+                 notices=notices + [("notice-error", f"{_labelled(name)}: {saved.error}")
+                                    for name, saved in failed])
 
 
 # --- one row ------------------------------------------------------------------------

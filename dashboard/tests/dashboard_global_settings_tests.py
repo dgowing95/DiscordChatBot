@@ -373,6 +373,7 @@ def test_a_confirmed_import_applies_only_what_the_preview_showed(client, started
     assert actions(started) == ["settings.import"]
     assert "Blocked users: Someone else changed this" in reply.text
     assert "Model turns per call: Someone else changed this" in reply.text
+    assert "Queue workers: 3" in reply.text     # what was written, with its value
     # The preview is drawn again, with what would change now.
     assert "Apply these changes" in reply.text and f"had_{BLOCKED}" in reply.text
     assert "Unblocks:" in reply.text and THREE in reply.text
@@ -388,6 +389,7 @@ def test_all_on_the_panel_means_all_the_panel_showed(client, started):
     assert values(started)["BRAIN_TIMEOUT"] == "900"
     assert values(started)[BLOCKED] == f"{ONE},{TWO}"
     assert "Blocked users: Someone else changed this" in reply.text
+    assert "Applied: " in reply.text        # what was written is said too
     assert 'name="names" value="BLOCKED_USER_IDS"' in reply.text
 
 
