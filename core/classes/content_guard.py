@@ -46,8 +46,9 @@ Environment variables:
 
 import logging
 import asyncio
-import os
 import time
+
+from classes import runtime_settings
 
 logger = logging.getLogger(__name__)
 
@@ -66,13 +67,15 @@ def _debug_log(*args):
         logger.debug(' '.join(str(a) for a in args))
 
 
-def _debug_enabled() -> bool:
-    return os.environ.get("CONTENT_GUARD_DEBUG", "").strip().lower() in (
+def _debug_enabled(env=None) -> bool:
+    env = runtime_settings.env() if env is None else env
+    return env.get("CONTENT_GUARD_DEBUG", "").strip().lower() in (
         "1", "true", "yes", "on")
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
+def _env_float(name: str, default: float, env=None) -> float:
+    env = runtime_settings.env() if env is None else env
+    raw = env.get(name, "").strip()
     if not raw:
         return default
     try:
@@ -124,8 +127,8 @@ def _cache_lookup(text: str) -> bool | None:
     return verdict
 
 
-def _cache_store(text: str, verdict: bool):
-    ttl = _env_float("CONTENT_GUARD_CACHE_TTL_SECONDS", 600.0)
+def _cache_store(text: str, verdict: bool, env=None):
+    ttl = _env_float("CONTENT_GUARD_CACHE_TTL_SECONDS", 600.0, env)
     if ttl <= 0:
         return
     if len(_verdict_cache) > 1000:  # crude bound: drop everything
@@ -134,8 +137,8 @@ def _cache_store(text: str, verdict: bool):
     _verdict_cache[text] = (verdict, now + ttl)
 
 
-def _retry_delay(attempt: int) -> float:
-    base = _env_float("CONTENT_GUARD_RETRY_BACKOFF", 2.0)
+def _retry_delay(attempt: int, env=None) -> float:
+    base = _env_float("CONTENT_GUARD_RETRY_BACKOFF", 2.0, env)
     return base * (2 ** attempt)
 
 
@@ -162,7 +165,7 @@ async def _post_moderation(base_url: str, api_key: str, payload: dict):
         return None
 
 
-async def moderate_with_openai(text: str) -> bool:
+async def moderate_with_openai(text: str, env=None) -> bool:
     """Call the OpenAI Moderations endpoint for a search query / URL.
 
     Returns True (allow) if no unsafe category is detected, or if the
@@ -172,14 +175,15 @@ async def moderate_with_openai(text: str) -> bool:
     if cached is not None:
         return cached
 
-    base_url = os.environ.get("CONTENT_GUARD_BASE_URL", _DEFAULT_BASE_URL).rstrip("/")
-    api_key = os.environ.get("CONTENT_GUARD_API_KEY", "")
+    env = runtime_settings.env() if env is None else env
+    base_url = env.get("CONTENT_GUARD_BASE_URL", _DEFAULT_BASE_URL).rstrip("/")
+    api_key = env.get("CONTENT_GUARD_API_KEY", "")
 
     if not api_key:
         logger.warning("Content guard: CONTENT_GUARD_API_KEY is not set; failing open.")
         return True
 
-    model = os.environ.get("CONTENT_GUARD_MODEL", "").strip()
+    model = env.get("CONTENT_GUARD_MODEL", "").strip()
     _debug_log(
         f"moderating request (host={base_url}, model={model or 'server default'}): "
         f"{text[:200]!r}"
@@ -188,7 +192,7 @@ async def moderate_with_openai(text: str) -> bool:
     if model:
         payload["model"] = model
 
-    max_retries = int(_env_float("CONTENT_GUARD_MAX_RETRIES", 2.0))
+    max_retries = int(_env_float("CONTENT_GUARD_MAX_RETRIES", 2.0, env))
 
     attempt = 0
     while True:
@@ -245,8 +249,9 @@ def _retry_from_headers(headers) -> float | None:
         return None  # an HTTP-date Retry-After; use computed backoff
 
 
-def guard_disabled() -> bool:
-    value = os.environ.get("CONTENT_GUARD_ENABLED", "1").strip().lower()
+def guard_disabled(env=None) -> bool:
+    env = runtime_settings.env() if env is None else env
+    value = env.get("CONTENT_GUARD_ENABLED", "1").strip().lower()
     return value in ("0", "false", "no", "off")
 
 

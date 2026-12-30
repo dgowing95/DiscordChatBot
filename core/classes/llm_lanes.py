@@ -29,9 +29,10 @@ Rules (all unit-tested in llm_lanes_tests.py):
 import asyncio
 import contextlib
 import contextvars
-import os
 import time
 from collections import deque
+
+from classes import runtime_settings
 
 CHAT, BRAIN, SUBAGENT, BACKGROUND = "chat", "brain", "subagent", "background"
 PRIORITY = (CHAT, BRAIN, SUBAGENT, BACKGROUND)
@@ -160,7 +161,7 @@ def _env_int(name: str, env):
 def resolve_slots(props_slots: int | None, env=None) -> tuple[int, str]:
     """A self-hosted server's slot count and where it came from: its /props
     total_slots, else LLM_SLOTS (>= 1), else 1."""
-    env = os.environ if env is None else env
+    env = runtime_settings.env() if env is None else env
     if props_slots and props_slots >= 1:
         return props_slots, "props"
     value = _env_int("LLM_SLOTS", env)
@@ -172,7 +173,7 @@ def resolve_slots(props_slots: int | None, env=None) -> tuple[int, str]:
 def chat_reserved(env=None) -> int:
     """Slots kept for chat (LLM_CHAT_RESERVED, default 1; Lanes clamps it to
     the slot count)."""
-    env = os.environ if env is None else env
+    env = runtime_settings.env() if env is None else env
     value = _env_int("LLM_CHAT_RESERVED", env)
     return value if value is not None and value >= 0 else DEFAULT_CHAT_RESERVED
 

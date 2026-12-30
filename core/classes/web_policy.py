@@ -24,10 +24,11 @@ resolver), so a redirect or a DNS answer that changes cannot get round it.
 import hashlib
 import ipaddress
 import math
-import os
 import re
 from collections import namedtuple
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from classes import runtime_settings
 
 # Sent by the plain fetch. A desktop Chrome, because many sites turn away or
 # strip a page for an unknown agent (the old "dis-ai-bot" got bot-blocked
@@ -49,30 +50,32 @@ STEAM_APP = "steam_app"
 Route = namedtuple("Route", "kind ident url")
 
 
-def _positive(name, default, cast=int):
+def _positive(name, default, cast=int, env=None):
+    env = runtime_settings.env() if env is None else env
     try:
-        value = cast(str(os.environ.get(name, "")).strip())
+        value = cast(str(env.get(name, "")).strip())
     except ValueError:
         return default
     return value if value > 0 and math.isfinite(value) else default
 
 
-def settings() -> dict:
+def settings(env=None) -> dict:
     """Every WEB_* / BROWSER_* setting core reads, parsed. Read on each call
     (a few env lookups), like the other policy modules, so tests can
     monkeypatch them."""
-    browser_timeout = _positive("BROWSER_TIMEOUT", 30.0, float)
-    browser_settle = _positive("BROWSER_SETTLE_SECONDS", 5.0, float)
+    env = runtime_settings.env() if env is None else env
+    browser_timeout = _positive("BROWSER_TIMEOUT", 30.0, float, env)
+    browser_settle = _positive("BROWSER_SETTLE_SECONDS", 5.0, float, env)
     return {
-        "timeout": _positive("WEB_FETCH_TIMEOUT", 15.0, float),
-        "max_bytes": _positive("WEB_FETCH_MAX_BYTES", 5_000_000),
-        "part_chars": _positive("WEB_FETCH_PART_CHARS", 10_000),
-        "max_chars": _positive("WEB_FETCH_MAX_CHARS", 200_000),
-        "page_ttl": _positive("WEB_CACHE_TTL_SECONDS", 6 * 3600),
-        "video_ttl": _positive("WEB_CACHE_VIDEO_TTL_SECONDS", 30 * 24 * 3600),
-        "failure_ttl": _positive("WEB_CACHE_FAILURE_TTL_SECONDS", 300),
-        "browser_url": (os.environ.get("BROWSER_URL") or "").strip().rstrip("/"),
-        "browser_min_chars": _positive("BROWSER_MIN_CHARS", 400),
+        "timeout": _positive("WEB_FETCH_TIMEOUT", 15.0, float, env),
+        "max_bytes": _positive("WEB_FETCH_MAX_BYTES", 5_000_000, int, env),
+        "part_chars": _positive("WEB_FETCH_PART_CHARS", 10_000, int, env),
+        "max_chars": _positive("WEB_FETCH_MAX_CHARS", 200_000, int, env),
+        "page_ttl": _positive("WEB_CACHE_TTL_SECONDS", 6 * 3600, int, env),
+        "video_ttl": _positive("WEB_CACHE_VIDEO_TTL_SECONDS", 30 * 24 * 3600, int, env),
+        "failure_ttl": _positive("WEB_CACHE_FAILURE_TTL_SECONDS", 300, int, env),
+        "browser_url": (env.get("BROWSER_URL") or "").strip().rstrip("/"),
+        "browser_min_chars": _positive("BROWSER_MIN_CHARS", 400, int, env),
         # How long core waits on one render: the service's own budget for it
         # (the same configmap values), plus room for the queue and the reply.
         "browser_wait": browser_timeout + browser_settle + 15,

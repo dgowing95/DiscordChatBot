@@ -3,8 +3,9 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, available_timezones
 import difflib
 import functools
-import os
 import re
+
+from classes import runtime_settings
 
 UTC = timezone.utc
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
@@ -39,28 +40,31 @@ def resolve_timezone(text):
     raise ValueError(f"Unknown timezone {str(text).strip()!r}; use an IANA name like Europe/London or America/New_York.{hint}")
 
 
-def server_timezone():
+def server_timezone(env=None):
     """AUTOMATIONS_TIMEZONE (default Europe/London), validated: the zone
     schedules default to, naive event times are read in, and the model's
     "Current datetime" is given in. They must agree, so all read it here."""
-    return resolve_timezone(os.getenv("AUTOMATIONS_TIMEZONE", "Europe/London"))
+    env = runtime_settings.env() if env is None else env
+    return resolve_timezone(env.get("AUTOMATIONS_TIMEZONE", "Europe/London"))
 
 
-def settings():
-    def number(name, default, minimum=0):
-        value = int(os.getenv(name, str(default)))
+def settings(env=None):
+    env = runtime_settings.env() if env is None else env
+
+    def number(name, default, env, minimum=0):
+        value = int(env.get(name, str(default)))
         if value < minimum:
             raise ValueError(f"{name} must be at least {minimum}")
         return value
-    tz = server_timezone()
+    tz = server_timezone(env)
     return {
-        "enabled": os.getenv("AUTOMATIONS_ENABLED", "1").lower() not in ("0", "false", "off"),
+        "enabled": env.get("AUTOMATIONS_ENABLED", "1").lower() not in ("0", "false", "off"),
         "timezone": tz,
-        "min_hours": number("SCHEDULE_MIN_INTERVAL_HOURS", 4, 1),
-        "schedule_limit": number("SCHEDULE_MAX_PER_GUILD", 1),
-        "followup_limit": number("FOLLOWUP_MAX_PER_GUILD", 3),
-        "rule_limit": number("RULE_MAX_PER_GUILD", 4),
-        "cooldown": number("RULE_COOLDOWN_SECONDS", 60),
+        "min_hours": number("SCHEDULE_MIN_INTERVAL_HOURS", 4, env, 1),
+        "schedule_limit": number("SCHEDULE_MAX_PER_GUILD", 1, env),
+        "followup_limit": number("FOLLOWUP_MAX_PER_GUILD", 3, env),
+        "rule_limit": number("RULE_MAX_PER_GUILD", 4, env),
+        "cooldown": number("RULE_COOLDOWN_SECONDS", 60, env),
     }
 
 

@@ -17,9 +17,9 @@ this instance becomes INTERRUPTED (classes/workflows.py posts the note).
 """
 import asyncio
 import json
-import os
 import time
 
+from classes import runtime_settings
 from classes import workflow_policy as wp
 from classes.redis_client import text_client
 
@@ -39,9 +39,10 @@ def _active(guild) -> str:
 LIVE = f"{PREFIX}:live"
 
 
-def instance(env=os.environ) -> str:
+def instance(env=None) -> str:
     """Which bot owns a workflow: two bots on one Redis never interrupt each
     other's (the same label the workspaces use)."""
+    env = runtime_settings.env() if env is None else env
     return (env.get("WORKSPACE_INSTANCE") or "dcb-dev").strip() or "dcb-dev"
 
 

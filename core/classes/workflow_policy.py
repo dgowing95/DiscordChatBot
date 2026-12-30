@@ -16,9 +16,10 @@ anything bigger, and running out stops it cleanly with what exists
 (PARTIAL), never "try again".
 """
 import math
-import os
 import re
 from dataclasses import dataclass, field
+
+from classes import runtime_settings
 
 # --- settings ----------------------------------------------------------------
 
@@ -112,47 +113,55 @@ def _env_flag(name: str, default: bool, env) -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-def enabled(env=os.environ) -> bool:
+def enabled(env=None) -> bool:
     """WORKFLOW_ENABLED (default on): off removes start_workflow and /task."""
+    env = runtime_settings.env() if env is None else env
     return _env_flag("WORKFLOW_ENABLED", True, env)
 
 
-def ask_timeout(env=os.environ) -> int:
+def ask_timeout(env=None) -> int:
     """Seconds a question in the thread waits for an answer
     (WORKFLOW_ASK_TIMEOUT, default 300)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_ASK_TIMEOUT", DEFAULT_ASK_TIMEOUT_SECONDS, env)
 
 
-def plan_approval_seconds(env=os.environ) -> int:
+def plan_approval_seconds(env=None) -> int:
     """Seconds the plan waits for Approve before it is cancelled
     (WORKFLOW_PLAN_APPROVAL_SECONDS, default 900)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_PLAN_APPROVAL_SECONDS", DEFAULT_PLAN_APPROVAL_SECONDS, env)
 
 
-def plan_revisions(env=os.environ) -> int:
+def plan_revisions(env=None) -> int:
     """Edits a plan may get before it must be approved or cancelled
     (WORKFLOW_PLAN_REVISIONS, default 3)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_PLAN_REVISIONS", DEFAULT_PLAN_REVISIONS, env)
 
 
-def max_steps(env=os.environ) -> int:
+def max_steps(env=None) -> int:
     """Steps one plan may have (WORKFLOW_MAX_STEPS, default 8)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_MAX_STEPS", DEFAULT_MAX_STEPS, env)
 
 
-def timeout(env=os.environ) -> int:
+def timeout(env=None) -> int:
     """Wall-clock seconds one workflow may take (WORKFLOW_TIMEOUT, 1 h)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_TIMEOUT", DEFAULT_TIMEOUT_SECONDS, env)
 
 
-def max_turns(env=os.environ) -> int:
+def max_turns(env=None) -> int:
     """Model turns across every agent of one workflow (WORKFLOW_MAX_TURNS,
     default 300)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_MAX_TURNS", DEFAULT_MAX_TURNS, env)
 
 
-def turn_reserve(env=os.environ) -> int:
+def turn_reserve(env=None) -> int:
     """The turns helpers leave for the check and the final report."""
+    env = runtime_settings.env() if env is None else env
     return min(TURN_RESERVE, max_turns(env) // 5)
 
 
@@ -179,13 +188,15 @@ def helper_wrap_up(turns: int, seconds: float) -> WrapUp:
     return WrapUp(at, after, seconds)
 
 
-def token_reserve(env=os.environ) -> int:
+def token_reserve(env=None) -> int:
     """The tokens helpers leave for the check and the final report."""
+    env = runtime_settings.env() if env is None else env
     return min(TOKEN_RESERVE, max_tokens(env) // 5)
 
 
-def cost_reserve(env=os.environ) -> float:
+def cost_reserve(env=None) -> float:
     """The dollars helpers leave for the check and the final report: a fifth."""
+    env = runtime_settings.env() if env is None else env
     return max_cost(env) / 5
 
 
@@ -201,9 +212,10 @@ def run_share(left: float, sharing: int, waiting: int) -> float:
     return (left - kept) / sharing
 
 
-def max_cost(env=os.environ) -> float:
+def max_cost(env=None) -> float:
     """Dollars one workflow may cost, every agent together, as the provider
     reports them (WORKFLOW_MAX_COST) [0.50]. 0 is off; nonsense is the default."""
+    env = runtime_settings.env() if env is None else env
     try:
         value = float(env.get("WORKFLOW_MAX_COST", "") or DEFAULT_MAX_COST)
     except ValueError:
@@ -211,43 +223,50 @@ def max_cost(env=os.environ) -> float:
     return value if math.isfinite(value) and value >= 0 else DEFAULT_MAX_COST
 
 
-def max_tokens(env=os.environ) -> int:
+def max_tokens(env=None) -> int:
     """Tokens, in and out, across every agent of one workflow
     (WORKFLOW_MAX_TOKENS) [4,000,000]. 0 is off."""
+    env = runtime_settings.env() if env is None else env
     return _env_count("WORKFLOW_MAX_TOKENS", DEFAULT_MAX_TOKENS, env)
 
 
-def max_per_guild(env=os.environ) -> int:
+def max_per_guild(env=None) -> int:
     """Workflows running at once in one server (WORKFLOW_MAX_PER_GUILD,
     default 1)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("WORKFLOW_MAX_PER_GUILD", DEFAULT_MAX_PER_GUILD, env)
 
 
-def subagent_max_output_tokens(env=os.environ) -> int:
+def subagent_max_output_tokens(env=None) -> int:
     """Output tokens, thinking included, one helper's model call may make
     (SUBAGENT_MAX_OUTPUT_TOKENS) [32000]. 0 is off."""
+    env = runtime_settings.env() if env is None else env
     return _env_count("SUBAGENT_MAX_OUTPUT_TOKENS", DEFAULT_SUBAGENT_MAX_OUTPUT_TOKENS, env)
 
 
-def researcher_effort(env=os.environ) -> str:
+def researcher_effort(env=None) -> str:
     """A research step's reasoning effort (SUBAGENT_RESEARCHER_REASONING_EFFORT)
     [low]. Other helpers use SUBAGENT_REASONING_EFFORT."""
+    env = runtime_settings.env() if env is None else env
     return (env.get("SUBAGENT_RESEARCHER_REASONING_EFFORT") or "").strip() or DEFAULT_RESEARCHER_EFFORT
 
 
-def subagent_max_turns(env=os.environ) -> int:
+def subagent_max_turns(env=None) -> int:
     """Model turns one subagent may take (SUBAGENT_MAX_TURNS, default 100)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("SUBAGENT_MAX_TURNS", DEFAULT_SUBAGENT_MAX_TURNS, env)
 
 
-def subagent_max_concurrent(env=os.environ) -> int:
+def subagent_max_concurrent(env=None) -> int:
     """Researchers running at once (SUBAGENT_MAX_CONCURRENT, default 2)."""
+    env = runtime_settings.env() if env is None else env
     return _env_int("SUBAGENT_MAX_CONCURRENT", DEFAULT_SUBAGENT_MAX_CONCURRENT, env)
 
 
-def dev_inject(env=os.environ) -> bool:
+def dev_inject(env=None) -> bool:
     """WORKFLOW_DEV_INJECT (local testing and E2E, never in the chart):
     "!workflow <request>" starts one (main.workflow_dev_inject)."""
+    env = runtime_settings.env() if env is None else env
     return _env_flag("WORKFLOW_DEV_INJECT", False, env)
 
 

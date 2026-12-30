@@ -20,25 +20,28 @@ The rules worth knowing before changing them:
     none of its cached prompt; this one keeps its start fixed and grows,
     then rebases (see VoiceHistory).
 """
-import os
 import re
 import unicodedata
+
+from classes import runtime_settings
 
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
 
 
-def _env_flag(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
+def _env_flag(name: str, default: bool, env=None) -> bool:
+    env = runtime_settings.env() if env is None else env
+    raw = env.get(name)
     if raw is None or not raw.strip():
         return default
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
-def _env_number(name: str, default, minimum, cast=int):
+def _env_number(name: str, default, minimum, cast=int, env=None):
+    env = runtime_settings.env() if env is None else env
     try:
-        value = cast(str(os.environ.get(name)).strip())
+        value = cast(str(env.get(name)).strip())
     except (TypeError, ValueError):
         return default
     if value != value or value < minimum:  # NaN or too small
@@ -46,21 +49,22 @@ def _env_number(name: str, default, minimum, cast=int):
     return value
 
 
-def settings() -> dict:
+def settings(env=None) -> dict:
     """The VOICE_* settings, read on every call (cheap; tests patch env)."""
+    env = runtime_settings.env() if env is None else env
     return {
-        "enabled": _env_flag("VOICE_ENABLED", False),
-        "bridge_url": (os.environ.get("VOICE_BRIDGE_URL") or "ws://voice:8765").strip(),
-        "bridge_token": (os.environ.get("VOICE_BRIDGE_TOKEN") or "").strip(),
-        "speech_url": (os.environ.get("SPEECH_URL") or "http://speech:8000").strip(),
-        "idle_leave_seconds": _env_number("VOICE_IDLE_LEAVE_SECONDS", 30, 1),
-        "history_limit": _env_number("VOICE_HISTORY_LIMIT", 10, 1),
-        "history_refresh": _env_number("VOICE_HISTORY_REFRESH", 10, 1),
-        "followup_seconds": _env_number("VOICE_FOLLOWUP_SECONDS", 8, 0, float),
-        "thinking": _env_flag("VOICE_THINKING", False),
-        "default_voice": (os.environ.get("VOICE_DEFAULT_VOICE") or "af_heart").strip(),
-        "prefill_min_seconds": _env_number("VOICE_PREFILL_MIN_SECONDS", 5, 0, float),
-        "dev_inject": _env_flag("VOICE_DEV_INJECT", False),
+        "enabled": _env_flag("VOICE_ENABLED", False, env),
+        "bridge_url": (env.get("VOICE_BRIDGE_URL") or "ws://voice:8765").strip(),
+        "bridge_token": (env.get("VOICE_BRIDGE_TOKEN") or "").strip(),
+        "speech_url": (env.get("SPEECH_URL") or "http://speech:8000").strip(),
+        "idle_leave_seconds": _env_number("VOICE_IDLE_LEAVE_SECONDS", 30, 1, int, env),
+        "history_limit": _env_number("VOICE_HISTORY_LIMIT", 10, 1, int, env),
+        "history_refresh": _env_number("VOICE_HISTORY_REFRESH", 10, 1, int, env),
+        "followup_seconds": _env_number("VOICE_FOLLOWUP_SECONDS", 8, 0, float, env),
+        "thinking": _env_flag("VOICE_THINKING", False, env),
+        "default_voice": (env.get("VOICE_DEFAULT_VOICE") or "af_heart").strip(),
+        "prefill_min_seconds": _env_number("VOICE_PREFILL_MIN_SECONDS", 5, 0, float, env),
+        "dev_inject": _env_flag("VOICE_DEV_INJECT", False, env),
     }
 
 

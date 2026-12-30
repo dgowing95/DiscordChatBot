@@ -46,9 +46,10 @@ moves forward.
 
 import logging
 import math
-import os
 from collections import OrderedDict
 from dataclasses import dataclass
+
+from classes import runtime_settings
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,9 @@ REASON_TOKEN_BUDGET = "token_budget"
 REASON_STALE = "stale_trigger"
 
 
-def _env_positive_int(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip()
+def _env_positive_int(name: str, default: int, env=None) -> int:
+    env = runtime_settings.env() if env is None else env
+    raw = env.get(name, "").strip()
     if not raw:
         return default
     try:
@@ -100,9 +102,10 @@ def _env_positive_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
-def history_mode() -> str:
+def history_mode(env=None) -> str:
     """MSG_HISTORY_MODE: `sliding` (default) or `anchored`."""
-    raw = os.environ.get("MSG_HISTORY_MODE", "").strip().lower()
+    env = runtime_settings.env() if env is None else env
+    raw = env.get("MSG_HISTORY_MODE", "").strip().lower()
     if not raw:
         return SLIDING
     if raw not in MODES:
@@ -111,20 +114,20 @@ def history_mode() -> str:
     return raw
 
 
-def history_limit() -> int:
+def history_limit(env=None) -> int:
     """MSG_HISTORY_LIMIT: messages in a (refreshed) window, trigger included."""
-    return _env_positive_int("MSG_HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT)
+    return _env_positive_int("MSG_HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT, env)
 
 
-def refresh_messages() -> int:
+def refresh_messages(env=None) -> int:
     """MSG_HISTORY_REFRESH_MESSAGES: new channel messages (bot replies
     included) since the last refresh that trigger the next one."""
-    return _env_positive_int("MSG_HISTORY_REFRESH_MESSAGES", DEFAULT_REFRESH_MESSAGES)
+    return _env_positive_int("MSG_HISTORY_REFRESH_MESSAGES", DEFAULT_REFRESH_MESSAGES, env)
 
 
-def reserve_tokens() -> int:
+def reserve_tokens(env=None) -> int:
     """MSG_HISTORY_RESERVE_TOKENS: per-slot tokens kept free for non-history use."""
-    return _env_positive_int("MSG_HISTORY_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS)
+    return _env_positive_int("MSG_HISTORY_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS, env)
 
 
 def max_window(limit: int, refresh_every: int) -> int:

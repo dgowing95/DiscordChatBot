@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from classes import image_prompt, image_review
+from classes import image_prompt, image_review, runtime_settings
 from classes.metrics import observe_image_generation
 
 logger = logging.getLogger(__name__)
@@ -57,19 +57,21 @@ def too_many_images_text(cap: int = MAX_IMAGE_CALLS, scope: str = "reply") -> st
             "to try again if they want.")
 
 
-def image_generation_enabled() -> bool:
+def image_generation_enabled(env=None) -> bool:
     """True when the generate_image tool should be offered to the LLM.
 
     Controlled by IMAGE_GEN_ENABLED (set from the helm chart's
     diffusion.enabled, or .env locally); defaults to enabled for local dev.
     """
-    raw = os.environ.get("IMAGE_GEN_ENABLED", "1")
+    env = runtime_settings.env() if env is None else env
+    raw = env.get("IMAGE_GEN_ENABLED", "1")
     return raw.strip().lower() not in {"", "0", "false", "no", "off"}
 
 
-def diffusion_base_url() -> str:
+def diffusion_base_url(env=None) -> str:
     """Base URL of the diffusion service (no trailing slash)."""
-    return os.environ.get("DIFFUSION_URL", "http://diffusion:8000").rstrip("/")
+    env = runtime_settings.env() if env is None else env
+    return env.get("DIFFUSION_URL", "http://diffusion:8000").rstrip("/")
 
 
 # ---------------------- what the service can do ----------------------

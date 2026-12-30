@@ -32,9 +32,9 @@ Environment variables:
 """
 import json
 import logging
-import os
 import re
 
+from classes import runtime_settings
 from classes.llm_roles import side_job_config
 from classes.response_filter import strip_thinking
 from classes.side_llm import SideLLM
@@ -95,9 +95,10 @@ _FILLER = frozenset({"a", "an", "the", "of", "and", "or", "with", "in", "on",
 _NEGATING = ("no ", "not ", "without ", "never ")
 
 
-def rewrite_enabled() -> bool:
+def rewrite_enabled(env=None) -> bool:
     """True when a request should be rewritten before it reaches the service."""
-    raw = os.environ.get("IMAGE_PROMPT_REWRITE_ENABLED", "1")
+    env = runtime_settings.env() if env is None else env
+    raw = env.get("IMAGE_PROMPT_REWRITE_ENABLED", "1")
     return raw.strip().lower() not in {"", "0", "false", "no", "off"}
 
 

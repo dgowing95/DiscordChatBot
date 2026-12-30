@@ -19,11 +19,13 @@ Discord itself shows a blocked user "the application did not respond" for an
 interaction left unanswered; that is Discord's message, not the bot's. Slash
 commands cannot be hidden from one user with a bot token.
 
-The list is read from the environment on every check (a short string, so this
-is cheap), which is what lets tests use monkeypatch. Pure: stdlib only.
+The list comes from runtime_settings.env() on every check (the stored list when
+the dashboard has one, else the env var; a short string, so this is cheap), so a
+change applies at once and tests can use monkeypatch. Pure: stdlib only.
 """
 import logging
-import os
+
+from classes import runtime_settings, settings_registry
 
 logger = logging.getLogger(__name__)
 
@@ -35,18 +37,15 @@ class InvalidBlocklist(ValueError):
 def parse(raw: str | None) -> frozenset[int]:
     """Comma- or whitespace-separated Discord ids. A typo raises, never skips:
     a skipped entry would leave someone meant to be blocked unblocked."""
-    ids = set()
-    for part in (raw or "").replace(",", " ").split():
-        # The shape the voice sidecar accepts (5-25 digits), with no leading
-        # zero, which int() would drop and leave too short for it.
-        if not (part.isascii() and part.isdigit() and 5 <= len(part) <= 25 and part[0] != "0"):
-            raise InvalidBlocklist(f"BLOCKED_USER_IDS: {part!r} is not a Discord user id")
-        ids.add(int(part))
-    return frozenset(ids)
+    try:
+        return settings_registry.parse_id_list(raw)
+    except settings_registry.Invalid as exc:
+        raise InvalidBlocklist(f"BLOCKED_USER_IDS: {exc}") from None
 
 
-def blocked_ids() -> frozenset[int]:
-    return parse(os.environ.get("BLOCKED_USER_IDS"))
+def blocked_ids(env=None) -> frozenset[int]:
+    env = runtime_settings.env() if env is None else env
+    return parse(env.get("BLOCKED_USER_IDS"))
 
 
 def check() -> str | None:

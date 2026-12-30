@@ -16,9 +16,10 @@ rank(): skills that worked and were used often come first, and a skill not
 used for a long time sinks. When a server has more than SKILLS_INDEX_MAX the
 rest are found with search_skills.
 """
-import os
 import posixpath
 import re
+
+from classes import runtime_settings
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 DESCRIPTION_CHARS = 200
@@ -52,8 +53,8 @@ def _int(env, name: str, default: int, minimum: int) -> int:
 
 
 def settings(env=None) -> dict:
-    """The SKILLS_* settings. env None = the process environment."""
-    env = os.environ if env is None else env
+    """The SKILLS_* settings. env None = the current server's (runtime_settings)."""
+    env = runtime_settings.env() if env is None else env
     return {
         "enabled": _flag(env.get("SKILLS_ENABLED"), True),
         "max_per_guild": _int(env, "SKILLS_MAX_PER_GUILD", DEFAULT_MAX_PER_GUILD, 0),
