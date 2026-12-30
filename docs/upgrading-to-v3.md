@@ -277,6 +277,21 @@ With `llm.engine: strata`, the render now fails when `persona.apiKey`, `brain.ap
 (the job's own `llmHost`, or for the last three `brain.llmHost`). Such a key would replace Strata's own
 key for that job, and Strata refuses any other key. Remove the key, or set the host it is for.
 
+### After v3.13: the Redis address follows the release name
+
+`redisHost` used to default to `dchatbot-redis-service.dchatbot.svc.cluster.local`, whatever the
+release was called. It now defaults to the release's own Redis,
+`<release>-redis-service.<namespace>.svc.cluster.local`.
+
+- A release named `dchatbot` in the namespace `dchatbot` is not affected: the address is the same.
+- **Any other release that relied on the old default** was using the `dchatbot` release's Redis and
+  would start on its own, empty one (no settings, memories or skills). To keep the data, set the
+  old address before upgrading:
+
+  ```yaml
+  redisHost: dchatbot-redis-service.dchatbot.svc.cluster.local
+  ```
+
 ## Secret key names
 
 If you bring your own Secret (`existingSecret`), rename its keys:

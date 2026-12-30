@@ -926,7 +926,7 @@ with the reason. Defaults are in brackets.
 ## Releasing
 
 - Every push to `main` runs `auto-tag.yaml`, which bumps the highest `vMAJOR.MINOR` tag by one minor and
-  pushes it. That tag push starts `release.yaml` (tests -> five images -> chart -> GitHub release); its
+  pushes it. That tag push starts `release.yaml` (tests -> six images -> chart -> GitHub release); its
   `workflow_dispatch` trigger is only for re-running a release against an existing tag. Dependabot's
   auto-merged PRs are releases like any other.
 - **A new major version** is set by `.github/release-major` (one number; the rule is
@@ -1011,10 +1011,13 @@ curl -sS -X POST "$TEST_WEBHOOK_URL" \
 
 ### End-to-end CI (and Dependabot auto-merge)
 
-`.github/workflows/e2e.yaml` runs on every PR touching `core/`, `speechservice/`, `voicesidecar/`,
-`diffusionservice/` or `e2e/`. It starts the PR's bot from source (`e2e/start_stack.sh`) against a real
-LLM and its own CPU image service, and talks to it through a webhook in a private test server
-(`e2e/run_checks.py`). It checks structure (a reply arrived, a fact is in Redis, a PNG was attached),
+`.github/workflows/e2e.yaml` runs on every PR touching `core/`, `dashboard/`, `speechservice/`,
+`voicesidecar/`, `diffusionservice/` or `e2e/`. It starts the PR's bot from source (`e2e/start_stack.sh`)
+against a real LLM and its own CPU image service, and talks to it through a webhook in a private test
+server (`e2e/run_checks.py`). The stack runs the dashboard too, with core's `DASHBOARD_ENABLED=1` and
+the dev login, and one check saves a setting through it and waits for core to load it. So every E2E
+check runs with stored settings ON: the dashboard-off path production runs by default is covered by
+the unit tests only. It checks structure (a reply arrived, a fact is in Redis, a PNG was attached),
 never wording. `e2e/README.md` lists every check; a failure shows in the step summary and the logs are
 in the `e2e-logs` artifact.
 
@@ -1043,7 +1046,7 @@ in the `e2e-logs` artifact.
 - **Auto-merge** (`dependabot-auto-merge.yaml`) approves a Dependabot PR and sets it to merge once the
   required checks pass. It is an **allowlist**: patch/minor, ecosystem pip or docker, directory `/core`,
   `/speechservice` or `/voicesidecar`, and ungrouped or the `core-minor` group. Everything else waits for
-  a person (majors, `github_actions`, npm, `/diffusionservice`, `/`, and the `openai` / `huggingface` /
+  a person (majors, `github_actions`, npm, `/diffusionservice`, `/dashboard`, `/`, and the `openai` / `huggingface` /
   `speech` / `voice` groups). A new ecosystem, directory or group stays manual until added there. Only
   Dependabot's own pushes are approved. When `fetch-metadata` reports no update type (single-package
   PRs), it is read from the title, plain numeric versions only, else the PR stays manual.

@@ -59,11 +59,11 @@ def merge(*layers: dict) -> dict:
 
 
 def dashboard(**over) -> dict:
-    """A valid set of values with the dashboard on, `over` replacing keys of
-    the dashboard block."""
+    """A valid set of values with the dashboard on (which needs a Redis
+    password), `over` replacing keys of the dashboard block."""
     block = {"enabled": True, "baseUrl": "https://bot-admin.example.com", "admins": [ADMIN],
              "discord": {"clientId": ADMIN, "clientSecret": "client-secret-for-check"}}
-    return {"dashboard": merge(block, over)}
+    return {"dashboard": merge(block, over), "redis": {"password": REDIS_PASSWORD}}
 
 
 def helm(values: dict | None = None, release: str = "dchatbot", namespace: str = "dchatbot"):
@@ -179,6 +179,11 @@ RENDER_CHECKS = {
     "an admin id with a leading zero": (dashboard(admins=["0123456"]), "is not a Discord user id"),
     "no idle minutes": (dashboard(session={"idleMinutes": 0}), "dashboard.session.idleMinutes must be a positive"),
     "no session hours": (dashboard(session={"maxHours": 0}), "dashboard.session.maxHours must be a positive"),
+    "every IPv4 address a trusted proxy": (dashboard(trustedProxies="0.0.0.0/0"), "trusts every address"),
+    "every IPv6 address a trusted proxy": (dashboard(trustedProxies=["10.0.0.0/8", "::/0"]), "trusts every address"),
+    "a /0 among other proxies": (dashboard(trustedProxies="10.0.0.0/8, 10.1.2.3/0"), "trusts every address"),
+    "the dashboard with an open Redis": (merge(dashboard(), {"redis": {"password": ""}}),
+                                         "dashboard.enabled needs a Redis password"),
     "no client id": (dashboard(discord={"clientId": ""}), "dashboard.discord.clientId is empty"),
     "an unquoted client id": (dashboard(discord={"clientId": int(ADMIN)}), "dashboard.discord.clientId: quote the id"),
     "no client secret": (dashboard(discord={"clientSecret": ""}),
@@ -194,6 +199,7 @@ ACCEPTED = {
     "http on 127.0.0.1": dashboard(baseUrl="http://127.0.0.1"),
     "a port and a final slash": dashboard(baseUrl="https://bot-admin.example.com:8443/"),
     "a client secret of your own": dashboard(discord={"clientSecret": ""}, existingSecret="my-secret"),
+    "an open Redis, waived": merge(dashboard(), {"redis": {"password": "", "allowNoPassword": True}}),
 }
 
 
@@ -238,7 +244,7 @@ def check_dashboard_and_core_agree():
 
 
 def check_redis_password():
-    text = render(merge(dashboard(), {"redis": {"password": REDIS_PASSWORD}}))
+    text = render(dashboard())
     docs = documents(text)
     holders = [name for (_, name), doc in docs.items() if REDIS_PASSWORD in doc]
     assert holders == ["dchatbot-redis-secret"], f"the password is written in: {holders}"
@@ -249,6 +255,15 @@ def check_redis_password():
         assert "REDIS_PASSWORD" in env, f"{part} does not get REDIS_PASSWORD"
 
 
+def check_redis_existing_secret():
+    docs = documents(render(merge(dashboard(), {"redis": {"password": "", "existingSecret": "my-redis"}})))
+    assert ("Secret", "dchatbot-redis-secret") not in docs, "the chart rendered a Redis Secret of its own"
+    for part in ("redis", "core", "dashboard"):
+        doc = docs[("Deployment", f"dchatbot-{part}-deployment")]
+        assert re.search(r"name: my-redis\s*\n\s*key: REDIS_PASSWORD", doc), f"{part} does not read my-redis"
+    assert '"--requirepass"' in docs[("Deployment", "dchatbot-redis-deployment")], "no --requirepass"
+
+
 def check_redis_policy():
     docs = documents(render(dashboard()))
     doc = docs.get(("NetworkPolicy", "dchatbot-redis-policy"))
@@ -257,6 +272,62 @@ def check_redis_policy():
     assert sorted(allowed) == ["dchatbot-core", "dchatbot-dashboard", "dchatbot-redis"], allowed
     off = documents(render(merge(dashboard(), {"redis": {"networkPolicy": {"enabled": False}}})))
     assert ("NetworkPolicy", "dchatbot-redis-policy") not in off, "redis.networkPolicy.enabled false was ignored"
+
+
+def check_redis_policy_extra_from():
+    entry = {"podSelector": {"matchLabels": {"app": "another-tool"}}}
+    doc = documents(render(merge(dashboard(), {"redis": {"networkPolicy": {"extraFrom": [entry]}}})))[
+        ("NetworkPolicy", "dchatbot-redis-policy")]
+    allowed = re.findall(r"app: (\S+)", doc.split("ports:")[0])
+    assert allowed[-3:] == ["dchatbot-core", "dchatbot-dashboard", "another-tool"], allowed
+
+
+def check_trusted_proxies():
+    for given, expected in (("", ""), ("10.0.0.0/8,10.1.0.0/16", "10.0.0.0/8,10.1.0.0/16"),
+                            (["10.0.0.0/8", "10.1.0.0/16"], "10.0.0.0/8,10.1.0.0/16"), ([], "")):
+        doc = documents(render(dashboard(trustedProxies=given)))[("Deployment", "dchatbot-dashboard-deployment")]
+        found = pod_env(doc)["DASHBOARD_TRUSTED_PROXIES"]
+        assert found == expected, f"{given!r} became {found!r}"
+
+
+def check_tmp_is_limited():
+    doc = documents(render(dashboard()))[("Deployment", "dchatbot-dashboard-deployment")]
+    assert re.search(r"emptyDir:\s*\n\s*sizeLimit: 64Mi", doc), "the dashboard's /tmp has no sizeLimit"
+
+
+def check_large_numbers_are_digits():
+    # Through a values file: --set gives an int64, which would hide the bug
+    large = {
+        "history": {"reserveTokens": 1500000},
+        "brain": {"timeout": 2000000, "workspace": {"snapshotMaxBytes": 60000000}},
+        "skills": {"maxBytes": 2000000},
+        "workflows": {"maxTokens": 5000000},
+    }
+    data = config_map(render(large))
+    expected = {"MSG_HISTORY_RESERVE_TOKENS": "1500000", "BRAIN_TIMEOUT": "2000000",
+                "SKILLS_MAX_BYTES": "2000000", "WORKFLOW_MAX_TOKENS": "5000000",
+                "WORKSPACE_SNAPSHOT_MAX_BYTES": "60000000"}
+    found = {name: data.get(name) for name in expected}
+    assert found == expected, found
+    bad = unaccepted(data)
+    assert not bad, "\n".join(bad)
+    seed = config_map(render({"diffusion": {"seed": 1234567890}}))["IMAGE_SEED"]
+    assert seed == "1234567890", seed
+
+
+def check_other_values_are_unchanged():
+    data = config_map(render({
+        "doubleReply": {"chance": 0.25},
+        "history": {"reserveTokens": "1500000"},
+        "brain": {"workspace": {"snapshotMaxBytes": "50MB", "memoryLimit": "4g", "cpuLimit": 0.5}},
+    }))
+    expected = {"DOUBLE_REPLY_CHANCE": "0.25", "MSG_HISTORY_RESERVE_TOKENS": "1500000",
+                "WORKSPACE_SNAPSHOT_MAX_BYTES": "50MB", "WORKSPACE_MEMORY_LIMIT": "4g",
+                "WORKSPACE_CPU_LIMIT": "0.5"}
+    found = {name: data.get(name) for name in expected}
+    assert found == expected, found
+    bytes_ = config_map(render({"brain": {"workspace": {"memoryLimit": 4294967296}}}))["WORKSPACE_MEMORY_LIMIT"]
+    assert bytes_ == "4294967296", bytes_
 
 
 def main() -> int:
@@ -270,7 +341,13 @@ def main() -> int:
         ("the dashboard pod has only its own environment", check_dashboard_env),
         ("core and the dashboard use the same Redis and instance", check_dashboard_and_core_agree),
         ("the Redis password reaches the three pods through a Secret", check_redis_password),
+        ("a Redis Secret of your own is used instead", check_redis_existing_secret),
         ("only core and the dashboard may reach Redis", check_redis_policy),
+        ("redis.networkPolicy.extraFrom adds to who may reach Redis", check_redis_policy_extra_from),
+        ("trusted proxies may be a string or a list", check_trusted_proxies),
+        ("the dashboard's /tmp has a size limit", check_tmp_is_limited),
+        ("large numbers from a values file are plain digits", check_large_numbers_are_digits),
+        ("fractions and strings come through unchanged", check_other_values_are_unchanged),
     ]
     failed = []
     for name, check in checks:

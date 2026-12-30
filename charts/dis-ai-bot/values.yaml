@@ -27,16 +27,25 @@ existingSecret: ""
 # The Redis core and the dashboard use. Empty = this release's own,
 # <release>-redis-service.<namespace>.svc.cluster.local
 redisHost: ""
-# The chart's Redis pod. A password is optional; after changing it, restart the
-# redis, core and dashboard deployments together.
+# The chart's Redis pod. A password is required with dashboard.enabled and
+# recommended always; after changing it, restart the redis, core and dashboard
+# deployments together.
 redis:
-  password: ""             # optional; recommended when the dashboard is public
+  password: ""             # required with the dashboard on, recommended always
   existingSecret: ""       # key REDIS_PASSWORD
+  # true runs the dashboard with an open Redis: whoever reaches it, the brain's
+  # workspace containers included, can change the bot's settings. Only for a
+  # Redis protected some other way (e.g. one outside the chart). An outside
+  # Redis that HAS a password still needs it above, not this.
+  allowNoPassword: false
   # Lets only core and the dashboard reach the Redis pod. Rendered only with
   # dashboard.enabled, and does nothing unless the cluster's network plugin
   # enforces NetworkPolicy.
   networkPolicy:
     enabled: true
+    # Who else may reach it (a list of NetworkPolicy "from" entries), e.g.
+    # another release or a tool that uses this Redis.
+    extraFrom: []
 # The admin dashboard: a web page for the bot's settings, behind a Discord
 # login. With it on, the settings marked "managed in the dashboard" below are
 # stored in Redis and changed there; the values here are only starting values.
@@ -80,7 +89,8 @@ dashboard:
     #      - bot-admin.example.com
   # Addresses (CIDRs) of the proxies whose X-Forwarded-* headers are trusted:
   # the ingress controller's pods. Empty = none are trusted, and login limits
-  # cannot tell visitors apart.
+  # cannot tell visitors apart. A string (comma-separated) or a list; a /0 is
+  # refused.
   trustedProxies: ""
   networkPolicy:
     enabled: true

@@ -32,7 +32,7 @@ data:
   LLM_MODEL: {{ .Values.llm.model | quote }}
   # Slots: used only when the server's /props does not report them.
   LLM_SLOTS: {{ include "dcb.llmSlots" . | quote }}
-  LLM_CHAT_RESERVED: {{ .Values.llm.chatReserved | toString | quote }}
+  LLM_CHAT_RESERVED: {{ include "dcb.number" .Values.llm.chatReserved | quote }}
   # The persona's LLM: empty model/host fall back to the bot's own (LLM_*);
   # its key lives in secret.yaml.
   {{- if .Values.persona.model }}
@@ -42,67 +42,67 @@ data:
   PERSONA_LLM_HOST: {{ .Values.persona.llmHost | quote }}
   {{- end }}
   PERSONA_REASONING_EFFORT: {{ .Values.persona.reasoningEffort | quote }}
-  PERSONA_MAX_TURNS: {{ .Values.persona.maxTurns | toString | quote }}
-  PERSONA_CALL_TIMEOUT_SECONDS: {{ .Values.persona.callTimeout | toString | quote }}
-  MSG_HISTORY_LIMIT: {{ .Values.history.limit | toString | quote }}
+  PERSONA_MAX_TURNS: {{ include "dcb.number" .Values.persona.maxTurns | quote }}
+  PERSONA_CALL_TIMEOUT_SECONDS: {{ include "dcb.number" .Values.persona.callTimeout | quote }}
+  MSG_HISTORY_LIMIT: {{ include "dcb.number" .Values.history.limit | quote }}
   MSG_HISTORY_MODE: {{ .Values.history.mode | quote }}
-  MSG_HISTORY_REFRESH_MESSAGES: {{ .Values.history.refreshMessages | toString | quote }}
-  MSG_HISTORY_RESERVE_TOKENS: {{ .Values.history.reserveTokens | toString | quote }}
+  MSG_HISTORY_REFRESH_MESSAGES: {{ include "dcb.number" .Values.history.refreshMessages | quote }}
+  MSG_HISTORY_RESERVE_TOKENS: {{ include "dcb.number" .Values.history.reserveTokens | quote }}
   SHOW_THINKING: {{ .Values.showThinking | quote }}
   WHATS_NEW_ENABLED: {{ .Values.whatsNew.enabled | quote }}
-  DOUBLE_REPLY_CHANCE: {{ .Values.doubleReply.chance | toString | quote }}
-  DOUBLE_REPLY_COOLDOWN_REPLIES: {{ .Values.doubleReply.cooldownReplies | toString | quote }}
+  DOUBLE_REPLY_CHANCE: {{ include "dcb.number" .Values.doubleReply.chance | quote }}
+  DOUBLE_REPLY_COOLDOWN_REPLIES: {{ include "dcb.number" .Values.doubleReply.cooldownReplies | quote }}
   # Queue concurrency: worker task count + bounded queue size (see core/main.py)
-  QUEUE_WORKERS: {{ .Values.queue.workers | toString | quote }}
-  QUEUE_MAX_SIZE: {{ .Values.queue.maxSize | toString | quote }}
+  QUEUE_WORKERS: {{ include "dcb.number" .Values.queue.workers | quote }}
+  QUEUE_MAX_SIZE: {{ include "dcb.number" .Values.queue.maxSize | quote }}
   AUTOMATIONS_ENABLED: {{ .Values.automations.enabled | quote }}
   AUTOMATIONS_TIMEZONE: {{ .Values.automations.timezone | quote }}
-  SCHEDULE_MIN_INTERVAL_HOURS: {{ .Values.schedules.minIntervalHours | toString | quote }}
-  SCHEDULE_MAX_PER_GUILD: {{ .Values.schedules.maxPerGuild | toString | quote }}
-  RULE_MAX_PER_GUILD: {{ .Values.rules.maxPerGuild | toString | quote }}
-  RULE_COOLDOWN_SECONDS: {{ .Values.rules.cooldownSeconds | toString | quote }}
-  FOLLOWUP_MAX_PER_GUILD: {{ .Values.followups.maxPerGuild | toString | quote }}
+  SCHEDULE_MIN_INTERVAL_HOURS: {{ include "dcb.number" .Values.schedules.minIntervalHours | quote }}
+  SCHEDULE_MAX_PER_GUILD: {{ include "dcb.number" .Values.schedules.maxPerGuild | quote }}
+  RULE_MAX_PER_GUILD: {{ include "dcb.number" .Values.rules.maxPerGuild | quote }}
+  RULE_COOLDOWN_SECONDS: {{ include "dcb.number" .Values.rules.cooldownSeconds | quote }}
+  FOLLOWUP_MAX_PER_GUILD: {{ include "dcb.number" .Values.followups.maxPerGuild | quote }}
   EVENTS_ENABLED: {{ .Values.events.enabled | quote }}
   # Voice calls: core, the voice sidecar (same pod) and the speech pod all
   # read these
   VOICE_ENABLED: {{ .Values.voice.enabled | quote }}
   {{- if .Values.voice.enabled }}
   VOICE_BRIDGE_URL: {{ printf "ws://127.0.0.1:%v" .Values.voice.bridgePort | quote }}
-  VOICE_BRIDGE_PORT: {{ .Values.voice.bridgePort | toString | quote }}
+  VOICE_BRIDGE_PORT: {{ include "dcb.number" .Values.voice.bridgePort | quote }}
   SPEECH_URL: {{ if .Values.voice.speechUrl }}{{ .Values.voice.speechUrl }}{{ else }}http://{{ .Release.Name }}-speech-service.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.voice.speechPort }}{{ end }}
-  VOICE_IDLE_LEAVE_SECONDS: {{ .Values.voice.idleLeaveSeconds | toString | quote }}
-  VOICE_HISTORY_LIMIT: {{ .Values.voice.historyLimit | toString | quote }}
-  VOICE_HISTORY_REFRESH: {{ .Values.voice.historyRefresh | toString | quote }}
-  VOICE_FOLLOWUP_SECONDS: {{ .Values.voice.followupSeconds | toString | quote }}
+  VOICE_IDLE_LEAVE_SECONDS: {{ include "dcb.number" .Values.voice.idleLeaveSeconds | quote }}
+  VOICE_HISTORY_LIMIT: {{ include "dcb.number" .Values.voice.historyLimit | quote }}
+  VOICE_HISTORY_REFRESH: {{ include "dcb.number" .Values.voice.historyRefresh | quote }}
+  VOICE_FOLLOWUP_SECONDS: {{ include "dcb.number" .Values.voice.followupSeconds | quote }}
   VOICE_THINKING: {{ .Values.voice.thinking | quote }}
   VOICE_DEFAULT_VOICE: {{ .Values.voice.defaultVoice | quote }}
-  VOICE_SILENCE_MS: {{ .Values.voice.silenceMs | toString | quote }}
-  VOICE_PREFILL_MIN_SECONDS: {{ .Values.voice.prefillMinSeconds | toString | quote }}
+  VOICE_SILENCE_MS: {{ include "dcb.number" .Values.voice.silenceMs | quote }}
+  VOICE_PREFILL_MIN_SECONDS: {{ include "dcb.number" .Values.voice.prefillMinSeconds | quote }}
   STT_MODEL: {{ .Values.voice.sttModel | quote }}
-  STT_THREADS: {{ .Values.voice.sttThreads | toString | quote }}
-  STT_CONCURRENCY: {{ .Values.voice.sttConcurrency | toString | quote }}
-  TTS_THREADS: {{ .Values.voice.ttsThreads | toString | quote }}
-  TTS_CONCURRENCY: {{ .Values.voice.ttsConcurrency | toString | quote }}
-  SPEECH_QUEUE_SIZE: {{ .Values.voice.queueSize | toString | quote }}
+  STT_THREADS: {{ include "dcb.number" .Values.voice.sttThreads | quote }}
+  STT_CONCURRENCY: {{ include "dcb.number" .Values.voice.sttConcurrency | quote }}
+  TTS_THREADS: {{ include "dcb.number" .Values.voice.ttsThreads | quote }}
+  TTS_CONCURRENCY: {{ include "dcb.number" .Values.voice.ttsConcurrency | quote }}
+  SPEECH_QUEUE_SIZE: {{ include "dcb.number" .Values.voice.queueSize | quote }}
   {{- end }}
   # Reading links (fetch_url, in core). BROWSER_URL is the browser service:
   # browser.url, else the in-cluster one when browser.enabled, else none (no
   # fallback). The browser pod and core both read BROWSER_TIMEOUT/SETTLE.
-  WEB_FETCH_PART_CHARS: {{ .Values.webFetch.partChars | int64 | toString | quote }}
-  WEB_FETCH_MAX_CHARS: {{ .Values.webFetch.maxChars | int64 | toString | quote }}
-  WEB_FETCH_MAX_BYTES: {{ .Values.webFetch.maxBytes | int64 | toString | quote }}
-  WEB_FETCH_TIMEOUT: {{ .Values.webFetch.timeout | int64 | toString | quote }}
-  WEB_CACHE_TTL_SECONDS: {{ .Values.webFetch.cacheTtlSeconds | int64 | toString | quote }}
-  WEB_CACHE_VIDEO_TTL_SECONDS: {{ .Values.webFetch.videoCacheTtlSeconds | int64 | toString | quote }}
-  WEB_CACHE_FAILURE_TTL_SECONDS: {{ .Values.webFetch.failureCacheTtlSeconds | int64 | toString | quote }}
-  BROWSER_MIN_CHARS: {{ .Values.webFetch.browserMinChars | int64 | toString | quote }}
+  WEB_FETCH_PART_CHARS: {{ include "dcb.number" .Values.webFetch.partChars | quote }}
+  WEB_FETCH_MAX_CHARS: {{ include "dcb.number" .Values.webFetch.maxChars | quote }}
+  WEB_FETCH_MAX_BYTES: {{ include "dcb.number" .Values.webFetch.maxBytes | quote }}
+  WEB_FETCH_TIMEOUT: {{ include "dcb.number" .Values.webFetch.timeout | quote }}
+  WEB_CACHE_TTL_SECONDS: {{ include "dcb.number" .Values.webFetch.cacheTtlSeconds | quote }}
+  WEB_CACHE_VIDEO_TTL_SECONDS: {{ include "dcb.number" .Values.webFetch.videoCacheTtlSeconds | quote }}
+  WEB_CACHE_FAILURE_TTL_SECONDS: {{ include "dcb.number" .Values.webFetch.failureCacheTtlSeconds | quote }}
+  BROWSER_MIN_CHARS: {{ include "dcb.number" .Values.webFetch.browserMinChars | quote }}
   # web_search's brief: a CORE-side LLM call. Unset model/host fall back to
   # the bot's own LLM_MODEL/LLM_HOST; the key lives in secret.yaml.
   RESEARCH_BRIEF_ENABLED: {{ .Values.research.enabled | quote }}
-  RESEARCH_PAGES: {{ .Values.research.pages | toString | quote }}
-  RESEARCH_PAGE_CHARS: {{ .Values.research.pageChars | int64 | toString | quote }}
-  RESEARCH_FETCH_TIMEOUT: {{ .Values.research.fetchTimeout | toString | quote }}
-  RESEARCH_TIMEOUT: {{ .Values.research.timeout | toString | quote }}
+  RESEARCH_PAGES: {{ include "dcb.number" .Values.research.pages | quote }}
+  RESEARCH_PAGE_CHARS: {{ include "dcb.number" .Values.research.pageChars | quote }}
+  RESEARCH_FETCH_TIMEOUT: {{ include "dcb.number" .Values.research.fetchTimeout | quote }}
+  RESEARCH_TIMEOUT: {{ include "dcb.number" .Values.research.timeout | quote }}
   {{- if .Values.research.model }}
   RESEARCH_MODEL: {{ .Values.research.model }}
   {{- end }}
@@ -110,34 +110,34 @@ data:
   RESEARCH_LLM_HOST: {{ .Values.research.llmHost }}
   {{- end }}
   BROWSER_URL: {{ if .Values.browser.url }}{{ .Values.browser.url | quote }}{{ else if .Values.browser.enabled }}{{ printf "http://%s-browser-service.%s.svc.cluster.local:%v" .Release.Name .Release.Namespace .Values.browser.port | quote }}{{ else }}""{{ end }}
-  BROWSER_CONCURRENCY: {{ .Values.browser.concurrency | toString | quote }}
-  BROWSER_QUEUE_SIZE: {{ .Values.browser.queueSize | toString | quote }}
-  BROWSER_TIMEOUT: {{ .Values.browser.timeout | toString | quote }}
-  BROWSER_SETTLE_SECONDS: {{ .Values.browser.settleSeconds | toString | quote }}
+  BROWSER_CONCURRENCY: {{ include "dcb.number" .Values.browser.concurrency | quote }}
+  BROWSER_QUEUE_SIZE: {{ include "dcb.number" .Values.browser.queueSize | quote }}
+  BROWSER_TIMEOUT: {{ include "dcb.number" .Values.browser.timeout | quote }}
+  BROWSER_SETTLE_SECONDS: {{ include "dcb.number" .Values.browser.settleSeconds | quote }}
   # Image generation (diffusion): core only registers the generate_image tool
   # when IMAGE_GEN_ENABLED is true; the diffusion pod reads the IMAGE_* settings
   DIFFUSION_URL: {{ if .Values.diffusion.url }}{{ .Values.diffusion.url }}{{ else }}http://{{ .Release.Name }}-diffusion-service.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.diffusion.port }}{{ end }}
   IMAGE_GEN_ENABLED: {{ .Values.diffusion.enabled | quote }}
   IMAGE_MODEL: {{ .Values.diffusion.model }}
-  IMAGE_STEPS: {{ .Values.diffusion.steps | toString | quote }}
-  IMAGE_WIDTH: {{ .Values.diffusion.width | toString | quote }}
-  IMAGE_HEIGHT: {{ .Values.diffusion.height | toString | quote }}
+  IMAGE_STEPS: {{ include "dcb.number" .Values.diffusion.steps | quote }}
+  IMAGE_WIDTH: {{ include "dcb.number" .Values.diffusion.width | quote }}
+  IMAGE_HEIGHT: {{ include "dcb.number" .Values.diffusion.height | quote }}
   IMAGE_OFFLOAD: {{ .Values.diffusion.offload }}
   IMAGE_QUANTIZE: {{ .Values.diffusion.quantize | default "none" | quote }}
-  IMAGE_QUEUE_SIZE: {{ .Values.diffusion.queueSize | toString | quote }}
+  IMAGE_QUEUE_SIZE: {{ include "dcb.number" .Values.diffusion.queueSize | quote }}
   IMAGE_LONG_PROMPT: {{ .Values.diffusion.longPrompt | quote }}
   IMAGE_NEGATIVE_PROMPT: {{ .Values.diffusion.negativePrompt | quote }}
   {{- if .Values.diffusion.guidance }}
-  IMAGE_GUIDANCE: {{ .Values.diffusion.guidance | toString | quote }}
+  IMAGE_GUIDANCE: {{ include "dcb.number" .Values.diffusion.guidance | quote }}
   {{- end }}
   {{- if .Values.diffusion.seed }}
-  IMAGE_SEED: {{ .Values.diffusion.seed | toString | quote }}
+  IMAGE_SEED: {{ include "dcb.number" .Values.diffusion.seed | quote }}
   {{- end }}
   # Prompt rewriter: a CORE-side LLM call (not the diffusion pod) that turns a
   # request into an SDXL prompt + negative prompt. Unset model/host fall back
   # to the bot's own LLM_MODEL/LLM_HOST; the key lives in secret.yaml.
   IMAGE_PROMPT_REWRITE_ENABLED: {{ .Values.diffusion.promptRewrite.enabled | quote }}
-  IMAGE_PROMPT_TIMEOUT: {{ .Values.diffusion.promptRewrite.timeout | toString | quote }}
+  IMAGE_PROMPT_TIMEOUT: {{ include "dcb.number" .Values.diffusion.promptRewrite.timeout | quote }}
   {{- if .Values.diffusion.promptRewrite.model }}
   IMAGE_PROMPT_MODEL: {{ .Values.diffusion.promptRewrite.model }}
   {{- end }}
@@ -148,8 +148,8 @@ data:
   # posted (what it shows; what is missing, which earns a retry). Unset
   # model/host fall back to the bot's own; the key lives in secret.yaml.
   IMAGE_REVIEW_ENABLED: {{ .Values.diffusion.review.enabled | quote }}
-  IMAGE_REVIEW_RETRIES: {{ .Values.diffusion.review.retries | toString | quote }}
-  IMAGE_REVIEW_TIMEOUT: {{ .Values.diffusion.review.timeout | toString | quote }}
+  IMAGE_REVIEW_RETRIES: {{ include "dcb.number" .Values.diffusion.review.retries | quote }}
+  IMAGE_REVIEW_TIMEOUT: {{ include "dcb.number" .Values.diffusion.review.timeout | quote }}
   {{- if .Values.diffusion.review.model }}
   IMAGE_REVIEW_MODEL: {{ .Values.diffusion.review.model }}
   {{- end }}
@@ -159,15 +159,15 @@ data:
   # Tier 3 workflows and their helpers (subagents). Empty subagent
   # model/host fall back to the brain's; the key lives in secret.yaml.
   WORKFLOW_ENABLED: {{ .Values.workflows.enabled | quote }}
-  WORKFLOW_ASK_TIMEOUT: {{ .Values.workflows.askTimeout | toString | quote }}
-  WORKFLOW_PLAN_APPROVAL_SECONDS: {{ .Values.workflows.planApprovalSeconds | toString | quote }}
-  WORKFLOW_PLAN_REVISIONS: {{ .Values.workflows.planRevisions | toString | quote }}
-  WORKFLOW_MAX_STEPS: {{ .Values.workflows.maxSteps | toString | quote }}
-  WORKFLOW_TIMEOUT: {{ .Values.workflows.timeout | toString | quote }}
-  WORKFLOW_MAX_TURNS: {{ .Values.workflows.maxTurns | toString | quote }}
-  WORKFLOW_MAX_TOKENS: {{ .Values.workflows.maxTokens | int64 | toString | quote }}
-  WORKFLOW_MAX_COST: {{ .Values.workflows.maxCost | toString | quote }}
-  WORKFLOW_MAX_PER_GUILD: {{ .Values.workflows.maxPerGuild | toString | quote }}
+  WORKFLOW_ASK_TIMEOUT: {{ include "dcb.number" .Values.workflows.askTimeout | quote }}
+  WORKFLOW_PLAN_APPROVAL_SECONDS: {{ include "dcb.number" .Values.workflows.planApprovalSeconds | quote }}
+  WORKFLOW_PLAN_REVISIONS: {{ include "dcb.number" .Values.workflows.planRevisions | quote }}
+  WORKFLOW_MAX_STEPS: {{ include "dcb.number" .Values.workflows.maxSteps | quote }}
+  WORKFLOW_TIMEOUT: {{ include "dcb.number" .Values.workflows.timeout | quote }}
+  WORKFLOW_MAX_TURNS: {{ include "dcb.number" .Values.workflows.maxTurns | quote }}
+  WORKFLOW_MAX_TOKENS: {{ include "dcb.number" .Values.workflows.maxTokens | quote }}
+  WORKFLOW_MAX_COST: {{ include "dcb.number" .Values.workflows.maxCost | quote }}
+  WORKFLOW_MAX_PER_GUILD: {{ include "dcb.number" .Values.workflows.maxPerGuild | quote }}
   {{- if .Values.subagents.model }}
   SUBAGENT_MODEL: {{ .Values.subagents.model | quote }}
   {{- end }}
@@ -178,12 +178,12 @@ data:
   SUBAGENT_REASONING_EFFORT: {{ .Values.subagents.reasoningEffort | quote }}
   {{- end }}
   {{- if .Values.subagents.callTimeout }}
-  SUBAGENT_CALL_TIMEOUT_SECONDS: {{ .Values.subagents.callTimeout | toString | quote }}
+  SUBAGENT_CALL_TIMEOUT_SECONDS: {{ include "dcb.number" .Values.subagents.callTimeout | quote }}
   {{- end }}
-  SUBAGENT_MAX_TURNS: {{ .Values.subagents.maxTurns | toString | quote }}
-  SUBAGENT_MAX_OUTPUT_TOKENS: {{ .Values.subagents.maxOutputTokens | int64 | toString | quote }}
+  SUBAGENT_MAX_TURNS: {{ include "dcb.number" .Values.subagents.maxTurns | quote }}
+  SUBAGENT_MAX_OUTPUT_TOKENS: {{ include "dcb.number" .Values.subagents.maxOutputTokens | quote }}
   SUBAGENT_RESEARCHER_REASONING_EFFORT: {{ .Values.subagents.researcherReasoningEffort | quote }}
-  SUBAGENT_MAX_CONCURRENT: {{ .Values.subagents.maxConcurrent | toString | quote }}
+  SUBAGENT_MAX_CONCURRENT: {{ include "dcb.number" .Values.subagents.maxConcurrent | quote }}
   # The server workspace container runs on the node's Docker daemon, through
   # the socket mounted in core.yaml.
   {{- with .Values.brain.workspace }}
@@ -191,19 +191,19 @@ data:
   # Namespace + release name: the reaper only removes containers with its own
   # label, so two same-named releases in different namespaces must not share it.
   WORKSPACE_INSTANCE: {{ include "dcb.workspaceInstance" $ | quote }}
-  WORKSPACE_IDLE_SECONDS: {{ .idleSeconds | int64 | toString | quote }}
-  WORKSPACE_SNAPSHOT_INTERVAL_SECONDS: {{ .snapshotIntervalSeconds | int64 | toString | quote }}
-  WORKSPACE_MAX_WARM: {{ .maxWarm | int64 | toString | quote }}
-  WORKSPACE_JOB_RETENTION_HOURS: {{ .jobRetentionHours | int64 | toString | quote }}
-  WORKSPACE_PIDS_LIMIT: {{ .pidsLimit | int64 | toString | quote }}
-  WORKSPACE_SNAPSHOT_MAX_BYTES: {{ .snapshotMaxBytes | int64 | toString | quote }}
-  WORKSPACE_SNAPSHOT_TTL_SECONDS: {{ .snapshotTtlSeconds | int64 | toString | quote }}
-  WORKSPACE_SNAPSHOT_TIMEOUT_SECONDS: {{ .snapshotTimeout | int64 | toString | quote }}
-  WORKSPACE_INPUT_MAX_BYTES: {{ .inputMaxBytes | int64 | toString | quote }}
-  WORKSPACE_PREWARM: {{ .prewarm | toString | quote }}
+  WORKSPACE_IDLE_SECONDS: {{ include "dcb.number" .idleSeconds | quote }}
+  WORKSPACE_SNAPSHOT_INTERVAL_SECONDS: {{ include "dcb.number" .snapshotIntervalSeconds | quote }}
+  WORKSPACE_MAX_WARM: {{ include "dcb.number" .maxWarm | quote }}
+  WORKSPACE_JOB_RETENTION_HOURS: {{ include "dcb.number" .jobRetentionHours | quote }}
+  WORKSPACE_PIDS_LIMIT: {{ include "dcb.number" .pidsLimit | quote }}
+  WORKSPACE_SNAPSHOT_MAX_BYTES: {{ include "dcb.number" .snapshotMaxBytes | quote }}
+  WORKSPACE_SNAPSHOT_TTL_SECONDS: {{ include "dcb.number" .snapshotTtlSeconds | quote }}
+  WORKSPACE_SNAPSHOT_TIMEOUT_SECONDS: {{ include "dcb.number" .snapshotTimeout | quote }}
+  WORKSPACE_INPUT_MAX_BYTES: {{ include "dcb.number" .inputMaxBytes | quote }}
+  WORKSPACE_PREWARM: {{ include "dcb.number" .prewarm | quote }}
   {{- /* Compared as text, not with `with`: a numeric 0 would be skipped as
        empty, and core reads 0 as no cap, so it is refused like a typo */}}
-  {{- $cpu := toString .cpuLimit }}
+  {{- $cpu := include "dcb.number" .cpuLimit }}
   {{- if not (has $cpu (list "" "<nil>")) }}
   {{- if or (not (regexMatch "^[0-9]+([.][0-9]+)?$" $cpu)) (regexMatch "^[0.]+$" $cpu) }}
   {{- fail (printf "brain.workspace.cpuLimit must be a number of CPUs greater than 0, like 2 or 0.5, not %q" $cpu) }}
@@ -212,10 +212,11 @@ data:
   {{- end }}
   {{- with .memoryLimit }}
   {{- /* Refused here: core would otherwise run every workspace uncapped over a typo */}}
-  {{- if or (not (regexMatch "^[0-9]+([.][0-9]+)?([bkmgBKMG][bB]?)?$" (toString .))) (regexMatch "^[0.]+[a-zA-Z]*$" (toString .)) }}
-  {{- fail (printf "brain.workspace.memoryLimit must be a size like 4g, 4gb or 512m, not %q" (toString .)) }}
+  {{- $memory := include "dcb.number" . }}
+  {{- if or (not (regexMatch "^[0-9]+([.][0-9]+)?([bkmgBKMG][bB]?)?$" $memory)) (regexMatch "^[0.]+[a-zA-Z]*$" $memory) }}
+  {{- fail (printf "brain.workspace.memoryLimit must be a size like 4g, 4gb or 512m, not %q" $memory) }}
   {{- end }}
-  WORKSPACE_MEMORY_LIMIT: {{ . | toString | quote }}
+  WORKSPACE_MEMORY_LIMIT: {{ $memory | quote }}
   {{- end }}
   {{- end }}
   # The brain's LLM: empty model/host fall back to the bot's own (LLM_*); its
@@ -227,27 +228,27 @@ data:
   BRAIN_LLM_HOST: {{ .Values.brain.llmHost | quote }}
   {{- end }}
   BRAIN_REASONING_EFFORT: {{ .Values.brain.reasoningEffort | quote }}
-  BRAIN_CALL_TIMEOUT_SECONDS: {{ .Values.brain.callTimeout | toString | quote }}
-  BRAIN_MAX_TURNS: {{ .Values.brain.maxTurns | toString | quote }}
-  BRAIN_TIMEOUT: {{ .Values.brain.timeout | toString | quote }}
-  BRAIN_REPEAT_LIMIT: {{ .Values.brain.repeatLimit | toString | quote }}
-  BRAIN_TRIM_KEEP_RECENT: {{ .Values.brain.trimKeepRecent | toString | quote }}
-  BRAIN_ASK_TIMEOUT: {{ .Values.brain.askTimeout | toString | quote }}
-  BRAIN_MAX_CONCURRENT: {{ .Values.brain.maxConcurrent | toString | quote }}
-  BRAIN_QUEUE_WAIT: {{ .Values.brain.queueWait | toString | quote }}
+  BRAIN_CALL_TIMEOUT_SECONDS: {{ include "dcb.number" .Values.brain.callTimeout | quote }}
+  BRAIN_MAX_TURNS: {{ include "dcb.number" .Values.brain.maxTurns | quote }}
+  BRAIN_TIMEOUT: {{ include "dcb.number" .Values.brain.timeout | quote }}
+  BRAIN_REPEAT_LIMIT: {{ include "dcb.number" .Values.brain.repeatLimit | quote }}
+  BRAIN_TRIM_KEEP_RECENT: {{ include "dcb.number" .Values.brain.trimKeepRecent | quote }}
+  BRAIN_ASK_TIMEOUT: {{ include "dcb.number" .Values.brain.askTimeout | quote }}
+  BRAIN_MAX_CONCURRENT: {{ include "dcb.number" .Values.brain.maxConcurrent | quote }}
+  BRAIN_QUEUE_WAIT: {{ include "dcb.number" .Values.brain.queueWait | quote }}
   SKILLS_ENABLED: {{ .Values.skills.enabled | quote }}
-  SKILLS_MAX_PER_GUILD: {{ .Values.skills.maxPerGuild | toString | quote }}
-  SKILLS_MAX_VERSIONS: {{ .Values.skills.maxVersions | toString | quote }}
-  SKILLS_MAX_BYTES: {{ .Values.skills.maxBytes | toString | quote }}
-  SKILLS_MAX_BODY_CHARS: {{ .Values.skills.maxBodyChars | toString | quote }}
-  SKILLS_MAX_FILES: {{ .Values.skills.maxFiles | toString | quote }}
-  SKILLS_INDEX_MAX: {{ .Values.skills.indexMax | toString | quote }}
+  SKILLS_MAX_PER_GUILD: {{ include "dcb.number" .Values.skills.maxPerGuild | quote }}
+  SKILLS_MAX_VERSIONS: {{ include "dcb.number" .Values.skills.maxVersions | quote }}
+  SKILLS_MAX_BYTES: {{ include "dcb.number" .Values.skills.maxBytes | quote }}
+  SKILLS_MAX_BODY_CHARS: {{ include "dcb.number" .Values.skills.maxBodyChars | quote }}
+  SKILLS_MAX_FILES: {{ include "dcb.number" .Values.skills.maxFiles | quote }}
+  SKILLS_INDEX_MAX: {{ include "dcb.number" .Values.skills.indexMax | quote }}
   SKILLS_REFLECTION_ENABLED: {{ .Values.skills.reflection.enabled | quote }}
-  SKILLS_REFLECTION_MIN_TOOL_CALLS: {{ .Values.skills.reflection.minToolCalls | toString | quote }}
+  SKILLS_REFLECTION_MIN_TOOL_CALLS: {{ include "dcb.number" .Values.skills.reflection.minToolCalls | quote }}
   SKILLS_CURATOR_ENABLED: {{ .Values.skills.curator.enabled | quote }}
-  SKILLS_CURATOR_INTERVAL_HOURS: {{ .Values.skills.curator.intervalHours | toString | quote }}
-  SKILLS_CURATOR_MIN_SKILLS: {{ .Values.skills.curator.minSkills | toString | quote }}
-  SKILLS_RETIRE_DAYS: {{ .Values.skills.curator.retireDays | toString | quote }}
+  SKILLS_CURATOR_INTERVAL_HOURS: {{ include "dcb.number" .Values.skills.curator.intervalHours | quote }}
+  SKILLS_CURATOR_MIN_SKILLS: {{ include "dcb.number" .Values.skills.curator.minSkills | quote }}
+  SKILLS_RETIRE_DAYS: {{ include "dcb.number" .Values.skills.curator.retireDays | quote }}
   # Content guard (moderation of web and workspace input); the key lives in
   # secret.yaml.
   CONTENT_GUARD_ENABLED: {{ .Values.contentGuard.enabled | quote }}
@@ -257,10 +258,10 @@ data:
   {{- if .Values.contentGuard.model }}
   CONTENT_GUARD_MODEL: {{ .Values.contentGuard.model | quote }}
   {{- end }}
-  CONTENT_GUARD_MAX_RETRIES: {{ .Values.contentGuard.maxRetries | toString | quote }}
-  CONTENT_GUARD_RETRY_BACKOFF: {{ .Values.contentGuard.retryBackoff | toString | quote }}
-  CONTENT_GUARD_CACHE_TTL_SECONDS: {{ .Values.contentGuard.cacheTtlSeconds | toString | quote }}
+  CONTENT_GUARD_MAX_RETRIES: {{ include "dcb.number" .Values.contentGuard.maxRetries | quote }}
+  CONTENT_GUARD_RETRY_BACKOFF: {{ include "dcb.number" .Values.contentGuard.retryBackoff | quote }}
+  CONTENT_GUARD_CACHE_TTL_SECONDS: {{ include "dcb.number" .Values.contentGuard.cacheTtlSeconds | quote }}
   CONTENT_GUARD_DEBUG: {{ .Values.contentGuard.debug | quote }}
   # Prometheus metrics: core serves /metrics on METRICS_PORT; empty disables
   # the metrics server (helm: metrics.enabled)
-  METRICS_PORT: {{ if .Values.metrics.enabled }}{{ .Values.metrics.port | toString | quote }}{{ else }}""{{ end }}
+  METRICS_PORT: {{ if .Values.metrics.enabled }}{{ include "dcb.number" .Values.metrics.port | quote }}{{ else }}""{{ end }}

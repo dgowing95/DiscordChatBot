@@ -20,7 +20,7 @@ global settings and the blocked users. More pages come with later releases.
 
 ## Before you switch it on
 
-You need three things.
+You need four things.
 
 1. **A Discord application for the login.** In the Discord developer portal, create a new
    application (best a separate one made only for this, not the bot's own: a client secret can do
@@ -32,6 +32,8 @@ You need three things.
    your own proxy. The chart installs no ingress controller and no certificates.
 3. **The Discord user ids of the operators.** In Discord, turn on Developer Mode, right-click a
    user, Copy User ID.
+4. **A password for Redis.** The chart will not install the dashboard without one (see "Redis"
+   below for why). Any long random string: `openssl rand -hex 24`.
 
 ## Switching it on
 
@@ -55,18 +57,20 @@ dashboard:
   trustedProxies: "10.42.0.0/16"              # your ingress controller's pod addresses
 
 redis:
-  password: "..."                             # recommended; see "Redis" below
+  password: "..."                             # required with the dashboard; see "Redis" below
 ```
 
 Then:
 
 1. `helm upgrade` (or let your GitOps tool sync).
-2. **Restart core.** Only its ConfigMap changed, and the pod does not restart by itself:
-   `kubectl rollout restart deploy/<release>-core-deployment -n <namespace>`.
+2. **Restart Redis, then core.** Redis has to start with its new password, and core's pod does
+   not restart by itself for a changed ConfigMap:
+   `kubectl rollout restart deploy/<release>-redis-deployment deploy/<release>-core-deployment -n <namespace>`.
+   The bot is away for a minute. Nothing stored is lost: the password does not touch the data.
 3. Open the address and sign in with Discord.
 
 The chart refuses to render when something is missing or unsafe (no address, an address that is not
-HTTPS, no operators, an id that is not quoted, no client secret), and says which.
+HTTPS, no operators, an id that is not quoted, no client secret, no Redis password), and says which.
 
 To keep the client secret out of your values, make a Secret yourself with the key
 `DASHBOARD_DISCORD_CLIENT_SECRET` and name it in `dashboard.existingSecret`.
@@ -116,7 +120,7 @@ queue, and how busy the brain and the LLM server are. Below that, what needs you
 | The chart's value changed | Open Global settings and choose Apply or Keep mine |
 | A stored value is not valid | Fix it on Global settings; until then the bot uses the chart's value or its default |
 | The content guard is off | Turn it back on unless you meant it: searches, links and pictures are unchecked |
-| Redis has no password | Set `redis.password` (see below) |
+| Redis has no password | Set `redis.password` (see "Redis" below) |
 | The bot is not reporting | Changes are still saved, and apply when it is back |
 
 The last few changes made in the dashboard are listed at the bottom.
@@ -168,12 +172,15 @@ out.
 Redis is where the settings live, so **whoever can write to Redis can change them** without
 signing in to anything.
 
-- **Set a password** (`redis.password`, or `redis.existingSecret` with the key `REDIS_PASSWORD`)
-  for any dashboard reachable from the internet. Core and the dashboard both use it. After
-  changing it, restart Redis, core and the dashboard together.
+- **A password is required with the dashboard on** (`redis.password`, or `redis.existingSecret`
+  with the key `REDIS_PASSWORD`), and worth setting even without it: the same Redis holds the
+  bot's memories, skills and schedules. Core and the dashboard both use it. After changing it,
+  restart Redis, core and the dashboard together. `redis.allowNoPassword: true` installs the
+  dashboard on an open Redis anyway; the Overview then warns for as long as it is open.
 - With the dashboard on, the chart adds a NetworkPolicy that lets only core and the dashboard reach
   the Redis pod (`redis.networkPolicy.enabled`). It does nothing unless your cluster's network
-  plugin enforces NetworkPolicy, and it also cuts off anything else you had pointing at this Redis.
+  plugin enforces NetworkPolicy. Anything else you had pointing at this Redis (another release, a
+  backup job) is cut off until you list it in `redis.networkPolicy.extraFrom`.
 - **The brain's workspaces can reach Redis.** They are not pods: they are containers on the node's
   own Docker network. Checked on a real cluster (2026-12-30, with no NetworkPolicy on Redis): a
   container started the way a workspace is could open a connection to Redis, both at its Service

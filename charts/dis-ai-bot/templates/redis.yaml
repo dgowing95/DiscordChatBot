@@ -72,6 +72,9 @@ spec:
         - podSelector:
             matchLabels:
               app: {{ .Release.Name }}-dashboard
+        {{- with .Values.redis.networkPolicy.extraFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       ports:
         - port: 6379
           protocol: TCP

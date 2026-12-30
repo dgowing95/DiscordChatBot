@@ -90,7 +90,7 @@ These were settled before writing the plan.
 | Memories | Operators may read and delete them. Every read is written to the audit log. |
 | Scout limits | Stay fixed in code. They are not settings and the dashboard does not show them. |
 | Spend limits | No ceiling. An operator may raise a workflow's cost and token limits, or switch them off. |
-| Redis password | Not required. The chart offers one; the dashboard warns when there is none. |
+| Redis password | Required when the dashboard is on, unless waived with `redis.allowNoPassword` (changed 2026-12-30: the check of section 5.4 showed a workspace container can reach Redis). Optional with the dashboard off. The dashboard warns when there is none. |
 | Feature switches | A feature can be switched off for the whole bot or for one server. A server can ask for a feature that is off globally, and an operator must approve it (section 4.7). |
 | Schedules and rules | The dashboard can pause, resume and delete them. It cannot edit them. |
 | Notices in Discord | None. What an operator does in the dashboard posts nothing in the server. |
@@ -512,7 +512,9 @@ edit what the bot reads. Three things follow, and all three are part of the plan
    This is worth fixing whether or not the dashboard is built, and it goes in phase 1.
 2. **Redis can have a password** (`redis.password` / `redis.existingSecret`, read by core and the
    dashboard as `REDIS_PASSWORD`), and a NetworkPolicy lets only core and the dashboard reach it.
-   By decision the password is not required. The Overview warns when there is none, and
+   With the dashboard on, the chart refuses to render without one unless `redis.allowNoPassword`
+   is set (first the password was optional; the check in point 3 changed that). The Overview
+   warns when there is none, and
    `docs/admin.md` recommends one for a dashboard on the public internet.
 3. **Check what the workspace containers can reach.** They run on the node's Docker network, not
    in a pod, so a pod NetworkPolicy may not cover them. If one can reach Redis, a Discord user who
@@ -819,8 +821,12 @@ dashboard:
   affinity: {}
 
 redis:
-  password: ""             # optional; recommended when the dashboard is public
+  password: ""             # required with the dashboard on, recommended always
   existingSecret: ""       # key REDIS_PASSWORD
+  allowNoPassword: false   # true = run the dashboard with an open Redis anyway
+  networkPolicy:
+    enabled: true          # rendered only with the dashboard on
+    extraFrom: []          # anything else that must reach this Redis
 ```
 
 How certificates work, for a host new to this: the Ingress names a TLS secret under `tls`. Either

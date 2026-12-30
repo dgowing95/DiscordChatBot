@@ -80,7 +80,7 @@ spec:
               key: HF_TOKEN
         {{- end }}
         - name: LLAMA_ARG_N_GPU_LAYERS
-          value: {{ .Values.llamacpp.gpuLayers | quote }}
+          value: {{ include "dcb.number" .Values.llamacpp.gpuLayers | quote }}
         - name: LLAMA_ARG_CACHE_TYPE_K
           value: {{ .Values.llamacpp.cacheTypeK | quote }}
         - name: LLAMA_ARG_CACHE_TYPE_V
@@ -90,16 +90,16 @@ spec:
           value: {{ . | quote }}
         {{- end }}
         - name: LLAMA_ARG_CTX_CHECKPOINTS
-          value: {{ .Values.llamacpp.ctxCheckpoints | quote }}
+          value: {{ include "dcb.number" .Values.llamacpp.ctxCheckpoints | quote }}
         - name: LLAMA_ARG_CTX_SIZE
           # Total context: llama.cpp splits it across the slots
           value: {{ mul (include "dcb.wholeNumber" (list "llamacpp.contextPerSlot" .Values.llamacpp.contextPerSlot) | int64) (include "dcb.wholeNumber" (list "llamacpp.parallel" .Values.llamacpp.parallel) | int64) | toString | quote }}
         - name: LLAMA_ARG_PORT
-          value: {{ .Values.llamacpp.port | quote }}
+          value: {{ include "dcb.number" .Values.llamacpp.port | quote }}
         - name: LLAMA_ARG_N_PARALLEL
-          value: {{ .Values.llamacpp.parallel | quote }}
+          value: {{ include "dcb.number" .Values.llamacpp.parallel | quote }}
         - name: LLAMA_ARG_LOG_VERBOSITY
-          value: {{ .Values.llamacpp.verbosity | quote }}
+          value: {{ include "dcb.number" .Values.llamacpp.verbosity | quote }}
         {{- if .Values.metrics.enabled }}
         # --metrics: serves llama.cpp's own Prometheus metrics on GET /metrics,
         # on the SAME port as the API (there is no separate metrics port). Off
@@ -115,7 +115,7 @@ spec:
         # llamacpp.extraEnv — rendered last so a repeated name wins (the
         # kubelet takes the final occurrence).
         - name: {{ $name }}
-          value: {{ $value | quote }}
+          value: {{ include "dcb.number" $value | quote }}
         {{- end }}
         resources:
           limits:

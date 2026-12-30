@@ -52,8 +52,13 @@
      dashboard.networkPolicy.ingressFrom.
 {{- end }}
 {{- if not (include "dcb.redisSecretName" .) }}
-   - WARNING: Redis has no password. Anything that can reach it can change the
-     bot's settings. Set redis.password or redis.existingSecret, above all for
-     a dashboard on the public internet.
+   - WARNING: Redis has no password (redis.allowNoPassword). Anything that can
+     reach it, the brain's workspace containers included, can change the bot's
+     settings without signing in. Set redis.password or redis.existingSecret.
+{{- end }}
+{{- if .Values.redis.networkPolicy.enabled }}
+   - A NetworkPolicy now lets only core and the dashboard reach Redis. Anything
+     else that uses this Redis (another release, a tool) needs an entry in
+     redis.networkPolicy.extraFrom.
 {{- end }}
 {{- end }}

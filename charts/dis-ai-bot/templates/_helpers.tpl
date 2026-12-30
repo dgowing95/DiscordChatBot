@@ -57,11 +57,30 @@ has no total_slots.
 */}}
 {{- define "dcb.llmSlots" -}}
 {{- if .Values.llm.slots }}
-{{- .Values.llm.slots | toString }}
+{{- include "dcb.number" .Values.llm.slots }}
 {{- else if eq (include "dcb.llmEngine" .) "strata" }}
-{{- .Values.strata.parallel | toString }}
+{{- include "dcb.number" .Values.strata.parallel }}
 {{- else if eq (include "dcb.llmEngine" .) "llamacpp" }}
-{{- .Values.llamacpp.parallel | toString }}
+{{- include "dcb.number" .Values.llamacpp.parallel }}
+{{- end }}
+{{- end }}
+
+{{/*
+A value as the text of an env var. A number from a values file is a float64,
+which prints in exponent form from 1000000 up ("1.5e+06"), and core refuses
+that: a whole one is written in plain digits. Anything else stays as it is (a
+string such as "4g", a fraction, a typo for core to refuse), and null is
+empty. Usage: include "dcb.number" value
+*/}}
+{{- define "dcb.number" -}}
+{{- if kindIs "float64" . }}
+{{- if eq . (floor .) }}
+{{- printf "%.0f" . }}
+{{- else }}
+{{- toString . }}
+{{- end }}
+{{- else if not (kindIs "invalid" .) }}
+{{- toString . }}
 {{- end }}
 {{- end }}
 
@@ -239,6 +258,24 @@ reach the bot token.
 {{- end }}
 
 {{/*
+dashboard.trustedProxies as DASHBOARD_TRUSTED_PROXIES: a string, or a list
+joined with commas. A /0 fails the render: it trusts every address, so every
+visitor could choose their own, and the dashboard will not start with it.
+*/}}
+{{- define "dcb.trustedProxies" -}}
+{{- $proxies := .Values.dashboard.trustedProxies | default "" }}
+{{- if kindIs "slice" $proxies }}
+{{- $proxies = join "," $proxies }}
+{{- end }}
+{{- range regexSplit "[,\\s]+" (toString $proxies) -1 }}
+{{- if regexMatch "/(0+|0\\.0\\.0\\.0)$" . }}
+{{- fail (printf "dashboard.trustedProxies: %q trusts every address, so visitors could choose their own: list only the ingress controller's addresses" .) }}
+{{- end }}
+{{- end }}
+{{- $proxies }}
+{{- end }}
+
+{{/*
 The dashboard pod's whole environment, listed one by one so it can never pick
 up core's credentials. templates/dashboard.yaml also hashes it.
 */}}
@@ -258,7 +295,7 @@ up core's credentials. templates/dashboard.yaml also hashes it.
 - name: DASHBOARD_SESSION_MAX_HOURS
   value: {{ include "dcb.wholeNumber" (list "dashboard.session.maxHours" .Values.dashboard.session.maxHours) | quote }}
 - name: DASHBOARD_TRUSTED_PROXIES
-  value: {{ .Values.dashboard.trustedProxies | toString | quote }}
+  value: {{ include "dcb.trustedProxies" . | quote }}
 - name: DASHBOARD_DISCORD_CLIENT_SECRET
   valueFrom:
     secretKeyRef:
@@ -311,6 +348,9 @@ configmap.yaml includes this, so every render runs it.
 {{- end }}
 {{- if not (or .Values.dashboard.discord.clientSecret .Values.dashboard.existingSecret) }}
 {{- fail "the dashboard needs dashboard.discord.clientSecret or dashboard.existingSecret (key DASHBOARD_DISCORD_CLIENT_SECRET)" }}
+{{- end }}
+{{- if and (not (include "dcb.redisSecretName" .)) (ne (toString .Values.redis.allowNoPassword) "true") }}
+{{- fail "dashboard.enabled needs a Redis password: the brain's workspace containers can reach Redis, and whoever reaches it can change the bot's settings without signing in. Set redis.password, or redis.existingSecret (key REDIS_PASSWORD); redis.allowNoPassword=true runs with an open Redis anyway" }}
 {{- end }}
 {{- end }}
 {{- end }}
