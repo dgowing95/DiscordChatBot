@@ -33,7 +33,8 @@ core/                    # the bot (what runs in production)
     response_filter.py     # P answer cleaning, reasoning extraction, Discord chunking
     content_guard.py       # moderation check for web_search / fetch_url / image generation
     user_memory.py         # saved memories: JSON lists in Redis per (guild, user)
-    config_manager.py      # per-guild settings in Redis (system prompt, temperature, ...)
+    config_manager.py      # per-guild settings in Redis (system prompt, temperature, ...) and their bounds; the
+                           #   dashboard imports it, so no discord or agents imports here
     redis_client.py        # the two shared, lazily built Redis clients (str + binary)
     settings_check.py      # P settings removed in v3, and the startup check that exits on them
     settings_registry.py   # P the settings that can be stored in Redis: kind, bounds, scope, when a change applies; CHART_ONLY
@@ -42,6 +43,10 @@ core/                    # the bot (what runs in production)
     admin_protocol.py      # P what core and the dashboard agree on: Redis keys, the status JSON, the command list and its checks
     admin_status.py        # what core tells the dashboard: its state every 10 s, its servers, user names
     admin_commands.py      # the dashboard's commands: read from a Redis stream, checked, run, answered
+    feature_requests.py    # the feature switches and servers' requests for one that is off, in Redis; the
+                           #   dashboard imports it too
+    feature_commands.py    # /features, its Request button, the check that answers a switched-off command
+    command_sync.py        # P keeps the slash commands in step with the feature switches
     metrics.py             # P Prometheus metrics and the /metrics server
     common.py              # shared Discord helpers (QuietChannel, send_with_files)
     card_kit.py            # P the bot's cards: colours, blocks, splitting, markdown safety, readback
@@ -131,7 +136,8 @@ dashboard/               # the admin dashboard: a web service of its own (runtim
   commands.py            # asks core to do something (the command stream) and waits for the answer
   redis_store.py         # its Redis client and key names
   settings_store.py      # the one place it reads and writes stored settings
-  views/                 # one module per page: overview, global_settings, blocked
+  chat_store.py          # the one place it reads and writes a server's personality and chat values
+  views/                 # one module per page: overview, servers, global_settings, blocked, requests_page
   templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
   tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
   Dockerfile, requirements.txt
@@ -462,7 +468,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | Discovery, if asked for | up to 2 scouts (a SandboxAgent, `SCOUT_INSTRUCTIONS`, mode scout) | subagent | `report` |
     | Questions, if asked for | up to 3 in the thread (`ask_requester`), one at a time | - | a button, a thread message, or `WORKFLOW_ASK_TIMEOUT` |
     | Plan | the manager (a plain Agent, `MANAGER_INSTRUCTIONS`, `brain_tools(mode="manager")`), a fresh run after each round above | brain | `discover`, `ask_requester` or `submit_plan` |
-    | Approval | the plan card with Approve / Edit / Cancel (`workflow_views.py`), requester only | - | a button, a thread message (a change), or `WORKFLOW_PLAN_APPROVAL_SECONDS`, which cancels it |
+    | Approval | the plan card with Approve / Edit / Cancel (`workflow_views.py`), requester only. Approve re-reads the server's `WORKFLOW_ENABLED` and is refused when it is off; Cancel still works | - | a button, a thread message (a change), or `WORKFLOW_PLAN_APPROVAL_SECONDS`, which cancels it |
     | Steps, in waves (`next_wave`): researchers side by side, an implementer alone | a helper per step (a SandboxAgent, `SUBAGENT_INSTRUCTIONS`, mode researcher / implementer) | subagent | `report` |
     | Between steps | the manager answers waiting thread messages, may change the remaining steps | brain | `submit_review` |
     | Before the first implementer after researchers | a verifier checks what every researcher not yet checked found; a wrong one runs again at once | subagent | `submit_verdict` |
@@ -585,7 +591,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       `false`; only an absent one falls through. One the registry refuses falls through too, except
       the block list, which keeps its previous list (and at startup stops core), so a typo never
       unblocks anyone. A feature with its own pods (voice, pictures) is on only when the chart
-      installed it as well.
+      installed it as well, whatever a server's override says. A server with schedules and rules
+      off keeps its schedules due; they are not suspended.
     - **Which server**: most readers have no server id to hand, so it is a context variable
       (`runtime_settings.current_guild`), set where work for a server starts: `on_message`, a queue
       worker for each item, the interaction parser (`scope_interactions`: discord.py creates every
@@ -602,19 +609,35 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       connects and before the interaction gate. It first copies each managed env var in as the
       starting value (once per setting, never over a stored one) and records what the chart has now.
       If Redis cannot be read, or the stored block list is invalid, core logs why and exits 1. After
-      that it reloads on a pub/sub message and checks a counter every 15 seconds. A Redis that drops,
+      that it reloads on a pub/sub message and checks a counter every 15 seconds. One server's key
+      that is not a hash is skipped with a warning, so that server has no overrides and the rest
+      loads. A Redis that drops,
       or whose stored settings vanish, leaves the last loaded values in place (restart core to import
       the chart's again). The queue is built again after the first load, so a stored `QUEUE_MAX_SIZE`
       is used.
     - **On-change hooks** (a setting names its hook in the registry; `main.register_settings_hooks`
       says what each does): a changed block list is sent to the voice sidecar for calls in progress,
-      the lanes are resized, the worker pool is topped up. A hook that fails is logged and not
+      the lanes are resized, the worker pool is topped up, the slash commands are synced. A hook
+      that fails is logged and not
       retried, and one the loop awaits is stopped after 30 seconds; the two slow ones run in a task
       of their own (`main._in_background`), so they never hold the loop up.
     - **Loops**: with it on, the schedule poll and the skills tidy-up always run and check their
       switch on each tick; with it off they start only when enabled, as before. The voice bridge
-      follows the chart's `VOICE_ENABLED`, never the stored switch. Slash commands are still registered
-      once, from the global switches at startup.
+      follows the chart's `VOICE_ENABLED`, never the stored switch.
+    - **Slash commands**: one command tree, registered once per process. With the dashboard on,
+      feature commands follow the switches without a restart (`command_sync.py`, at most one sync a
+      minute): a feature's commands exist while it is on globally or for a server the bot is in, so
+      joining or leaving a server can trigger a sync. `/voice` stays whenever the chart installed
+      voice, so a call can always be left. The one tree-wide check (`feature_commands.refusal_check`)
+      answers "switched off" for a command that is off in that server, also one Discord still lists
+      while a sync is pending. With the dashboard off the commands come from the switches at startup.
+    - **Feature requests**: `/features` (registered only with the dashboard on) lists what is on in
+      this server, and a member with Manage Server can press Request for a feature that is off for
+      the whole bot. One that is on globally and off for this server cannot be asked for.
+      `feature_requests.py` stores requests in the admin namespace's `requests` key, one per server
+      and feature, and the dashboard's Requests page decides them. A refusal blocks asking again
+      for `REFUSAL_DAYS` (7). An approval of a feature still off reads as "approved, waiting" for
+      five minutes, then as the real state.
     - **A new setting** goes in `settings_registry.SETTINGS` (with its row in
       `docs/admin-settings.md` and bounds no looser than its parser's) or in `CHART_ONLY` with the
       reason. `settings_registry_tests.py` fails until it is in one of them.
@@ -622,8 +645,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 15. **The admin dashboard** (`dashboard/`, `docs/admin.md` for whoever runs it; installed by the
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
     own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
-    Discord login, the Overview, Global settings and Blocked users (`docs/admin-progress.md` says
-    what is built and what comes next).
+    Discord login, the Overview, Servers (the list, a server's Settings tab and its Personality and
+    chat tab), Global settings, Blocked users and Requests (`docs/admin-progress.md` says what is
+    built and what comes next).
 
     | Concern | Where it lives |
     |---|---|
@@ -631,6 +655,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | The app: headers, CSRF, errors, `render()` | `dashboard/app.py` |
     | Login, sessions, `require()` / `can()`, sign-in limits | `dashboard/auth.py` |
     | Reading and writing stored settings | `dashboard/settings_store.py` |
+    | The Servers list and a server's two tabs | `dashboard/views/servers.py` |
+    | A server's personality and chat values | `dashboard/chat_store.py` |
+    | Approving and refusing feature requests | `dashboard/views/requests_page.py` |
     | The record of changes | `dashboard/audit.py` |
     | Asking core to do something | `dashboard/commands.py`; core's side: `admin_commands.py` |
     | What core tells it | `admin_status.py` |
@@ -638,8 +665,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | Chart | `templates/dashboard*.yaml`, `redis.yaml`; render checks in `.github/scripts/check_chart.py` |
 
     - **It talks to Redis and to Discord's login, nothing else.** No bot token, no Docker socket, no
-      LLM key, and none of the bot's runtime in its image: it imports only pure modules from
-      `core/classes` (plus `redis_client`), and `dashboard_boundary_tests.py` fails when anything
+      LLM key, and none of the bot's runtime in its image: it imports only modules from
+      `core/classes` that need none of it, and `dashboard_boundary_tests.py` fails when anything
       it reaches imports `discord`, `agents`, `docker` or `openai`. Its modules are imported as
       `dashboard.X`, and none may share a name with a module in `core/classes`.
     - **Redis is the trust boundary.** Whoever can write to it can change settings and send
@@ -678,6 +705,20 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       as a side effect needs its own tick (`confirm_unblock`, whose value is those ids). Every
       change is audited, one entry per thing the operator did. A row shows what core runs with (`resolved()`, core's own
       resolution with the `chart` hash as the env step), not what the registry would accept.
+    - **A server's overrides are written only by `settings_store.save_guild` / `use_global`**: a
+      second atomic script, with its Python twin and pinned hash in
+      `dashboard/tests/settings_script.py`. They record no origin.
+    - **A server's chat values** (`dcb:<guild id>:<name>`: personality, temperature, reply chance,
+      voice, speed, wake word, workspace progress) are read and written only through
+      `chat_store.py` and `config_manager.py`, with a compare-and-set on what the page drew. These
+      keys are NOT per instance, so for a server the bot is not in the tab shows nothing and saves
+      are refused.
+    - **A Requests form carries the request's `by` / `at` and the feature's state as drawn**.
+      Approve is `save_guild` and then `feature_requests.decide(..., at=...)`, two steps, so a
+      retry must stay safe.
+    - **Audit actions for these**: `settings.override`, `settings.use_global`, `chat.save`,
+      `requests.approve`, `requests.refuse`. A personality's old and new text are cut to 200
+      characters in the entry.
     - **What core tells it** (`admin_status.py`, only with `DASHBOARD_ENABLED`): the `core` key
       every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
       stored values it refused), the `guilds` hash (on ready and on join / leave / rename) and
@@ -750,7 +791,8 @@ and the plan's text fallback stay plain text. **To add or change one, follow `do
   stores). Discord lists them in no `message.attachments`, only in the card: read a message's
   files with `card.files_of` (the image edit, the brain's chat files, history images do).
 - Buttons that must work after a restart are `DynamicItem`s registered in `main.on_ready`
-  (`WorkflowButton`, `RestoreButton`, `LeaveButton`); a panel's own buttons re-check permissions.
+  (`WorkflowButton`, `RestoreButton`, `LeaveButton`, `RequestButton`); a panel's own buttons
+  re-check permissions.
 
 ### Prompt surface
 

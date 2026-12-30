@@ -5,7 +5,8 @@ the bot is doing, behind a Discord login. It is its own small service (`dashboar
 the chart when `dashboard.enabled` is true. With it off, nothing about the bot changes.
 
 This guide is for whoever runs the bot. It covers what exists so far: signing in, the Overview, the
-global settings and the blocked users. More pages come with later releases.
+servers, the global settings, the blocked users and the feature requests. More pages come with
+later releases.
 
 ## What it can and cannot reach
 
@@ -120,12 +121,47 @@ queue, and how busy the brain and the LLM server are. Below that, what needs you
 |---|---|
 | Settings saved but waiting for a restart | Restart core when it suits you |
 | The chart's value changed | Open Global settings and choose Apply or Keep mine |
-| A stored value is not valid | Fix it on Global settings; until then the bot uses the chart's value or its default |
+| A stored value is not valid | Fix it on Global settings, or on the server's Settings tab for a server's own value; until then the bot uses the value below it (the global one, the chart's or the default) |
+| Feature requests are waiting | Answer them on Requests |
 | The content guard is off | Turn it back on unless you meant it: searches, links and pictures are unchecked |
 | Redis has no password | Set `redis.password` (see "Redis" below) |
 | The bot is not reporting | Changes are still saved, and apply when it is back |
 
 The last few changes made in the dashboard are listed at the bottom.
+
+### Servers
+
+Every server the bot is in, with its member count and how many settings it has of its own
+(overrides). A server marked **left** still has something stored, but the bot no longer reports
+it. Open a server for its two tabs.
+
+**Settings** lists the settings a server can have its own value of.
+
+- A setting **uses global** until you give the server its own value with **Override**. After
+  that, **Save** changes it and **Use global** removes it.
+- A feature can be on for one server while it is off globally, or off for one server while it is
+  on globally.
+- A feature the chart did not install (voice calls, pictures) shows as Off and cannot be changed.
+- A feature switch applies in the bot within seconds (voice: from the next call). Its slash
+  commands can take about a minute to appear or go in Discord.
+- A server with schedules and rules switched off keeps them. A schedule that falls due waits, and
+  runs once they are on again.
+
+**Personality and chat** holds what the server's own slash commands change. Nothing is posted in
+Discord when you save. An empty box goes back to the bot's default.
+
+| Field | Allowed | A change applies |
+|---|---|---|
+| Personality | up to 6000 characters | to the next reply |
+| Temperature | 0 to 2 | to the next reply |
+| Reply chance | a whole number from 0 to 50 (percent) | to the next message |
+| Voice | a voice, or a blend of up to four; only the shape is checked, not that the voice exists | to the next voice call, or when someone uses a `/voice` command during one |
+| Speaking speed | 0.5 to 2 | the same as Voice |
+| Wake phrase | what `/voice wake_word` accepts (a short phrase of plain words); empty means "hey" and the bot's name | the same as Voice |
+| Live progress | on or off | to the next task |
+
+If someone else changed a field while you had the page open, your save is refused. For a server
+the bot has left, no chat values are shown and none can be saved.
 
 ### Global settings
 
@@ -164,6 +200,22 @@ A block list that was edited by hand in Redis into something that is not a list 
 applied: the bot keeps the list it had. The page shows what is stored and offers no changes until
 it is fixed, by hand or by importing a settings file on the Global settings page.
 
+### Requests
+
+In Discord, `/features` shows which features are on in a server. A member with Manage Server can
+press **Request** for one that is off for the whole bot. The open requests are listed here, oldest
+first, and the Overview says how many are waiting.
+
+- **Approve** switches the feature on for that server.
+- **Refuse** closes the request. The server cannot ask for that feature again for 7 days.
+- The server is not told either way. `/features` shows the answer the next time someone looks.
+- A request for a feature the server already has shows as **already on**. **Close as approved**
+  closes it and changes no setting.
+- A feature that is on globally but switched off for a server cannot be requested.
+
+Switching big jobs off for a server also stops a plan that is waiting there from being approved.
+It can still be cancelled.
+
 ## The record of changes
 
 Every change made in the dashboard is recorded with who made it, when, and the old and new value:
@@ -176,6 +228,10 @@ kubectl logs deploy/<release>-dashboard-deployment -n <namespace> | grep audit
 
 Refused sign-ins are kept in a short list of their own, so a flood of them cannot push real changes
 out.
+
+A server's own settings, its personality and chat values and the answers to feature requests are
+in the record too. Of a long personality only the first 200 characters of the old and new text
+are kept.
 
 ## Redis
 
@@ -241,4 +297,7 @@ restart it.
 | "The bot is not reporting" | Core is down, was not restarted after the switch, or cannot reach Redis |
 | Saved, but the bot did not change | Look at when the setting applies; a restart one waits for core's next start |
 | Core exits at startup after a change made with `redis-cli` | A settings key must stay a hash: `HSET`, never `SET`. Delete the key you made and restart core |
+| One server has lost its own settings, and core's log says it is ignoring a key | That server's key is not a hash. Only its overrides are lost. Delete the key and set them again |
+| A slash command is still listed after you switched its feature off | Discord has not caught up yet. Using it answers that it is switched off |
+| `/voice` is still listed with voice calls off | It stays while the chart has voice, so a running call can be left. Only `/voice leave` works |
 | Everything was reset to the chart's values | Redis lost its data. The dashboard refuses to save into an emptied store: restart core, which copies the chart's values in again |
