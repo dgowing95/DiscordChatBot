@@ -22,6 +22,8 @@ from classes import attachment_cache, blocklist, brain_inbox, help_catalog, thre
 from classes import runtime_settings, settings_registry, settings_sync
 from classes import admin_commands, admin_protocol, admin_status, workspace_lifecycle
 from classes import card, card_kit as K, tool_cards
+from classes import feature_commands, feature_requests
+from classes.command_sync import CommandGroup, CommandSync
 from classes.redis_client import text_client
 from classes import automation_runner, skill_format, voice_gate
 from classes.polls import remember_poll
@@ -72,6 +74,9 @@ intents.message_content = True
 class Bot(discord.Client):
     # What the dashboard is told, set only while it is on.
     admin_status = None
+    # The one command tree and what keeps it in step with the feature
+    # switches (classes/command_sync.py); set by register_commands.
+    command_sync = None
 
     async def setup_hook(self):
         install_sigterm_handler(self, asyncio.get_running_loop())
@@ -133,6 +138,8 @@ class Bot(discord.Client):
         if getattr(self, "settings_task", None):
             tasks.append(self.settings_task)
         tasks += getattr(self, "admin_tasks", [])
+        if self.command_sync is not None and self.command_sync.task is not None:
+            tasks.append(self.command_sync.task)
         for task in tasks:
             task.cancel()
         if tasks:
@@ -243,12 +250,20 @@ def top_up_workers():
         start_worker()
 
 
+async def sync_commands():
+    """A feature switch changed: its slash commands may have to appear or go.
+    Nothing to do before register_commands, which reads the switches itself."""
+    if client.command_sync is not None:
+        client.command_sync.request()
+
+
 def register_settings_hooks() -> None:
     """What a changed setting needs beyond its new value (settings_registry's
     HOOK_* names)."""
     settings_sync.on_change(settings_registry.HOOK_BLOCKLIST, _in_background(refresh_voice_ignore_lists))
     settings_sync.on_change(settings_registry.HOOK_LANES, _in_background(resize_lanes))
     settings_sync.on_change(settings_registry.HOOK_QUEUE_WORKERS, top_up_workers)
+    settings_sync.on_change(settings_registry.HOOK_COMMANDS, sync_commands)
 
 
 def _queue_status() -> dict:
@@ -292,25 +307,111 @@ def make_command_tree():
             guild=True, dm_channel=False, private_channel=False))
 
 
+def _add_automation_commands(tree):
+    from classes.automation_commands import register_automation_commands
+    register_automation_commands(tree)
+
+
+def _add_voice_commands(tree):
+    from classes.voice_commands import register_voice_commands
+    register_voice_commands(tree, client)
+
+
+def _add_skill_commands(tree):
+    from classes.skill_commands import register_skill_commands
+    register_skill_commands(tree)
+
+
+def _add_task_commands(tree):
+    from classes.task_commands import register_task_commands
+    register_task_commands(tree, client)
+
+
+def _add_image_command(command_tree):
+    @command_tree.command(name="generate_image", description="Generate an image from a text prompt using the image service")
+    async def generate_image_cmd(ctx, prompt: str):
+        # Its prompt rewrite and image check use the LLM, which is the
+        # call's while the bot is in voice here.
+        if voice_gate.active(ctx.guild_id):
+            await card.reply(ctx, K.heads_up(VOICE_BUSY_LABEL, VOICE_BUSY_REPLY))
+            return
+        # Image generation is slow (queue + GPU): defer first (spinner) so
+        # the command doesn't time out, then respond to the deferred
+        # interaction via the webhook. ctx is a raw discord.Interaction
+        # (the bot is a discord.Client), so: ctx.response.defer() to defer
+        # and ctx.edit_original_response() to answer it later — NOT
+        # ctx.response.edit_message(), which raises InteractionResponded.
+        await ctx.response.defer()
+        logger.info(f"Slash command: generating image for prompt: {prompt}")
+        # Raw user text, never seen by the agent: this path is the reason
+        # the SDXL prompt rules live in image_prompt.py rather than in the
+        # generate_image tool's docstring, which only the agent reads.
+        # The typed prompt is both the description and the request the
+        # result is checked against.
+        try:
+            result = await create_image(prompt, prompt)
+        except ImageBlocked:
+            await card.answer_deferred(ctx, K.error(
+                "That prompt was blocked by the safety check.", "🚫 Couldn't make the image"))
+            return
+        except Exception as e:
+            logger.warning(f"Image generation failed: {e}")
+            await card.answer_deferred(ctx, K.error(
+                "The image service may be down or busy. Try again in a minute.",
+                "❌ Couldn't make the image"))
+            return
+        # The picture in its card, uploaded under the name the next edit
+        # finds; a long prompt (its footer) goes on in a follow-up.
+        await card.answer_deferred(
+            ctx, tool_cards.image_card(prompt, filename=GENERATED_IMAGE_FILENAME),
+            files={GENERATED_IMAGE_FILENAME: result.png})
+
+
+# What puts each feature's commands on the tree (feature_requests.FEATURES).
+_FEATURE_COMMANDS = {
+    "automations": _add_automation_commands,
+    "voice": _add_voice_commands,
+    "skills": _add_skill_commands,
+    "workflows": _add_task_commands,
+    "image": _add_image_command,
+}
+
+
+def _voice_installed() -> bool:
+    # What the chart installed (the real environment), not the stored switch.
+    return voice_settings(os.environ)["enabled"]
+
+
+def _on_in_some_server(key: str) -> bool:
+    # Only servers the bot is in: an override left behind by one it has left
+    # must not keep the commands listed everywhere.
+    return feature_requests.on_anywhere(key, {guild.id for guild in client.guilds})
+
+
+def _command_groups() -> list:
+    groups = []
+    for key, add in _FEATURE_COMMANDS.items():
+        feature = feature_requests.FEATURES[key]
+        if key == "voice":
+            # Never taken off by the stored switch: a call may be running when
+            # voice is switched off, and /voice leave has to end it.
+            # refusal_check refuses the rest of the group meanwhile.
+            wanted = _voice_installed
+        else:
+            wanted = lambda key=key: _on_in_some_server(key)
+        groups.append(CommandGroup(feature.commands, wanted, add))
+    return groups
+
+
 async def register_commands():
     logger.info("Registering commands")
     command_tree = make_command_tree()
-    if automation_settings()["enabled"]:
-        from classes.automation_commands import register_automation_commands
-        register_automation_commands(command_tree)
-    if voice_settings()["enabled"]:
-        from classes.voice_commands import register_voice_commands
-        register_voice_commands(command_tree, client)
     from classes.workspace_commands import register_workspace_commands
     register_workspace_commands(command_tree)
-    from classes import skill_format
-    if skill_format.enabled():
-        from classes.skill_commands import register_skill_commands
-        register_skill_commands(command_tree)
-    from classes import workflow_policy
-    if workflow_policy.enabled():
-        from classes.task_commands import register_task_commands
-        register_task_commands(command_tree, client)
+    if runtime_settings.dashboard_enabled():
+        # Per-server switches and requests for them exist only then.
+        command_tree.interaction_check = feature_commands.refusal_check
+        feature_commands.register_feature_commands(command_tree)
 
     @command_tree.command(name="system", description="Change the behaviour/personality of the bot")
     async def change_system(ctx, system: str):
@@ -365,51 +466,21 @@ async def register_commands():
                                                          "development build), so there are no release notes.",
                                          footer="/help shows everything I can do"))
 
-    # Only offered when the diffusion service is enabled (IMAGE_GEN_ENABLED;
-    # set from the helm chart's diffusion.enabled).
-    if image_generation_enabled():
-
-        @command_tree.command(name="generate_image", description="Generate an image from a text prompt using the image service")
-        async def generate_image_cmd(ctx, prompt: str):
-            # Its prompt rewrite and image check use the LLM, which is the
-            # call's while the bot is in voice here.
-            if voice_gate.active(ctx.guild_id):
-                await card.reply(ctx, K.heads_up(VOICE_BUSY_LABEL, VOICE_BUSY_REPLY))
-                return
-            # Image generation is slow (queue + GPU): defer first (spinner) so
-            # the command doesn't time out, then respond to the deferred
-            # interaction via the webhook. ctx is a raw discord.Interaction
-            # (the bot is a discord.Client), so: ctx.response.defer() to defer
-            # and ctx.edit_original_response() to answer it later — NOT
-            # ctx.response.edit_message(), which raises InteractionResponded.
-            await ctx.response.defer()
-            logger.info(f"Slash command: generating image for prompt: {prompt}")
-            # Raw user text, never seen by the agent: this path is the reason
-            # the SDXL prompt rules live in image_prompt.py rather than in the
-            # generate_image tool's docstring, which only the agent reads.
-            # The typed prompt is both the description and the request the
-            # result is checked against.
-            try:
-                result = await create_image(prompt, prompt)
-            except ImageBlocked:
-                await card.answer_deferred(ctx, K.error(
-                    "That prompt was blocked by the safety check.", "🚫 Couldn't make the image"))
-                return
-            except Exception as e:
-                logger.warning(f"Image generation failed: {e}")
-                await card.answer_deferred(ctx, K.error(
-                    "The image service may be down or busy. Try again in a minute.",
-                    "❌ Couldn't make the image"))
-                return
-            # The picture in its card, uploaded under the name the next edit
-            # finds; a long prompt (its footer) goes on in a follow-up.
-            await card.answer_deferred(
-                ctx, tool_cards.image_card(prompt, filename=GENERATED_IMAGE_FILENAME),
-                files={GENERATED_IMAGE_FILENAME: result.png})
-
-    synced_commands = await command_tree.sync()
+    client.command_sync = CommandSync(command_tree, _command_groups())
+    synced_commands = await client.command_sync.sync()
     for synced_command in synced_commands:
         logger.info(f"Command '{synced_command.name}' synced")
+
+async def _commands_on_ready() -> None:
+    """Once per process: a client has one command tree, and a later on_ready is
+    only the gateway coming back. That is also when a first sync that failed
+    (Discord down at startup) is tried again: request() does nothing when
+    Discord already has the commands."""
+    if client.command_sync is None:
+        await register_commands()
+    else:
+        client.command_sync.request()
+
 
 @client.event
 async def on_ready():
@@ -451,6 +522,8 @@ async def on_ready():
         # The Leave button on a voice call's card.
         from classes.voice_commands import LeaveButton
         client.add_dynamic_items(LeaveButton)
+        # The Request button on the /features card.
+        client.add_dynamic_items(feature_commands.RequestButton)
         client.background_tasks.append(client.loop.create_task(workflows.interrupt_all(client)))
         # What the chart installed (the real environment), not the stored
         # switch: a switch that is off now may be turned on later.
@@ -481,8 +554,16 @@ async def on_ready():
     except Exception as e:
         logger.warning(f"Failed to check model: {e}")
         return
-    await register_commands()
+    await _commands_on_ready()
     
+
+
+async def _servers_changed() -> None:
+    """A server's own switches count only while the bot is in it, so joining or
+    leaving one can add or remove commands. Only with the dashboard on: without
+    it no server has switches of its own."""
+    if runtime_settings.dashboard_enabled():
+        await sync_commands()
 
 
 # The servers' names for the dashboard. Nothing to do while it is off
@@ -491,12 +572,24 @@ async def on_ready():
 async def on_guild_join(guild):
     if client.admin_status is not None:
         await client.admin_status.set_guild(guild)
+    await _servers_changed()
+
+
+@client.event
+async def on_guild_available(guild):
+    # A server Discord had down when the bot became ready is in the
+    # dashboard's list only from here. The commands are looked at again, as for
+    # a join (nothing is synced when they have not changed).
+    if client.admin_status is not None:
+        await client.admin_status.set_guild(guild)
+    await _servers_changed()
 
 
 @client.event
 async def on_guild_remove(guild):
     if client.admin_status is not None:
         await client.admin_status.remove_guild(guild.id)
+    await _servers_changed()
 
 
 @client.event

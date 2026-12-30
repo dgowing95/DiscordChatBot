@@ -19,7 +19,7 @@ from classes import runtime_settings
 from classes import settings_registry as registry
 from settings_docs_tests import ROOT, env_names_read_by_core, values_key_paths
 
-HOOKS = {registry.HOOK_BLOCKLIST, registry.HOOK_LANES, registry.HOOK_QUEUE_WORKERS}
+HOOKS = {registry.HOOK_BLOCKLIST, registry.HOOK_LANES, registry.HOOK_QUEUE_WORKERS, registry.HOOK_COMMANDS}
 
 
 # --- completeness ------------------------------------------------------------
@@ -102,6 +102,12 @@ def test_hooks_and_the_block_list():
         "BLOCKED_USER_IDS": registry.HOOK_BLOCKLIST,
         "LLM_CHAT_RESERVED": registry.HOOK_LANES,
         "QUEUE_WORKERS": registry.HOOK_QUEUE_WORKERS,
+        # The switches that have slash commands.
+        "AUTOMATIONS_ENABLED": registry.HOOK_COMMANDS,
+        "IMAGE_GEN_ENABLED": registry.HOOK_COMMANDS,
+        "SKILLS_ENABLED": registry.HOOK_COMMANDS,
+        "VOICE_ENABLED": registry.HOOK_COMMANDS,
+        "WORKFLOW_ENABLED": registry.HOOK_COMMANDS,
     }
     assert [s.name for s in registry.SETTINGS if s.keep_on_invalid] == ["BLOCKED_USER_IDS"]
 

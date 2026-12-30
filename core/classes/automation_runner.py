@@ -92,10 +92,9 @@ async def match_message(message, queue):
 
 
 async def poll_schedules(queue):
-    # The global switch; each due row below is then read with its server's
-    # own settings (the switch, quotas, the minimum interval). A server that
-    # is on while the global switch is off does not run yet (admin-plan 4.7).
-    if not settings(runtime_settings.env(None))["enabled"]:
+    # Off everywhere: nothing to do. Each due row below is then read with its
+    # server's own settings (the switch, quotas, the minimum interval).
+    if not runtime_settings.on_anywhere(lambda env: settings(env)["enabled"]):
         return
     store = AutomationStore()
     await store.purge_terminal()

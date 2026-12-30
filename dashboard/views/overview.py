@@ -11,15 +11,18 @@ Everything read from Redis is untrusted: a wrong shape is skipped, never an
 error page, and all of it reaches the template as plain text.
 """
 import math
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
+from redis.exceptions import ResponseError
 
-from classes import admin_protocol, settings_registry as registry
+from classes import admin_protocol, config_manager, feature_requests, settings_registry as registry
 
-from dashboard import config, redis_store, settings_store
+from dashboard import chat_store, config, redis_store, settings_store
 from dashboard.app import render
 from dashboard.auth import User, require
+from dashboard.views.requests_page import open_requests
 
 router = APIRouter()
 
@@ -117,6 +120,14 @@ def _warning(key: str, text: str, *, level: str = "warn", items=(), href: str = 
     return {"key": key, "text": text, "level": level, "items": list(items), "href": href, "link": link}
 
 
+def _server_href(guild: str, name: str) -> str:
+    """The server's row for a value of its own, "" when there is none."""
+    setting = registry.get(name)
+    if setting is None or setting.scope != registry.SERVER or not re.fullmatch(r"[1-9][0-9]{16,19}", guild):
+        return ""
+    return f"/servers/{guild}#{name}"
+
+
 def _invalid_values(core: dict | None, rows: list, servers: dict) -> list:
     """What core refused, and what the registry refuses now. The same value is
     in both once core has loaded it, so each (server, name) is listed once."""
@@ -134,9 +145,9 @@ def _invalid_values(core: dict | None, rows: list, servers: dict) -> list:
         label = _label(name)
         if guild is not None:
             server = servers.get(guild, {}).get("name", guild)
-            label += f" in {server} (a server's own value, which cannot be changed here yet)"
+            label += f" in {server}"
         text = f"{label}: {_cut(reason.removeprefix(f'{name}: '), REASON_SHOWN)}"
-        href = "" if guild is not None else "/blocked" if name == "BLOCKED_USER_IDS" else f"/settings#{name}" if registry.get(name) else "/settings"
+        href = _server_href(guild, name) if guild is not None else "/blocked" if name == "BLOCKED_USER_IDS" else f"/settings#{name}" if registry.get(name) else "/settings"
         items.append({"text": text, "href": href})
     return items
 
@@ -185,6 +196,19 @@ def _warnings(core: dict | None, stored, rows: list, servers: dict) -> list:
             "password", "Redis has no password. Anyone who can reach it can change settings. "
                         "Set redis.password in the chart."))
     return warnings
+
+
+async def _request_warning() -> list:
+    try:
+        waiting = len(await open_requests())
+    except ResponseError:
+        return [_warning("requests", "The feature requests cannot be read.", href="/requests",
+                         link="Look at Requests")]
+    if not waiting:
+        return []
+    return [_warning("requests", f"{_count(waiting, 'feature request')} "
+                                 f"{'is' if waiting == 1 else 'are'} waiting for an answer.",
+                     level="info", href="/requests", link="Answer on Requests")]
 
 
 # --- recent changes ----------------------------------------------------------------
@@ -238,6 +262,20 @@ def _what(entry: dict) -> str:
         return f"imported {label}: {change}"
     if action == "settings.note":
         return f"{'changed' if new else 'removed'} the note on {label}"
+    if action == "settings.override":
+        return f"gave a server its own {label}: {change}"
+    if action == "settings.use_global":
+        return f"put {label} back to the global value"
+    if action == "chat.save":
+        field = chat_store.BY_NAME.get(target)
+        what = field.label.lower() if field else _cut(target)
+        if new and field and field.kind == "switch":     # stored as "True" or "False"
+            new = "on" if config_manager.switch_is_on(new) else "off"
+        return f"changed the {what}: " + (f"to {_cut(new)}" if new else "back to the default")
+    if action in ("requests.approve", "requests.refuse"):
+        feature = feature_requests.FEATURES.get(target)
+        verb = "approved" if action == "requests.approve" else "refused"
+        return f"{verb} the request for {feature.label if feature else _cut(target)}"
     note = f" ({_cut(entry['detail'])})" if entry.get("detail") else ""
     if action == "blocked.add":
         return f"blocked user {user}{note}"
@@ -286,7 +324,7 @@ async def _overview(request: Request) -> dict:
         "live": live,
         "never": never,
         "silent": bot.get("text") or "The bot has not reported in. Changes are saved and apply when it is back.",
-        "warnings": _warnings(core, stored, settings_store.rows(stored), servers),
+        "warnings": _warnings(core, stored, settings_store.rows(stored), servers) + await _request_warning(),
         "changes": await _changes(servers),
     }
 

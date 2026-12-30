@@ -35,7 +35,7 @@
     <nav class="nav" aria-label="Pages">
       <ul>
         {% for href, label in menu %}
-        <li><a href="{{ href }}"{% if path == href %} aria-current="page"{% endif %}>{{ label }}</a></li>
+        <li><a href="{{ href }}"{% if path == href or (href != "/" and path.startswith(href ~ "/")) %} aria-current="page"{% endif %}>{{ label }}</a></li>
         {% endfor %}
       </ul>
     </nav>

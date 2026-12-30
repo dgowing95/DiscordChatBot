@@ -1,0 +1,71 @@
+{# One setting for one server. `item` is views/servers._Settings.item(). A form
+   carries the server's value it was drawn with (`had_value` tells "uses global"
+   from an empty override). #}
+{% set name = item.name %}
+{% set setting = item.setting %}
+{% set action = "/servers/" ~ server.id ~ "/settings/" ~ name %}
+{% macro drawn_with() -%}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="had_value" value="{{ '0' if item.stored is none else '1' }}">
+<input type="hidden" name="expected" value="{{ '' if item.stored is none else item.stored }}">
+{%- endmacro %}
+<div class="setting" id="{{ name }}">
+  <div class="setting-label">
+    <label class="setting-name" for="value-{{ name }}">{{ setting.label }}</label>
+    <span class="setting-env"><span class="mono">{{ name }}</span><span>{{ item.applies }}</span></span>
+    {% if setting.help %}<span class="setting-help">{{ setting.help }}</span>{% endif %}
+  </div>
+
+  {% if item.installed %}
+  <form class="setting-control" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#{{ name }}" hx-swap="outerHTML">
+    {{ drawn_with() }}
+    {% set bad = item.error or item.invalid %}
+    {% if setting.kind == "bool" %}
+    <span id="value-{{ name }}" class="setting-switch" role="radiogroup" aria-label="{{ setting.label }}">
+      <label class="check"><input type="radio" name="value" value="1"{% if item.value == "1" %} checked{% endif %}> On</label>
+      <label class="check"><input type="radio" name="value" value="0"{% if item.value == "0" %} checked{% endif %}> Off</label>
+    </span>
+    {% elif setting.kind == "choice" %}
+    <select id="value-{{ name }}" name="value"{% if bad %} aria-invalid="true"{% endif %}>
+      {% if item.value not in setting.choices %}<option value="" selected disabled>Default</option>{% endif %}
+      {% for choice in setting.choices %}
+      <option value="{{ choice }}"{% if item.value == choice %} selected{% endif %}>{{ choice }}</option>
+      {% endfor %}
+    </select>
+    {% elif setting.kind in ("int", "float") %}
+    <input id="value-{{ name }}" type="number" name="value" value="{{ item.value }}" placeholder="Default" required
+           step="{{ '1' if setting.kind == 'int' else 'any' }}"
+           {% if setting.min is not none %}min="{{ setting.min }}"{% endif %}
+           {% if setting.max is not none %}max="{{ setting.max }}"{% endif %}{% if bad %} aria-invalid="true"{% endif %}>
+    {% else %}
+    <input id="value-{{ name }}" type="text" name="value" value="{{ item.value }}" placeholder="Default"
+           {% if setting.kind == "timezone" %}list="timezones"{% endif %}{% if bad %} aria-invalid="true"{% endif %}>
+    {% endif %}
+    <button type="submit" class="button button-primary"{% if item.locked %} disabled{% endif %}>{{ "Save" if item.overridden else "Override" }}</button>
+  </form>
+  {% else %}
+  <div class="setting-control">
+    <strong id="value-{{ name }}">Off</strong>
+  </div>
+  {% endif %}
+
+  <div class="setting-origin">
+    {% if item.overridden %}<span class="badge state-active">overridden for this server</span>
+    {% else %}<span class="badge state-over">uses global</span>{% endif %}
+    <span>In this server: {{ item.in_force }}</span>
+    <span>Global: {{ item.shared }} ({{ item.shared_origin }})</span>
+    {% if item.invalid %}<span class="badge state-failed">invalid, so the bot uses the global value: {{ item.invalid }}</span>{% endif %}
+    {% if not item.installed %}<span class="badge state-over">The chart did not install this</span>{% endif %}
+  </div>
+
+  <div class="setting-actions">
+    {% if item.overridden %}
+    <form method="post" action="{{ action }}/global" hx-post="{{ action }}/global" hx-target="#{{ name }}" hx-swap="outerHTML">
+      {{ drawn_with() }}
+      <button type="submit" class="button"{% if item.locked %} disabled{% endif %}>Use global</button>
+    </form>
+    {% endif %}
+  </div>
+
+  {% if item.error %}<p class="field-error" role="alert">{{ item.error }}</p>{% endif %}
+</div>

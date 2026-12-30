@@ -23,8 +23,14 @@ filled, so both are refused. Core fills it at every start with the chart's
 values, so a restart is the way out in both cases. The same rule refuses
 removing the last stored value, which core would read as the values being gone.
 
-Only global values are written. Servers' overrides are read only when asked
-for (`read(guilds=True)`): finding them scans Redis, and pages poll.
+**A server's override** is written the same way by a script of its own
+(`save_guild`, `use_global`), only for settings whose scope is `server`. It has
+no origin, and removing the last one is fine: core's guard against an emptied
+store is about `global`. It is still refused while `global` is empty.
+
+Every server's overrides are read only when asked for (`read(guilds=True)`):
+finding them scans Redis, and pages poll. One server's need no scan
+(`read(guild=id)`).
 
 **A row says what core runs with**, not what the registry would like it to.
 Core checks a stored value with the registry, but hands the chart's text to
@@ -38,6 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import Request
+from redis.exceptions import ResponseError
 
 from classes import admin_protocol, runtime_settings, settings_registry as registry
 
@@ -54,6 +61,11 @@ LOST = ("The stored settings are gone from Redis, so nothing was saved: saving o
         "the bot drop all the others. Restart the bot; it copies the chart's values in again.")
 LAST_VALUE = ("This is the only value stored, and the bot ignores an empty store. Save the value you "
               "want instead.")
+
+NOT_PER_SERVER = "This setting is not one a server can have its own value of."
+NOT_INSTALLED = "The chart did not install this, so it cannot be changed for a server."
+UNREADABLE = ("This server's stored values cannot be read: the key in Redis holds something else. "
+              "Nothing was saved.")
 
 CHART_MOVED = "The chart's value changed since the page was drawn. Check it and try again."
 SETTLED = "Already settled: someone applied or kept it, or the chart's value changed back."
@@ -84,6 +96,27 @@ redis.call('PUBLISH', ARGV[7], 'x')
 return {'ok', ''}
 """
 
+# The same for one server's override.
+# KEYS: global, the server's hash, rev. ARGV: name, "1" if the form saw a value,
+# that value, "1" to remove the field, the new value, the channel.
+_GUILD_SCRIPT = """
+if redis.call('HLEN', KEYS[1]) == 0 then
+    return {'lost', ''}
+end
+local current = redis.call('HGET', KEYS[2], ARGV[1])
+if (ARGV[2] == '1') ~= (current ~= false) or (current ~= false and current ~= ARGV[3]) then
+    return {'conflict', current or ''}
+end
+if ARGV[4] == '1' then
+    redis.call('HDEL', KEYS[2], ARGV[1])
+else
+    redis.call('HSET', KEYS[2], ARGV[1], ARGV[5])
+end
+redis.call('INCR', KEYS[3])
+redis.call('PUBLISH', ARGV[6], 'x')
+return {'ok', ''}
+"""
+
 
 @dataclass(frozen=True)
 class Stored:
@@ -94,6 +127,7 @@ class Stored:
     notes: dict            # "<NAME>" or "blocked:<id>" -> {"text", "by", "at"}
     rev: int
     guilds: dict | None    # server id -> {name: text}; None = not read
+    unreadable: frozenset = frozenset()    # server ids whose key is not a hash
 
 
 @dataclass(frozen=True)
@@ -111,6 +145,16 @@ class Row:
     invalid: str           # why the stored value is refused, "" when fine
     note: dict | None
     chart_refused: str     # why the chart's value, in force, could not be stored; "" when fine
+
+
+@dataclass(frozen=True)
+class GuildRow:
+    """One setting with scope `server`, for one server's page."""
+    setting: registry.Setting
+    stored: str | None     # the server's own value, as stored; None = uses global
+    value: str             # what core runs with in this server, as Row.value
+    shared: Row            # the global row
+    invalid: str           # why the server's value is refused, "" when fine
 
 
 @dataclass(frozen=True)
@@ -211,22 +255,40 @@ def _objects(hash_values: dict) -> dict:
     return {name: value for name, value in loaded.items() if value is not None}
 
 
-async def read(*, guilds: bool = False) -> Stored:
-    """`guilds` also reads every server's overrides, which takes a SCAN."""
+async def _overrides(redis_key: str) -> dict | None:
+    """One server's hash, None for a key of another type."""
+    try:
+        return await redis_store.redis().hgetall(redis_key)
+    except ResponseError:
+        return None
+
+
+async def read(*, guilds: bool = False, guild: int | None = None) -> Stored:
+    """`guilds` also reads every server's overrides, which takes a SCAN;
+    `guild` reads just that server's."""
     client = redis_store.redis()
     rev = await client.get(_key(runtime_settings.REV))
     try:
         rev = int(rev or 0)
     except ValueError:
         rev = 0
-    overrides = None
+    overrides, unreadable, wanted = None, set(), {}
     if guilds:
-        overrides = {}
         pattern = runtime_settings.guild_key_pattern(redis_store.instance())
         async for redis_key in client.scan_iter(match=pattern, count=1000):
             guild_id = runtime_settings.guild_of_key(redis_key)
             if guild_id is not None:
-                overrides[guild_id] = await client.hgetall(redis_key)
+                wanted[guild_id] = redis_key
+    if guild is not None:
+        wanted[guild] = runtime_settings.guild_key(redis_store.instance(), guild)
+    if guilds or guild is not None:
+        overrides = {}
+        for guild_id, redis_key in wanted.items():
+            values = await _overrides(redis_key)
+            if values is None:
+                unreadable.add(guild_id)
+            else:
+                overrides[guild_id] = values
     return Stored(
         globals=await client.hgetall(_key(runtime_settings.GLOBAL)),
         origin=_objects(await client.hgetall(_key(runtime_settings.ORIGIN))),
@@ -234,6 +296,7 @@ async def read(*, guilds: bool = False) -> Stored:
         notes=_objects(await client.hgetall(_key(runtime_settings.NOTES))),
         rev=rev,
         guilds=overrides,
+        unreadable=frozenset(unreadable),
     )
 
 
@@ -295,6 +358,47 @@ def rows(stored: Stored) -> list:
     """Every managed setting, in the registry's order."""
     env = resolved(stored)
     return [_row(setting, stored, env) for setting in registry.SETTINGS]
+
+
+def guild_rows(stored: Stored, guild_id: int) -> list:
+    """Every setting a server may override, for that server. Needs
+    `read(guild=guild_id)` or `read(guilds=True)`."""
+    env = resolved(stored, guild_id)
+    overrides = stored.guilds.get(guild_id, {})
+    shared_env = resolved(stored)
+    rows_ = []
+    for setting in registry.SETTINGS:
+        if setting.scope != registry.SERVER:
+            continue
+        name = setting.name
+        text = overrides.get(name)
+        if setting.kind == registry.BOOL:
+            value = "1" if switch_on(name, env.get(name)) else "0"
+        else:
+            value = env.get(name, setting.default)
+        rows_.append(GuildRow(setting=setting, stored=text, value=value,
+                              shared=_row(setting, stored, shared_env),
+                              invalid="" if text is None else _refusal(name, text)))
+    return rows_
+
+
+def installed(stored: Stored, features: Mapping, name: str) -> bool:
+    """Whether the chart installed a `needs_chart` feature: what core reported
+    (`features`, the status's chart_features). Before it ever did, the chart's
+    value: the same rule runtime_settings applies to it."""
+    if name in features:
+        return bool(features[name])
+    raw = stored.chart.get(name)
+    if raw is None:
+        # A chart with nothing at all means the bot never started here.
+        return not stored.chart or registry.get(name).default == "1"
+    return raw.strip().lower() not in ("", "0", "false", "no", "off")
+
+
+async def chart_features() -> dict:
+    core = await redis_store.get_json(redis_store.key(admin_protocol.CORE)) or {}
+    features = core.get("chart_features")
+    return features if isinstance(features, dict) else {}
 
 
 # runtime_settings keeps what is loaded in the module. Loading, taking the view
@@ -512,6 +616,74 @@ async def set_note(request: Request, field: str, text: str, *, record: bool = Tr
         await client.hdel(key, field)
     if record:
         await audit.record(request, "settings.note", target=field, old=str(old), new=text)
+
+
+# --- one server's overrides --------------------------------------------------
+async def _write_guild(guild_id: int, name: str, value: str | None, expected: str | None) -> Saved:
+    """The compare and the write. value None removes the field."""
+    try:
+        status, current = await redis_store.redis().eval(
+            _GUILD_SCRIPT, 3,
+            _key(runtime_settings.GLOBAL), runtime_settings.guild_key(redis_store.instance(), guild_id),
+            _key(runtime_settings.REV),
+            name, "0" if expected is None else "1", expected or "", "1" if value is None else "0",
+            value or "", _key(runtime_settings.CHANGED))
+    except ResponseError:
+        if guild_id not in (await read(guild=guild_id)).unreadable:
+            raise
+        return Saved(False, UNREADABLE)
+    if status == "ok":
+        return Saved(True, value=value or "")
+    if status == "conflict":
+        return Saved(False, CONFLICT, conflict=True, value=current)
+    return Saved(False, LOST, value=current)
+
+
+def _per_server(name: str) -> bool:
+    setting = registry.get(name)
+    return setting is not None and setting.scope == registry.SERVER
+
+
+async def save_guild(request: Request, guild_id: int, name: str, text: str, *,
+                     expected: str | None, entry: dict | None = None) -> Saved:
+    """A server's own value, typed by an operator. `expected` is the override
+    the form was drawn with, None when the server used the global value.
+    `entry` (audit.record's arguments) replaces the "settings.override" audit
+    entry, as in `save`."""
+    if not _per_server(name):
+        return Saved(False, NOT_PER_SERVER)
+    try:
+        value = registry.canonical(name, text)
+    except registry.Invalid as exc:
+        return Saved(False, str(exc))
+    stored = await read(guild=guild_id)
+    if registry.get(name).needs_chart and not installed(stored, await chart_features(), name):
+        return Saved(False, NOT_INSTALLED)
+    if expected == value and stored.guilds.get(guild_id, {}).get(name) == value:
+        return Saved(True, value=value)
+    saved = await _write_guild(guild_id, name, value, expected)
+    if saved.ok:
+        await audit.record(request, **(entry or {"action": "settings.override", "target": name,
+                                                 "old": expected or "", "new": value,
+                                                 "guild": str(guild_id)}))
+    return saved
+
+
+async def use_global(request: Request, guild_id: int, name: str, *, expected: str | None) -> Saved:
+    """"Use global": deletes the server's field (plan, 4.3)."""
+    if not _per_server(name):
+        return Saved(False, NOT_PER_SERVER)
+    if expected is None:
+        stored = await read(guild=guild_id)
+        if guild_id in stored.unreadable:
+            return Saved(False, UNREADABLE)
+        if stored.guilds.get(guild_id, {}).get(name) is None:
+            return Saved(True)
+    saved = await _write_guild(guild_id, name, None, expected)
+    if saved.ok:
+        await audit.record(request, "settings.use_global", target=name, old=expected or "",
+                           guild=str(guild_id))
+    return saved
 
 
 # --- export and import -------------------------------------------------------

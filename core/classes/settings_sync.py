@@ -16,9 +16,11 @@ not start with the wrong block list or limits.
 channel, and every 15 seconds when the `rev` counter moved, because pub/sub
 messages are lost while a connection is down.
 
-**Failure rules.** A Redis error is logged and core keeps the last values it
-loaded. So it does when the `global` hash was not empty at the last load and is
-completely empty now (a flush, or a Redis restarted without its data): loading
+**Failure rules.** One server's key that is not a hash only affects that server
+(one warning, naming the key): it keeps the overrides last loaded, and has none
+after a restart; the rest loads. Any other Redis error, the `global` hash's
+included, is logged and core keeps the last values it loaded. So it does when
+the `global` hash was not empty at the last load and is completely empty now (a flush, or a Redis restarted without its data): loading
 that would put the chart's block list and limits back and unblock anyone blocked
 only in Redis. It is logged as an error once, and the poll then reads at every
 tick until the values are back. To really clear everything, restart core: the
@@ -51,6 +53,8 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+
+from redis.exceptions import ResponseError
 
 from classes import runtime_settings, settings_registry as registry, workspace_lifecycle
 from classes.redis_client import text_client
@@ -148,6 +152,8 @@ class SettingsSync:
         self._lock = asyncio.Lock()   # an older read must never be loaded over a newer one
         self._warned = {}             # (guild id or None, name) -> the refused text
         self._unknown = set()
+        self._unreadable = set()      # server keys already warned about: not a hash
+        self._read_guilds = {}        # each server's hash as the last read found it
         self.hook_timeout = hook_timeout
         self._had_global = False      # the last load found a non-empty global hash
         self._gone = False            # it is empty now, and that has been logged
@@ -190,11 +196,31 @@ class SettingsSync:
         rev = _number(await self.redis.get(self._key(runtime_settings.REV)))
         global_values = await self.redis.hgetall(self._key(runtime_settings.GLOBAL))
         guilds = {}
+        unreadable = set()
         pattern = runtime_settings.guild_key_pattern(self.instance)
         async for redis_key in self.redis.scan_iter(match=pattern, count=1000):
             guild_id = runtime_settings.guild_of_key(redis_key)
-            if guild_id is not None:
+            if guild_id is None:
+                continue
+            try:
                 guilds[guild_id] = await self.redis.hgetall(redis_key)
+            except ResponseError as exc:
+                # Not a hash: one server's bad key must not stop every setting.
+                # Only that: any other refusal (no permission, a busy or
+                # read-only Redis) may pass, and counting it as "no overrides"
+                # would switch a server's features back on.
+                if not str(exc).startswith("WRONGTYPE"):
+                    raise
+                unreadable.add(redis_key)
+                # The overrides this process last read stay, as the global
+                # values do when they vanish; after a restart there are none.
+                if guild_id in self._read_guilds:
+                    guilds[guild_id] = self._read_guilds[guild_id]
+                if redis_key not in self._unreadable:
+                    logger.warning(f"Ignoring {redis_key}, which is not a hash: that server keeps the "
+                                   f"overrides last loaded, and has none after a restart ({exc})")
+        self._unreadable = unreadable
+        self._read_guilds = guilds
         return rev, global_values, guilds
 
     async def reload(self, *, timeout: float = REDIS_TIMEOUT_SECONDS) -> runtime_settings.Report:

@@ -11,8 +11,8 @@ Status is one of: not started, in progress, in review, done.
 | Phase | Status | Pull request | Merged |
 |---|---|---|---|
 | 1. Settings in core, no UI | done | #271 | 2026-12-30 |
-| 2. The dashboard, login and global settings | in review | #272 | |
-| 3. Per-server settings and feature requests | not started | | |
+| 2. The dashboard, login and global settings | done | #272 | 2026-12-30 |
+| 3. Per-server settings and feature requests | in review | #282 | |
 | 4. Running work and cancel | not started | | |
 | 5. Schedules and rules | not started | | |
 | 6. Workflows and workspaces | not started | | |
@@ -282,24 +282,57 @@ Notes for later phases:
 
 ## Phase 3: Per-server settings and feature requests
 
-- [ ] The four request-flow defaults of section 16 confirmed with the owner, and recorded in the
-      Decisions table
-- [ ] Servers list (6.3)
-- [ ] A server's Settings tab: override, "Use global" (4.3, 6.3)
-- [ ] A server's Personality and chat tab, through `config_manager` (4.2, 6.3)
-- [ ] Per-server feature switches: the command refuses, the brain gets no tools for it, `/help`
+- [x] The four request-flow defaults of section 16 confirmed with the owner (2026-12-30), and
+      recorded in the Decisions table
+- [x] Servers list (6.3; its running work comes with phase 4)
+- [x] A server's Settings tab: override, "Use global" (4.3, 6.3)
+- [x] A server's Personality and chat tab, through `config_manager` (4.2, 6.3)
+- [x] Per-server feature switches: the command refuses, the brain gets no tools for it, `/help`
       leaves it out (4.7)
-- [ ] One long-lived command tree; commands exist while a feature is on anywhere; syncs batched to
+- [x] One long-lived command tree; commands exist while a feature is on anywhere; syncs batched to
       one a minute (4.7)
-- [ ] `feature_requests.py`, `/features` with its Request button, the Requests page (4.7)
-- [ ] `/features` in `help_catalog.py`, and its note in `core/whats_new.md`
-- [ ] Tests: the four rows of the switch table; a request needs Manage Server, cannot be made
+- [x] `feature_requests.py`, `/features` with its Request button, the Requests page (4.7)
+- [x] `/features` in `help_catalog.py`
+- [ ] The `/features` note in `core/whats_new.md` (not shipped, see below)
+- [x] Tests: the four rows of the switch table; a request needs Manage Server, cannot be made
       twice, and cannot be made again for 7 days after a refusal; approving sets the override
-- [ ] `AGENTS.md` and `docs/admin.md` updated
+- [x] `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **No What's New note for `/features`.** Production runs with the dashboard off, so the note would
+  announce a command it does not have. Announce it when production switches the dashboard on, or
+  gate the note in code.
+- **`/voice` is never removed by the stored switch** (4.7 removes a feature's commands): a call
+  may be running, and `/voice leave` has to end it. The rest of the group answers "switched off".
+- **A command still listed while its sync waits** is answered "switched off" too.
+- **Approve on a waiting plan** reads the workflow switch again, and is refused when it is off.
+- **Requests:** an approval of a feature still off reads as waiting for five minutes. A request for
+  a feature already on is only closed. Decided requests are not listed on the Requests page (the
+  store lists only open ones).
+- **The dashboard has its own bounds where the bot has none:** temperature 0 to 2, personality
+  6000 characters. The voice name is checked for its shape only.
+- **Server overrides record no origin.**
+- **The chat keys are not per instance**, so bots that share a Redis share them. The Servers list
+  also shows, as left, a server that only has stored values or chat keys.
+- **The action names** `requests.read` / `requests.write` were chosen here; the plan names none.
+- **A server key that is not a hash** is skipped, by core and by the dashboard, where it used to
+  stop the whole load. The `global` key still does.
+- **Known and not fixed, on purpose:**
+  - A switch changed during a fifth failed command sync waits for the next switch change (or the
+    bot joining or leaving a server).
+  - Command creates have no daily cap of the bot's own.
+  - A panel opened before a feature was switched off still saves.
+  - An approve racing a refuse can leave the feature on while the request reads refused. Both are
+    in the audit log.
+  - A skipped server key is not in the `invalid` report core sends the dashboard.
+
+Notes for later phases:
+
+- **`can()` already gets the server id** on every route about one server (a test pins it).
+- **Phase 4** adds the running-work column to the Servers list.
+- **`config_manager` now has the chat values' names and bounds.** Core's `/temperature`, `/chance`,
+  voice speed and workspace progress commands could switch to them.
 
 ## Phase 4: Running work and cancel
 

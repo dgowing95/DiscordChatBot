@@ -409,3 +409,102 @@ def test_a_name_the_caller_did_not_carry_is_a_conflict_even_if_never_stored(redi
             [(_, saved)] = run(do(request(), ["BRAIN_TIMEOUT"], expected=expected, charts=charts))
             assert saved.conflict and not saved.ok
     assert values(redis) == {"BRAIN_TIMEOUT": "100"} and not audit_entries(redis)
+
+
+# --- one server's overrides ------------------------------------------------------
+GUILD = 222222222222222222
+GUILD_KEY = PREFIX + f"guild:{GUILD}"
+
+
+def overrides(redis):
+    return run(redis.hgetall(GUILD_KEY))
+
+
+def audit_log(redis):
+    return [fields for _, fields in run(redis.xrange("dcb:admin:v1:test:audit"))]
+
+
+def test_the_twin_is_of_the_servers_script():
+    """Changed the Lua script? Re-read it and settings_script.guild_script."""
+    assert hashlib.sha256(store._GUILD_SCRIPT.encode()).hexdigest() == settings_script.GUILD_SCRIPT_SHA256
+
+
+def test_a_server_override_and_use_global(redis):
+    take_over(redis, BRAIN_TIMEOUT="1800")
+    saved = run(store.save_guild(request(), GUILD, "BRAIN_TIMEOUT", " 60 ", expected=None))
+    assert saved.ok and overrides(redis) == {"BRAIN_TIMEOUT": "60"}
+    assert run(redis.get(PREFIX + "rev")) == "1" and redis.published == [(PREFIX + "changed", "x")]
+
+    assert run(store.use_global(request(), GUILD, "BRAIN_TIMEOUT", expected="60")).ok
+    assert overrides(redis) == {} and run(redis.get(PREFIX + "rev")) == "2"
+    assert len(redis.published) == 2
+    entries = audit_log(redis)
+    assert [(e["action"], e["guild"], e["target"], e["old"], e["new"]) for e in entries] == [
+        ("settings.override", str(GUILD), "BRAIN_TIMEOUT", "", "60"),
+        ("settings.use_global", str(GUILD), "BRAIN_TIMEOUT", "60", "")]
+
+
+def test_saving_the_same_override_writes_nothing(redis):
+    take_over(redis, BRAIN_TIMEOUT="1800")
+    put(redis, f"guild:{GUILD}", BRAIN_TIMEOUT="60")
+    assert run(store.save_guild(request(), GUILD, "BRAIN_TIMEOUT", "60", expected="60")).ok
+    assert run(store.use_global(request(), GUILD, "SHOW_THINKING", expected=None)).ok
+    assert not redis.published and not audit_log(redis)
+
+
+@pytest.mark.parametrize("expected", [None, "90"])
+def test_a_stale_server_save_is_a_conflict(redis, expected):
+    take_over(redis, BRAIN_TIMEOUT="1800")
+    put(redis, f"guild:{GUILD}", BRAIN_TIMEOUT="60")
+    for saved in (run(store.save_guild(request(), GUILD, "BRAIN_TIMEOUT", "70", expected=expected)),
+                  run(store.use_global(request(), GUILD, "BRAIN_TIMEOUT", expected="90"))):
+        assert saved.conflict and saved.value == "60"
+    assert overrides(redis) == {"BRAIN_TIMEOUT": "60"}
+    assert not redis.published and not audit_log(redis)
+
+
+@pytest.mark.parametrize("name", ["CONTENT_GUARD_ENABLED", "QUEUE_WORKERS", "BLOCKED_USER_IDS",
+                                  "DISCORD_TOKEN"])
+def test_only_a_per_server_setting_is_written_for_a_server(redis, name):
+    take_over(redis, BRAIN_TIMEOUT="1800")
+    assert run(store.save_guild(request(), GUILD, name, "1", expected=None)).error == store.NOT_PER_SERVER
+    assert run(store.use_global(request(), GUILD, name, expected="1")).error == store.NOT_PER_SERVER
+    assert overrides(redis) == {} and not redis.published
+
+
+def test_a_refused_value_for_a_server(redis):
+    take_over(redis, BRAIN_TIMEOUT="1800")
+    saved = run(store.save_guild(request(), GUILD, "BRAIN_TIMEOUT", "0", expected=None))
+    assert not saved.ok and "below 1" in saved.error and overrides(redis) == {}
+
+
+def test_nothing_is_saved_for_a_server_into_a_lost_store(redis):
+    put(redis, "chart", BRAIN_TIMEOUT="1800")
+    put(redis, f"guild:{GUILD}", BRAIN_TIMEOUT="60")
+    for saved in (run(store.save_guild(request(), GUILD, "SHOW_THINKING", "1", expected=None)),
+                  run(store.use_global(request(), GUILD, "BRAIN_TIMEOUT", expected="60"))):
+        assert saved.error == store.LOST
+    assert overrides(redis) == {"BRAIN_TIMEOUT": "60"} and not redis.published
+
+
+@pytest.mark.parametrize("features, chart, allowed", [
+    ({"VOICE_ENABLED": False}, "1", False), ({"VOICE_ENABLED": True}, "0", True),
+    ({}, "0", False), ({}, "1", True),
+])
+def test_a_feature_the_chart_did_not_install(redis, features, chart, allowed):
+    take_over(redis, VOICE_ENABLED=chart)
+    run(redis.set("dcb:admin:v1:test:core", json.dumps({"chart_features": features})))
+    saved = run(store.save_guild(request(), GUILD, "VOICE_ENABLED", "1", expected=None))
+    assert saved.ok is allowed
+    assert overrides(redis) == ({"VOICE_ENABLED": "1"} if allowed else {})
+
+
+def test_a_server_key_of_another_type(redis):
+    take_over(redis, BRAIN_TIMEOUT="1800")
+    run(redis.set(GUILD_KEY, "text"))
+    assert run(store.read(guild=GUILD)).unreadable == {GUILD}
+    assert run(store.read(guilds=True)).unreadable == {GUILD}
+    for saved in (run(store.save_guild(request(), GUILD, "BRAIN_TIMEOUT", "60", expected=None)),
+                  run(store.use_global(request(), GUILD, "BRAIN_TIMEOUT", expected="60"))):
+        assert saved.error == store.UNREADABLE
+    assert run(redis.get(GUILD_KEY)) == "text" and not redis.published

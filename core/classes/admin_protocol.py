@@ -24,6 +24,7 @@ USERS = "users"          # hash: user id -> JSON {name, at}
 COMMANDS = "commands"    # stream: what the dashboard asks core to do
 AUDIT = "audit"          # stream: who did what (the dashboard writes it)
 REFUSED = "refused"      # list: refused sign-ins, apart from the audit log
+REQUESTS = "requests"    # hash: "<server id>:<feature>" -> a feature request (feature_requests.py)
 
 CORE_INTERVAL_SECONDS = 10    # core writes its state this often
 CORE_TTL_SECONDS = 30         # and it expires after this: three missed writes

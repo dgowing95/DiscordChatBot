@@ -1,0 +1,79 @@
+{# The whole page under the menu: a decision swaps it. A form carries what its
+   row was drawn with (views/requests_page.py). #}
+{% macro drawn_with(row) -%}
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="by" value="{{ row.by }}">
+<input type="hidden" name="at" value="{{ row.at }}">
+<input type="hidden" name="was_on" value="{{ '1' if row.on else '0' }}">
+{%- endmacro %}
+<div id="requests-body">
+  <header class="page-header">
+    <h1 class="page-title">Requests</h1>
+    {% if not unreadable %}<span class="badge state-over">{{ rows|length }} open</span>{% endif %}
+    <p class="page-lead">Servers asking for a feature that is off for the whole bot, oldest first. The server is not told your answer: <span class="mono">/features</span> shows it the next time someone looks.</p>
+  </header>
+
+  {% if unreadable %}<div class="notice notice-error">{{ unreadable }}</div>{% endif %}
+  {% if locked %}<div class="notice notice-warn">{{ locked }}</div>{% endif %}
+  {% if error and error != locked and error != unreadable %}<div class="notice notice-error" role="alert">{{ error }}</div>{% endif %}
+  {% if message %}<div class="notice notice-info" role="status">{{ message }}</div>{% endif %}
+
+  {% if rows %}
+  <div class="card">
+    <ul class="items">
+      {% for row in rows %}
+      {% set base = "/requests/" ~ row.guild ~ "/" ~ row.feature %}
+      <li id="request-{{ row.guild }}-{{ row.feature }}">
+        <div class="request-who">
+          <p><strong>{{ row.label }}</strong> for <a href="/servers/{{ row.guild }}">{{ row.server }}</a>
+            {% if row.gone %}<span class="badge state-over">the bot left</span>{% endif %}
+            {% if row.on %}<span class="badge state-done">already on</span>
+            {% else %}<span class="badge state-waiting">off</span>{% endif %}
+            {% if not row.installed %}<span class="badge state-over">The chart did not install this</span>{% endif %}
+          </p>
+          <p class="muted">{{ row.about }}</p>
+          <p class="muted">Asked by {{ row.by_name }} <span class="mono">{{ row.by }}</span>{% if row.when %}, {{ row.when }}{% endif %}</p>
+          {% if row.unreadable %}<p class="field-error">This server's stored values cannot be read: the key in Redis holds something else.</p>{% endif %}
+        </div>
+        <div class="request-actions">
+          {% if row.on %}
+          <form method="post" action="{{ base }}/approve" hx-post="{{ base }}/approve" hx-target="#requests-body" hx-swap="outerHTML">
+            {{ drawn_with(row) }}
+            <button type="submit" class="button">Close as approved</button>
+          </form>
+          {% else %}
+          {% if row.installed and not row.unreadable and not locked %}
+          <details class="confirm">
+            <summary class="button button-primary">Approve</summary>
+            <div class="confirm-body">
+              <p>Switch {{ row.label }} on for {{ row.server }}?</p>
+              <p class="muted">If it is switched on but the request cannot be closed, the request stays here as already on. Close it then; nothing is switched twice.</p>
+              <form method="post" action="{{ base }}/approve" hx-post="{{ base }}/approve" hx-target="#requests-body" hx-swap="outerHTML">
+                {{ drawn_with(row) }}
+                <input type="hidden" name="had_value" value="{{ '0' if row.override is none else '1' }}">
+                <input type="hidden" name="expected" value="{{ '' if row.override is none else row.override }}">
+                <button type="submit" class="button button-primary">Yes, approve</button>
+              </form>
+            </div>
+          </details>
+          {% endif %}
+          <details class="confirm">
+            <summary class="button button-danger">Refuse</summary>
+            <div class="confirm-body">
+              <p>Refuse {{ row.label }} for {{ row.server }}? The server cannot ask for it again for {{ days }} days.</p>
+              <form method="post" action="{{ base }}/refuse" hx-post="{{ base }}/refuse" hx-target="#requests-body" hx-swap="outerHTML">
+                {{ drawn_with(row) }}
+                <button type="submit" class="button button-danger">Yes, refuse</button>
+              </form>
+            </div>
+          </details>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% elif not unreadable %}
+  <p class="empty">No open requests. A server asks for a feature with <span class="mono">/features</span> in Discord.</p>
+  {% endif %}
+</div>
