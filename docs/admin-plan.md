@@ -459,8 +459,11 @@ too.
 3. If the id is in `dashboard.admins`, a session is created. If not, the page says the account has
    no access, and the attempt is written to the audit log.
 
-PKCE (`S256`) is added on top of `state` if Discord accepts it for this flow. Check Discord's
-current OAuth documentation when building; `state` plus the client secret is the required part.
+PKCE (`S256`) is used on top of `state`. Checked when phase 2 was built (2026-12-30): Discord's
+OAuth2 documentation says it supports PKCE with the authorization code grant, accepts only `S256`,
+and still wants the verifier when the client also sends its secret. The dashboard sends both. The
+`state` is also set as a short-lived cookie, so a sign-in only finishes in the browser that
+started it.
 
 ### 5.2 Sessions
 

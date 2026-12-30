@@ -1,8 +1,9 @@
 """Settings and their docs stay in step (names only, so it stays cheap).
 
-- Every env var core reads has an AGENTS.md env-table row and an .env.example
-  line (a value or a comment), and every AGENTS.md row names a variable that
-  something reads (core, the other services, the voice sidecar, compose).
+- Every env var core or the dashboard reads has an AGENTS.md env-table row and
+  an .env.example line (a value or a comment), and every AGENTS.md row names a
+  variable that something reads (core, the other services, the voice sidecar,
+  compose).
 - Every values.yaml key is used by a chart template, so an unused value fails.
 - No old name from settings_check.REMOVED is still set by the chart, compose
   or .env.example, where it would make core refuse to start.
@@ -56,9 +57,13 @@ def _reads_env_argument(node: ast.Call) -> bool:
     return any(isinstance(arg, ast.Name) and arg.id == "env" for arg in node.args)
 
 
-def env_names_read_by_core() -> set[str]:
+def dashboard_sources() -> list[Path]:
+    return [path for path in sorted((ROOT / "dashboard").rglob("*.py"))
+            if "tests" not in path.relative_to(ROOT).parts]
+
+
+def env_names_read_in(files) -> set[str]:
     names = set()
-    files = [ROOT / "core" / "main.py", *sorted((ROOT / "core" / "classes").glob("*.py"))]
     for path in files:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -75,8 +80,19 @@ def env_names_read_by_core() -> set[str]:
             elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
                   and node.value.attr == "environ" and isinstance(node.slice, ast.Constant)):
                 names.add(node.slice.value)
+    return names
+
+
+def env_names_read_by_core() -> set[str]:
+    """Core's alone: settings_registry_tests places each of these, and the
+    dashboard's own settings do not belong there."""
+    files = [ROOT / "core" / "main.py", *sorted((ROOT / "core" / "classes").glob("*.py"))]
     # llm_roles builds its names from prefixes (PERSONA_ + MODEL), so it lists them.
-    return names | llm_roles.env_names()
+    return env_names_read_in(files) | llm_roles.env_names()
+
+
+def env_names_read_by_dashboard() -> set[str]:
+    return env_names_read_in(dashboard_sources())
 
 
 def agents_env_rows() -> set[str]:
@@ -103,6 +119,7 @@ def env_example_names() -> set[str]:
 def source_text() -> str:
     """Everything that can read a setting: services, sidecar, compose, e2e."""
     parts = []
+    parts.extend(path.read_text(encoding="utf-8") for path in dashboard_sources())
     for pattern in ("core/main.py", "core/classes/*.py", "speechservice/*.py", "diffusionservice/*.py",
                     "browserservice/*.py", "voicesidecar/*.js", "voicesidecar/src/**/*.js",
                     "docker-compose.yaml"):
@@ -118,6 +135,14 @@ def test_every_env_var_core_reads_is_documented():
     rows, example = agents_env_rows(), env_example_names()
     assert not read - rows, f"read by core but missing from AGENTS.md's env table: {sorted(read - rows)}"
     assert not read - example, f"read by core but missing from .env.example: {sorted(read - example)}"
+
+
+def test_every_env_var_the_dashboard_reads_is_documented():
+    read = env_names_read_by_dashboard() - NOT_SETTINGS - UNDOCUMENTED_UNTIL_USED
+    assert "DASHBOARD_BASE_URL" in read, "the AST walk missed dashboard/config.py"
+    rows, example = agents_env_rows(), env_example_names()
+    assert not read - rows, f"read by the dashboard but missing from AGENTS.md's env table: {sorted(read - rows)}"
+    assert not read - example, f"read by the dashboard but missing from .env.example: {sorted(read - example)}"
 
 
 def test_every_documented_env_var_is_read_somewhere():

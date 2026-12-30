@@ -7,7 +7,7 @@ CI"); this file covers how it runs.
 
 | File | What it does |
 |---|---|
-| `start_stack.sh` | Starts Redis, the speech service, the voice sidecar, core and (in CI, always) a CPU image service with a tiny model, all from the checked-out source. Core's server workspaces run on the runner's own Docker (labelled `dcb.instance=e2e`). Logs go to `e2e/logs/`. |
+| `start_stack.sh` | Starts Redis, the speech service, the voice sidecar, the admin dashboard, core and (in CI, always) a CPU image service with a tiny model, all from the checked-out source. Core's server workspaces run on the runner's own Docker (labelled `dcb.instance=e2e`). Logs go to `e2e/logs/`. |
 | `run_checks.py` | Talks to the bot through a webhook in a private test server and checks the replies through Discord's REST API. |
 | `stop_stack.sh` | Stops everything `start_stack.sh` started. |
 
@@ -27,7 +27,17 @@ Structure, never wording:
 | workspace task | Asked to make a CSV, the bot asked the brain (`discord_bot_brain_calls_total` went up), which posted a `.csv` file in the channel |
 | workflow | `!workflow <a big research job>` (`WORKFLOW_DEV_INJECT`: a webhook cannot use `/task`, and the brain's own hand-off is the model's choice) starts one within a minute: a plan card and a `🧵 Big job · …` closing card (told apart by their container ids, `core/classes/card_kit.py`) and a reply after it are posted, and `discord_bot_workflows_total` goes up. A webhook cannot press Approve and an unanswered plan is cancelled, so `!workflow` approves its plan at once; it may end done or partly done |
 | voice call | `!voice_join` joins the voice channel (Discord shows it), the greeting is spoken, a spoken question is answered aloud, and "leave" ends the call |
+| dashboard up | The admin dashboard answers `/healthz` |
+| dashboard signed out | `GET /settings` with no session redirects to `/login` |
+| dashboard setting | Signed in with the dev login, saving `DOUBLE_REPLY_CHANCE` on the settings page changes it in Redis, and core logs `Settings changed: DOUBLE_REPLY_CHANCE` within 20 seconds |
 | no tracebacks | core's log has no Python traceback |
+
+**The dashboard is on for the whole run.** `start_stack.sh` gives core
+`DASHBOARD_ENABLED=1`, so every check runs with core taking its settings from
+Redis. The path with the dashboard off, which is how a bot without the
+dashboard runs, is covered by the unit tests only. The checks sign in with
+`DASHBOARD_DEV_LOGIN` (a made-up id on `127.0.0.1`), so they need no secret;
+the Discord login itself is not checked here.
 
 Each case waits on core's own metrics (`reply_latency_seconds` by outcome, the
 voice counters) rather than sleeping. Every run uses its own thread.

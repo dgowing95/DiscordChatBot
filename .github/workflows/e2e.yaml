@@ -17,6 +17,7 @@ on:
       - speechservice/requirements.txt
       - diffusionservice/requirements.txt
       - voicesidecar/package-lock.json
+      - dashboard/**
       - e2e/**
   workflow_dispatch:
 
@@ -63,7 +64,7 @@ jobs:
           changed=$(git diff --name-only "$BASE" "$HEAD")
           printf '%s\n' "$changed"
           run=false
-          if grep -qE '^(core|speechservice|voicesidecar|diffusionservice|e2e)/|^\.github/workflows/e2e\.yaml$' <<< "$changed"; then
+          if grep -qE '^(core|dashboard|speechservice|voicesidecar|diffusionservice|e2e)/|^\.github/workflows/e2e\.yaml$' <<< "$changed"; then
             run=true
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -152,6 +153,7 @@ jobs:
           echo "core=$(from python core/Dockerfile)" >> "$GITHUB_OUTPUT"
           echo "speech=$(from python speechservice/Dockerfile)" >> "$GITHUB_OUTPUT"
           echo "diffusion=$(from python diffusionservice/Dockerfile)" >> "$GITHUB_OUTPUT"
+          echo "dashboard=$(from python dashboard/Dockerfile)" >> "$GITHUB_OUTPUT"
           echo "node=$(from node voicesidecar/Dockerfile)" >> "$GITHUB_OUTPUT"
 
       - id: core_python
@@ -166,6 +168,10 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ steps.versions.outputs.diffusion }}
+      - id: dashboard_python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ steps.versions.outputs.dashboard }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.versions.outputs.node }}
@@ -174,11 +180,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cache
-          key: e2e-${{ runner.os }}-${{ hashFiles('core/requirements.txt', 'speechservice/requirements.txt', 'diffusionservice/requirements.txt', 'voicesidecar/package-lock.json', 'e2e/start_stack.sh') }}
+          key: e2e-${{ runner.os }}-${{ hashFiles('core/requirements.txt', 'speechservice/requirements.txt', 'diffusionservice/requirements.txt', 'dashboard/requirements.txt', 'voicesidecar/package-lock.json', 'e2e/start_stack.sh') }}
           restore-keys: e2e-${{ runner.os }}-
 
       # After the restore, so the restored caches are already counted. The
-      # rest (three fresh venvs under the workspace's .e2e/, CPU torch
+      # rest (four fresh venvs under the workspace's .e2e/, CPU torch
       # included, plus any model not cached yet) needs about 8 GB. GitHub
       # only guarantees ~14 GB in all (ubuntu-24.04 had 86 GB free when this
       # moved here); fail here with a clear message rather than mid-install
@@ -201,6 +207,7 @@ jobs:
           CORE_PYTHON: ${{ steps.core_python.outputs.python-path }}
           SPEECH_PYTHON: ${{ steps.speech_python.outputs.python-path }}
           DIFFUSION_PYTHON: ${{ steps.diffusion_python.outputs.python-path }}
+          DASHBOARD_PYTHON: ${{ steps.dashboard_python.outputs.python-path }}
           E2E_LLM_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: e2e/start_stack.sh
 

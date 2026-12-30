@@ -4,15 +4,15 @@
 # e2e/stop_stack.sh stops them. Linux only (the CI runner).
 #
 # Started here: Redis (empty, local), the speech service, the voice sidecar,
-# core itself and, with E2E_LOCAL_DIFFUSION=1 (what CI always uses), the PR's
+# the admin dashboard, core itself and, with E2E_LOCAL_DIFFUSION=1 (what CI always uses), the PR's
 # image service on the CPU with a tiny model. The LLM is the real one at
 # E2E_LLM_HOST; an image service of your own can be given as
 # E2E_DIFFUSION_URL instead of the local one.
 #
 # Required: E2E_DISCORD_TOKEN, E2E_LLM_HOST, E2E_MODEL, and E2E_DIFFUSION_URL
 # unless E2E_LOCAL_DIFFUSION=1.
-# Optional: CORE_PYTHON / SPEECH_PYTHON / DIFFUSION_PYTHON (interpreters for
-# each service's venv; default python3), E2E_CACHE (model + package caches),
+# Optional: CORE_PYTHON / SPEECH_PYTHON / DIFFUSION_PYTHON / DASHBOARD_PYTHON
+# (interpreters for each service's venv; default python3), E2E_CACHE (model + package caches),
 # E2E_TINY_IMAGE_MODEL, E2E_LLM_API_KEY (for an LLM that checks a key, such
 # as a hosted API or Strata; empty = core's placeholder),
 # E2E_LLM_EXTRA_HEADERS (core's LLM_EXTRA_HEADERS: name=value,... sent with
@@ -103,6 +103,21 @@ if [ "${E2E_LOCAL_DIFFUSION:-0}" = 1 ]; then
   DIFFUSION_URL=http://127.0.0.1:8001
 fi
 
+# -- Admin dashboard: run from the repository root, with core/ on the path for
+# `classes.X`. It signs in with the dev login (a made-up id; localhost only), so
+# no secret is needed. Same Redis and instance label as core.
+venv dashboard "${DASHBOARD_PYTHON:-python3}" -r "$ROOT/dashboard/requirements.txt"
+(
+  # None of the caller's Redis password: this Redis has none.
+  unset REDIS_PASSWORD
+  export REDIS_HOST=127.0.0.1 WORKSPACE_INSTANCE=e2e PYTHONPATH="$ROOT:$ROOT/core"
+  export DASHBOARD_BASE_URL=http://127.0.0.1:8010
+  export DASHBOARD_ADMINS=123456789012345678 DASHBOARD_DEV_LOGIN=123456789012345678
+  start dashboard "$ROOT" "$WORK/dashboard/bin/python" -m uvicorn dashboard.app:app \
+    --host 127.0.0.1 --port 8010 --no-proxy-headers
+)
+wait_http dashboard http://127.0.0.1:8010/healthz 60
+
 # -- Core: the bot itself, with the PR's code and dependencies
 venv core "${CORE_PYTHON:-python3}" -r "$ROOT/core/requirements.txt"
 wait_http speech http://127.0.0.1:8002/health 900
@@ -115,6 +130,9 @@ fi
   # outlast the whole voice case.
   export DISCORD_TOKEN="$DISCORD_TOKEN_VALUE"
   export REDIS_HOST=127.0.0.1
+  unset REDIS_PASSWORD
+  # Core loads stored settings, so a save in the dashboard reaches it.
+  export DASHBOARD_ENABLED=1
   # Settings v3 renamed or removed make core refuse to start
   # (classes/settings_check.py), so none may leak in from the runner's
   # environment. The list comes from core itself, so it never drifts.

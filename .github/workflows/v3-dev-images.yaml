@@ -44,6 +44,10 @@ jobs:
             context: ./browserservice
           - kind: voice
             context: ./voicesidecar
+          # core's modules come in as a second, named context
+          - kind: dashboard
+            context: ./dashboard
+            build_contexts: classes=./core/classes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,6 +67,7 @@ jobs:
         with:
           push: true
           context: ${{ matrix.context }}
+          build-contexts: ${{ matrix.build_contexts }}
           tags: ghcr.io/dgowing95/discordchatbot:${{ matrix.kind }}-v3-${{ github.sha }},ghcr.io/dgowing95/discordchatbot:${{ matrix.kind }}-v3-latest
           cache-from: |
             type=registry,ref=ghcr.io/dgowing95/discordchatbot:${{ matrix.kind }}-buildcache-v3
