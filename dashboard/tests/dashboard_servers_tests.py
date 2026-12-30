@@ -180,6 +180,14 @@ def test_override_and_use_global(client, started, headers):
     assert "gave a server its own" in client.get("/").text
 
 
+@pytest.mark.parametrize("headers", [HX, {}])
+def test_use_global_on_an_unreadable_server_key_is_refused(client, started, headers):
+    run(started.set(PREFIX + "guild:" + GUILD, "not a hash"))
+    reply = post(client, "BRAIN_TIMEOUT", path="/global", headers=headers)
+    assert reply.status_code == 422 and "Nothing was saved" in reply.text
+    assert run(started.get(PREFIX + "guild:" + GUILD)) == "not a hash" and not audit_log(started)
+
+
 @pytest.mark.parametrize("shared, own, result, badge", [
     ("1", None, "On", "uses global"),
     ("1", "0", "Off", "overridden for this server"),
@@ -346,6 +354,15 @@ def test_the_old_progress_value_is_shown_and_not_moved_by_looking(client, starte
     assert chat_value(started, "workspace_progress") is None
     assert say(client, "workspace_progress", "0").status_code == 303
     assert chat_value(started, "workspace_progress") == "False"
+
+
+@pytest.mark.parametrize("typed, word", [("1", "on"), ("0", "off")])
+def test_the_overview_says_a_chat_switch_as_on_or_off(client, started, typed, word):
+    start = "True" if typed == "0" else None
+    if start is not None:
+        run(started.set(f"dcb:{GUILD}:workspace_progress", start))
+    assert say(client, "workspace_progress", typed, start).status_code == 303
+    assert f"changed the live progress: to {word}" in client.get("/").text
 
 
 @pytest.mark.parametrize("headers", [HX, {}])

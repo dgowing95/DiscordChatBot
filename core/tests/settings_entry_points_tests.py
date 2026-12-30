@@ -56,7 +56,7 @@ NO_SERVER = {
     ("main.py", "on_raw_message_edit"): "drops cached images; reads no server setting",
     ("main.py", "on_voice_state_update"): "only calls session methods, which set their own",
     ("main.py", "on_guild_join"): "the dashboard's list; the command sync reads every server by id",
-    ("main.py", "on_guild_available"): "tells the dashboard a server is there; reads no server setting",
+    ("main.py", "on_guild_available"): "the dashboard's list; the command sync reads every server by id",
     ("main.py", "on_guild_remove"): "the dashboard's list; the command sync reads every server by id",
     ("main.py", "on_guild_update"): "tells the dashboard a server's name; reads no server setting",
     ("main.py", "start_worker"): "the worker sets the server of each item it takes",

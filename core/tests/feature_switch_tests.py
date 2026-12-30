@@ -184,6 +184,17 @@ async def test_voice_is_registered_exactly_when_the_chart_has_it(monkeypatch, ch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("dashboard", [True, False])
+async def test_a_server_becoming_available_asks_for_a_command_sync(monkeypatch, dashboard):
+    if not dashboard:
+        monkeypatch.delenv("DASHBOARD_ENABLED")
+    client = SimpleNamespace(admin_status=None, command_sync=MagicMock())
+    monkeypatch.setattr(m, "client", client)
+    await m.on_guild_available(SimpleNamespace(id=GUILD))
+    assert client.command_sync.request.call_count == int(dashboard)
+
+
+@pytest.mark.asyncio
 async def test_a_server_the_bot_has_left_keeps_no_commands(monkeypatch):
     client, tree = _real_tree(monkeypatch, OTHER)
     rs.load({"SKILLS_ENABLED": "0"}, {GUILD: {"SKILLS_ENABLED": "1"}})
@@ -424,6 +435,20 @@ async def test_an_old_button_with_the_dashboard_off_reads_no_redis(monkeypatch):
     assert "not available" in replied_text(ctx)
 
 
+@pytest.mark.asyncio
+async def test_the_card_reads_the_requests_once(redis):
+    rs.load({"SKILLS_ENABLED": "0", "EVENTS_ENABLED": "0"})
+    instance = workspace_lifecycle.instance({"WORKSPACE_INSTANCE": "test-bot"})
+    for guild, feature in ((GUILD, "skills"), (OTHER, "events")):
+        await fr.request(redis, instance, guild_id=guild, feature=feature, user_id=42,
+                         user_name="Alex", now=time.time())
+    redis.hget = AsyncMock(side_effect=AssertionError("one read for each feature"))
+    redis.hgetall = AsyncMock(wraps=redis.hgetall)
+    found = await feature_commands._requests(GUILD)
+    assert list(found) == ["skills"] and found["skills"].guild == GUILD
+    redis.hgetall.assert_awaited_once()
+
+
 def _refused(at):
     return fr.Request(GUILD, "skills", "42", "Alex", 0.0, "refused", "9", at)
 
@@ -481,7 +506,7 @@ def _down(how):
     async def hang(*args):
         await asyncio.sleep(60)
 
-    return lambda: SimpleNamespace(hget=hang)
+    return lambda: SimpleNamespace(hget=hang, hgetall=hang)
 
 
 @pytest.mark.asyncio

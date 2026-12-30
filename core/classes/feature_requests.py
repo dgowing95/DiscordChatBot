@@ -211,6 +211,14 @@ async def get(redis, instance: str, guild_id, feature: str) -> Request | None:
     return _decode(field, await redis.hget(_key(instance), field))
 
 
+async def for_guild(redis, instance: str, guild_id) -> dict:
+    """One server's requests by feature, in one read."""
+    stored = await redis.hgetall(_key(instance))
+    prefix = f"{int(guild_id)}:"
+    found = (_decode(field, raw) for field, raw in stored.items() if field.startswith(prefix))
+    return {r.feature: r for r in found if r is not None}
+
+
 async def open_requests(redis, instance: str) -> list[Request]:
     """Every open request, the oldest first."""
     stored = await redis.hgetall(_key(instance))

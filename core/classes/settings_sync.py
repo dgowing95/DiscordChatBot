@@ -16,11 +16,11 @@ not start with the wrong block list or limits.
 channel, and every 15 seconds when the `rev` counter moved, because pub/sub
 messages are lost while a connection is down.
 
-**Failure rules.** One server's key that is not a hash only loses that server
-its overrides (one warning, naming the key); the rest loads. Any other Redis
-error, the `global` hash's included, is logged and core keeps the last values it
-loaded. So it does when the `global` hash was not empty at the last load and is
-completely empty now (a flush, or a Redis restarted without its data): loading
+**Failure rules.** One server's key that is not a hash only affects that server
+(one warning, naming the key): it keeps the overrides last loaded, and has none
+after a restart; the rest loads. Any other Redis error, the `global` hash's
+included, is logged and core keeps the last values it loaded. So it does when
+the `global` hash was not empty at the last load and is completely empty now (a flush, or a Redis restarted without its data): loading
 that would put the chart's block list and limits back and unblock anyone blocked
 only in Redis. It is logged as an error once, and the poll then reads at every
 tick until the values are back. To really clear everything, restart core: the

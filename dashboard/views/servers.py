@@ -112,10 +112,6 @@ async def _server(guild_id: str) -> dict:
 
 
 # --- the Settings tab ------------------------------------------------------------------
-def _shared_origin(shared: store.Row, names: dict) -> str:
-    return "Default" if shared.stored is None and shared.chart is None else _origin_text(shared, names)
-
-
 class _Settings:
     """One read of everything the rows need."""
 
@@ -151,7 +147,7 @@ class _Settings:
             "overridden": row.stored is not None,
             "in_force": _shown(setting, row.value) if row.value else "Default",
             "shared": _shown(setting, shared.value) if shared.value else "Default",
-            "shared_origin": _shared_origin(shared, self.names),
+            "shared_origin": _origin_text(shared, self.names),
             "installed": not setting.needs_chart or store.installed(self.stored, self.features, name),
             "error": error, "locked": bool(self.locked) or self.unreadable,
         }

@@ -96,8 +96,7 @@ def features_card(guild_id, requests: dict, manage: bool) -> K.CardSpec:
 
 async def _requests(guild_id) -> dict:
     redis, instance = text_client(), workspace_lifecycle.instance(os.environ)
-    found = {key: await fr.get(redis, instance, guild_id, key) for key in fr.FEATURES}
-    return {key: request for key, request in found.items() if request is not None}
+    return await fr.for_guild(redis, instance, guild_id)
 
 
 async def _panel(interaction) -> K.CardSpec:

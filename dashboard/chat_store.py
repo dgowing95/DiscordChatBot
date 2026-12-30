@@ -182,11 +182,9 @@ class Saved:
     conflict: bool = False
 
 
-def _unchanged(value: Value, new: str | None, typed: str) -> bool:
+def _unchanged(value: Value, new: str | None) -> bool:
     """Whether saving would change nothing the bot does, so that pressing Save
     on an untouched field writes and audits nothing."""
-    if _lines(typed) and value.stored is not None and _lines(typed) == _lines(value.stored):
-        return True
     if value.field.name == cm.WORKSPACE_PROGRESS:
         now = value.legacy if value.stored is None else value.stored
         return cm.switch_is_on(now) == cm.switch_is_on(new)
@@ -214,7 +212,7 @@ async def save(request: Request, guild_id: int, name: str, typed: str, *, drawn:
         new = _parse(name, typed)
     except ValueError as exc:
         return Saved(False, str(exc))
-    if _unchanged(value, new, typed):
+    if _unchanged(value, new):
         return Saved(True)
     if not await _config().replace_setting(name, value.stored, new, guild_id):
         return Saved(False, CONFLICT, conflict=True)

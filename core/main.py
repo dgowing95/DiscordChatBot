@@ -578,9 +578,11 @@ async def on_guild_join(guild):
 @client.event
 async def on_guild_available(guild):
     # A server Discord had down when the bot became ready is in the
-    # dashboard's list only from here.
+    # dashboard's list only from here. The commands are looked at again, as for
+    # a join (nothing is synced when they have not changed).
     if client.admin_status is not None:
         await client.admin_status.set_guild(guild)
+    await _servers_changed()
 
 
 @client.event

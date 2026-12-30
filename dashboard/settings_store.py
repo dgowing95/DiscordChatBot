@@ -675,6 +675,8 @@ async def use_global(request: Request, guild_id: int, name: str, *, expected: st
         return Saved(False, NOT_PER_SERVER)
     if expected is None:
         stored = await read(guild=guild_id)
+        if guild_id in stored.unreadable:
+            return Saved(False, UNREADABLE)
         if stored.guilds.get(guild_id, {}).get(name) is None:
             return Saved(True)
     saved = await _write_guild(guild_id, name, None, expected)
