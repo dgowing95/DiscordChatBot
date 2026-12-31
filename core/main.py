@@ -349,17 +349,23 @@ _RESET = {
     "later": "The workspace is in use, so it resets as soon as it is free",
     "started": "The reset has started and is still running",
     "unknown server": "The bot is not in that server",
+    "starting": "The bot is still starting",
 }
 
 
 def _reset_result(outcome: str) -> str:
-    return admin_protocol.result(outcome != "unknown server", _RESET[outcome], {"outcome": outcome})
+    refused = outcome in ("unknown server", "starting")
+    return admin_protocol.result(not refused, _RESET[outcome], {"outcome": outcome})
 
 
-def _reset_done(task) -> None:
+def _reset_done(task, guild_id: int) -> None:
     _resets.discard(task)
-    if not task.cancelled() and task.exception() is not None:
-        logger.error("A workspace reset from the dashboard failed", exc_info=task.exception())
+    if task.cancelled():
+        logger.warning(f"The workspace reset of server {guild_id} was cut off before it finished, "
+                       "so its files may come back")
+    elif task.exception() is not None:
+        logger.error(f"The workspace reset of server {guild_id} from the dashboard failed",
+                     exc_info=task.exception())
 
 
 async def reset_workspace(args: dict, by: str) -> str:
@@ -368,12 +374,15 @@ async def reset_workspace(args: dict, by: str) -> str:
     command may and a reset cut off half-way would leave its files behind."""
     from classes.workspace_manager import workspaces
     guild_id = int(args["guild"])
+    # Before the gateway is ready no server is known yet.
+    if not client.is_ready():
+        return _reset_result("starting")
     if client.get_guild(guild_id) is None:
         return _reset_result("unknown server")
     with runtime_settings.use_guild(guild_id):
         task = asyncio.create_task(workspaces().reset(guild_id))
     _resets.add(task)
-    task.add_done_callback(_reset_done)
+    task.add_done_callback(lambda done: _reset_done(done, guild_id))
     done, _ = await asyncio.wait({task}, timeout=RESET_ANSWER_SECONDS)
     return _reset_result(task.result() if done else "started")
 

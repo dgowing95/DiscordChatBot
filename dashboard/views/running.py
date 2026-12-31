@@ -179,12 +179,15 @@ async def _press(request: Request, user: User, run_id: str, kind: str,
     """Sends the cancel, unless the bot is not reporting, and records the
     press. A run that is not listed is sent too: core's list is written again
     after a Redis outage, so only core can say it has finished. (the outcome,
-    the run as it was published). `server` is recorded when the run is not
-    listed, for a page that knows which server it pressed from."""
+    the run as it was published). `server` is the id a route checked, for a
+    page about one server: it is checked against and recorded when the run is
+    not listed."""
+    if server and not _SERVER_ID.fullmatch(server):
+        raise HTTPException(404)
     run = await published.run(run_id)
     # The server comes from Redis: anything but an id counts as no server.
     guild = run["guild"] if run and _SERVER_ID.fullmatch(run["guild"]) else None
-    if not auth.can(user, "runs.cancel", guild):
+    if not auth.can(user, "runs.cancel", guild or server or None):
         raise HTTPException(403)
     if await redis_store.get_json(redis_store.key(admin_protocol.CORE)) is None:
         outcome = "not sent"

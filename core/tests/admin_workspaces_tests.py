@@ -6,6 +6,7 @@ Run from the repo root: pytest core/tests/admin_workspaces_tests.py
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -181,6 +182,7 @@ def _outcome(result):
 
 @pytest.fixture
 def known(monkeypatch):
+    monkeypatch.setattr(m.client, "is_ready", lambda: True)
     monkeypatch.setattr(m.client, "get_guild", lambda guild_id: object() if guild_id == int(GUILD) else None)
 
 
@@ -243,6 +245,61 @@ async def test_even_a_cancelled_handler_leaves_the_reset_running(monkeypatch, kn
     release.set()
     await asyncio.wait(list(m._resets))
     assert ended == [int(GUILD)]
+
+
+@pytest.mark.asyncio
+async def test_before_the_gateway_is_ready_nothing_is_reset(monkeypatch, known):
+    monkeypatch.setattr(m.client, "is_ready", lambda: False)
+    _spaces(monkeypatch, None)
+    result = await m.reset_workspace({"guild": GUILD}, "")
+    assert _outcome(result) == "starting" and not json.loads(result)["ok"]
+
+
+# --- a reset at shutdown ---------------------------------------------------------
+@pytest.fixture
+def closing(monkeypatch, known):
+    """A bot whose shutdown has only the workspaces to deal with."""
+    from classes import workflows, workspace_manager
+    ns = SimpleNamespace(release=asyncio.Event(), log=[], bot=m.Bot(intents=m.intents))
+
+    async def reset(guild_id):
+        await ns.release.wait()
+        ns.log.append("reset")
+        return "now"
+
+    async def saves():
+        ns.log.append("saves")
+        ns.release.set()
+
+    ns.spaces = SimpleNamespace(reset=reset, shutdown=saves)
+    monkeypatch.setattr(workspace_manager, "workspaces", lambda: ns.spaces)
+    monkeypatch.setattr(workflows, "shutdown", AsyncMock())
+    monkeypatch.setattr(m, "RESET_ANSWER_SECONDS", 0.01)
+    return ns
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_reset_beside_the_saves(closing):
+    await m.reset_workspace({"guild": GUILD}, "")
+    # The reset ends only once the saves have run: one after the other would hang.
+    await asyncio.wait_for(closing.bot._shut_down(), 1)
+    assert closing.log == ["saves", "reset"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_does_not_wait_for_ever_and_a_cut_off_reset_is_logged(closing, monkeypatch, caplog):
+    monkeypatch.setattr(m, "RESET_SHUTDOWN_SECONDS", 0.01)
+    closing.spaces.shutdown = AsyncMock()
+    await m.reset_workspace({"guild": GUILD}, "")
+    await asyncio.wait_for(closing.bot._shut_down(), 1)
+    [task] = m._resets
+    assert not task.done()
+    task.cancel()                               # as the loop's end does
+    await asyncio.wait([task])
+    await asyncio.sleep(0)
+    assert not m._resets
+    [warning] = [r for r in caplog.records if "cut off" in r.getMessage()]
+    assert warning.levelname == "WARNING" and GUILD in warning.getMessage()
 
 
 def test_the_answer_comes_within_the_commands_limit():

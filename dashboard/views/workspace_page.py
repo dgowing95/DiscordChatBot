@@ -39,7 +39,10 @@ OUTCOMES = {
     "later": ("The workspace is in use, so it resets as soon as it is free.", "info"),
     "started": ("The reset has started and is still running. It finishes by itself.", "info"),
     "unknown server": ("The bot is not in this server, so nothing was reset.", "warn"),
-    "no answer": (f"{commands.NO_ANSWER}. This press will not take effect later.", "error"),
+    "starting": ("The bot is still starting, so nothing was reset. Try again in a moment.", "warn"),
+    # The reset runs in a task of its own, so no answer does not mean no reset.
+    "no answer": (f"{commands.NO_ANSWER}, so it may have been reset. Look at the page to see.",
+                  "error"),
     "failed": ("The bot could not reset it.", "error"),
     "not sent": ("The bot is not reporting, so nothing was sent.", "warn"),
     "unknown": ("The answer could not be read, so it may have been reset. Look at the page to see.",
@@ -69,10 +72,16 @@ def _size(bytes_: int) -> str:
     return f"{value:.1f} GB"
 
 
+def _spaced(text: str) -> str:
+    """Runs of any white space (a non-breaking one too) as one space, so a name
+    that has them can be typed."""
+    return " ".join(text.split())
+
+
 def _confirm_word(server: dict) -> dict:
     """What the operator types: the server's name, or its id when none is
     known."""
-    name = server["name"].strip()
+    name = _spaced(server["name"])
     return {"word": name or server["id"], "named": bool(name) and name != server["id"]}
 
 
@@ -80,9 +89,11 @@ async def _context(guild_id: str) -> dict:
     core = await redis_store.get_json(redis_store.key(admin_protocol.CORE))
     state = None
     if core is not None:
-        entries = await redis_store.get_hash(redis_store.key(admin_protocol.WORKSPACES))
-        if entries is not None:
-            entry = admin_protocol.parse_workspace(entries.get(guild_id))
+        unread = object()
+        text = await redis_store.get_field(redis_store.key(admin_protocol.WORKSPACES), guild_id,
+                                           unread=unread)
+        if text is not unread:
+            entry = admin_protocol.parse_workspace(text)
             state = entry or {"running": False, "calls": 0, "reset_waiting": False}
     record = await redis_store.get_json(workspace_lifecycle.record_key(guild_id))
     foreign = record is not None and record.get("instance") != redis_store.instance()
@@ -169,9 +180,9 @@ async def reset(guild_id: str, request: Request,
     confirm = _confirm_word(server)
     form = await request.form()
     typed, shown = form.get("name"), form.get("shown")
-    if not isinstance(shown, str) or shown.strip() != confirm["word"]:
+    if not isinstance(shown, str) or _spaced(shown) != confirm["word"]:
         outcome = "renamed"
-    elif not isinstance(typed, str) or typed.strip() != confirm["word"]:
+    elif not isinstance(typed, str) or _spaced(typed) != confirm["word"]:
         outcome = "wrong name"
     else:
         outcome = await _press(request, user, guild_id)

@@ -9,7 +9,7 @@ import pytest
 
 from classes import admin_protocol
 
-from dashboard import commands
+from dashboard import auth, commands, redis_store
 
 CORE = "dcb:admin:v1:test:core"
 RUNS = "dcb:admin:v1:test:runs"
@@ -124,6 +124,52 @@ def test_a_record_still_live_is_not_shown_as_running(client, redis):
     assert "Not running" in text and "cancel" not in text.split("<h2>Recent</h2>")[1]
 
 
+def test_with_running_work_unreadable_nothing_reads_not_running(client, redis):
+    record(redis, DONE_ID, state="running")
+    do(redis.set(RUNS, "not a hash"))
+    text = page(client)
+    assert "Last seen: working" in text and "Not running" not in text
+
+
+def _not_text(*args, **kwargs):
+    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+@pytest.mark.parametrize("command", ["get", "hget", "hgetall", "strlen", "zrevrange", "mget"])
+def test_a_value_that_is_not_utf8_reads_as_unreadable(redis, client, monkeypatch, command):
+    do(redis.set("plain", "{}"))
+    original = getattr(redis, command)
+
+    async def fail(name, *args):
+        if name == "plain" or name == ["plain"]:
+            _not_text()
+        return await original(name, *args)
+
+    monkeypatch.setattr(redis, command, fail)
+    helper = {"get": lambda: redis_store.get_json("plain"), "hget": lambda: redis_store.get_field("plain", "f"),
+              "hgetall": lambda: redis_store.get_hash("plain"),
+              "strlen": lambda: redis_store.get_length("plain"),
+              "zrevrange": lambda: redis_store.get_newest("plain", 5),
+              "mget": lambda: redis_store.get_many(["plain"])}[command]
+    assert do(helper()) == ([ "{}" ] if command == "mget" else None)
+
+
+def test_one_record_that_is_not_text_leaves_the_others(client, redis, monkeypatch):
+    record(redis, DONE_ID)
+    record(redis, LIVE_ID)
+    original = redis.get
+
+    async def get(name):
+        return _not_text() if name.endswith(LIVE_ID) else await original(name)
+
+    async def mget(names):
+        _not_text()
+
+    monkeypatch.setattr(redis, "get", get)
+    monkeypatch.setattr(redis, "mget", mget)
+    assert page(client).count("Price report") == 1
+
+
 def test_no_cancel_while_the_bot_is_not_reporting(client, redis):
     record(redis, LIVE_ID, state="running")
     running_entry(redis)
@@ -154,6 +200,19 @@ def test_another_servers_workflow_cannot_be_cancelled_from_here(client, redis, b
     for run_id in (LIVE_ID, DONE_ID, "a" * 32, "nonsense"):
         assert cancel(client, run_id).status_code == 404
     assert STREAM not in redis.data and not audited(redis)
+
+
+def test_an_unlisted_one_is_checked_against_the_pages_server(client, redis, bot, monkeypatch):
+    record(redis, DONE_ID)
+    asked = []
+
+    def can(user, action, guild_id=None):
+        asked.append((action, guild_id))
+        return True
+
+    monkeypatch.setattr(auth, "can", can)
+    cancel(client, DONE_ID, htmx=False)
+    assert [guild for action, guild in asked if action == "runs.cancel"] == [GUILD, GUILD]
 
 
 def test_a_finished_one_that_is_no_longer_listed_is_answered(client, redis, bot):

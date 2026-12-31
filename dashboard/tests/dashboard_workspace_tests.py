@@ -173,12 +173,30 @@ def test_a_server_with_no_known_name_asks_for_its_id(client, redis, bot):
     (admin_protocol.result(True, "x", {"outcome": "started"}), "started", "still running"),
     (admin_protocol.result(False, "x", {"outcome": "unknown server"}), "unknown server", "not in this server"),
     (admin_protocol.result(False, "The bot could not do that"), "failed", "could not reset"),
-    (None, "no answer", "did not answer"),
+    (None, "no answer", "did not answer, so it may have been reset"),
+    (admin_protocol.result(False, "x", {"outcome": "starting"}), "starting", "still starting"),
 ])
 def test_every_answer_is_said_and_audited(client, redis, bot, answer, outcome, words):
     bot["answer"] = answer
     assert words in reset(client).text
     assert [e["new"] for e in audited(redis)] == [outcome]
+
+
+def test_an_answer_that_cannot_be_read_is_unknown(client, redis, monkeypatch):
+    async def fail(*args):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(commands, "send", fail)
+    assert "may have been reset" in reset(client).text
+    assert [e["new"] for e in audited(redis)] == ["unknown"]
+
+
+@pytest.mark.parametrize("name", ["Two  spaces", "No\u00a0break"])
+def test_a_name_with_odd_spaces_can_be_typed(client, redis, bot, name):
+    do(redis.hset(GUILDS, GUILD, admin_protocol.guild_entry(name, "", 5)))
+    reset(client, typed=" ".join(name.split()), shown=name)
+    assert sent(redis) == [("workspace.reset", {"guild": GUILD})]
+    assert "nothing was reset" in reset(client, typed=" ".join(name.split()).lower(), shown=name).text
 
 
 def test_nothing_is_sent_while_the_bot_is_not_reporting(client, redis, bot):

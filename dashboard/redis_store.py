@@ -109,21 +109,35 @@ async def get_hash(redis_key: str) -> dict | None:
     return await _read(redis_key, redis().hgetall(redis_key))
 
 
-async def get_field(redis_key: str, field: str) -> str | None:
-    """One field of a hash, or None, also when the key is of another type."""
-    return await _read(redis_key, redis().hget(redis_key, field))
+async def get_field(redis_key: str, field: str, unread=None) -> str | None:
+    """One field of a hash, or None when there is none. `unread` is what a key
+    or value that cannot be read gives, to tell the two apart."""
+    return await _read(redis_key, redis().hget(redis_key, field), unread)
 
 
-async def _read(redis_key: str, reply):
-    """The reply, or None for a key of another type. Any other refusal (no
-    permission, still loading) is Redis failing, and is raised."""
+async def get_many(redis_keys: list) -> list:
+    """One string per key, None for one that is missing or cannot be read."""
+    found = await _read(redis_keys[0], redis().mget(redis_keys))
+    if found is None:
+        # One value that cannot be read fails them all: read them one by one.
+        found = [await _read(name, redis().get(name)) for name in redis_keys]
+    return found
+
+
+async def _read(redis_key: str, reply, unread=None):
+    """The reply, or `unread` for a key of another type or a value that is not
+    text (not UTF-8). Any other refusal (no permission, still loading) is Redis
+    failing, and is raised."""
     try:
         return await reply
     except ResponseError as exc:
         if not str(exc).startswith("WRONGTYPE"):
             raise
         log.warning("%s is of the wrong type and was not read", redis_key)
-        return None
+        return unread
+    except UnicodeDecodeError:
+        log.warning("%s holds something that is not text and was not read", redis_key)
+        return unread
 
 
 async def get_length(redis_key: str) -> int | None:

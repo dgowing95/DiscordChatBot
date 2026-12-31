@@ -130,7 +130,8 @@ CANCEL_OUTCOMES = ("stopped", "posting", "finished", "workflow")
 #   later    calls are using it, so it resets when the last one ends
 #   started  the reset is running and was taking longer than a command may
 #   unknown server   the bot is not in that server; nothing was reset
-RESET_OUTCOMES = ("now", "later", "started", "unknown server")
+#   starting the bot does not know its servers yet; nothing was reset
+RESET_OUTCOMES = ("now", "later", "started", "unknown server", "starting")
 
 
 # The fixed list. Core refuses any other type, and arguments that do not pass

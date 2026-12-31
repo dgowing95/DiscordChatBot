@@ -71,7 +71,7 @@ async def _records(guild_id: int, ids: list) -> dict:
     instance's. One that is gone, or not readable, is left out."""
     if not ids:
         return {}
-    texts = await redis_store.redis().mget([workflow_store.record_key(guild_id, run_id) for run_id in ids])
+    texts = await redis_store.get_many([workflow_store.record_key(guild_id, run_id) for run_id in ids])
     found = {}
     for run_id, text in zip(ids, texts):
         record = admin_protocol.load(text)
@@ -133,7 +133,9 @@ async def _context(user: User, guild_id: str, handled: str = "") -> dict:
         label, colour = (running.STATES.get(state) if isinstance(state, str) else None) or ("Unknown", "over")
         # A record still live but not listed: say what is known, not that it runs.
         if state not in published.ENDED_STATES:
-            label = f"Last seen: {label.lower()}" if stale else "Not running"
+            # Without the list of running work nothing says it is not running.
+            unknown = stale or published_runs is None
+            label = f"Last seen: {label.lower()}" if unknown else "Not running"
             colour = "over"
         recent.append({**_row(run_id, record, None), "state": label, "colour": colour})
     return {"live": live, "recent": recent, "stale": stale, "runs_unread": published_runs is None,

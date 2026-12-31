@@ -357,7 +357,8 @@ be brought back.** Type the server's name exactly (its id if no name is known), 
 | The bot is not in this server | Nothing was reset |
 | That is not what was asked for | The name or id was mistyped. Nothing was reset |
 | The server's name changed since the page was drawn | Check the new name and type it |
-| The bot did not answer | This press will not take effect later. Check that core is running, then press again |
+| The bot is still starting | Nothing was reset. Press again in a moment |
+| The bot did not answer, so it may have been reset | The reset may have run, or still be running. Look at the tab and check that core is running before pressing again |
 | The bot could not reset it | Look at core's log, then press again |
 | The bot is not reporting, so nothing was sent | See "The bot is not reporting" below |
 | The answer could not be read, so it may have been reset | Look at the tab before pressing again |
@@ -382,7 +383,7 @@ came to (`stopped`, `posting`, `finished`, `workflow`, `no answer`, `failed`, `n
 
 A press of **Cancel** on a server's Workflows tab is recorded the same way. Every reset of a
 workspace is in the record as `workspace.reset`: who, when, the server and what it came to (`now`,
-`later`, `started`, `unknown server`, `no answer`, `failed`, `not sent` or `unknown`).
+`later`, `started`, `unknown server`, `starting`, `no answer`, `failed`, `not sent` or `unknown`).
 
 Every look at a person's memories (`memories.read`), every memory deleted (`memories.delete`,
 `memories.delete_all`) and every skill deleted, restored or reverted (`skills.delete`,

@@ -804,7 +804,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     - **`workspace.reset`** (`main.reset_workspace`) is `/workspace reset`'s own reset, run in a
       task of its own: a command is cancelled after 10 s and removing a container can take longer,
       which would leave the files behind. After 5 s it answers `started`; a clean stop waits 10 s
-      for it. It answers `now`, `later`, `started` or `unknown server` (`RESET_OUTCOMES`), posts
+      for it. It answers `now`, `later`, `started`, `unknown server` or `starting` (`RESET_OUTCOMES`),
+      so no answer at all may still mean a reset. It posts
       nothing in Discord, and the page asks for the server's name to be typed. The workspace's
       record and snapshot keys are in `workspace_lifecycle.py` (pure), so the dashboard can read
       the last save and the size (`STRLEN`, never the snapshot).
