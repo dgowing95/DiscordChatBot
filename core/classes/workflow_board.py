@@ -20,7 +20,6 @@ buried the thread, and shared its 5 edits a minute between them.
 A row is also its helper's run hooks (brain_progress.StepHooks), and the run
 context's card.STEPS.
 """
-import time
 from dataclasses import dataclass, field
 
 from classes import card, card_kit as K, tool_cards, work_log
@@ -148,10 +147,12 @@ def fit(rows: list, room: int, components: int, logged: bool = False,
     found is kept for the bot to read back; before that the card would read
     differently after every step."""
     if len(rows) > components:
+        if components <= 0:
+            return []
         shown = fit(rows[:max(0, components - 1)], room - ROW_SPARE, components - 1, logged,
                     over)
         more = len(rows) - len(shown)
-        return shown + [K.row(f"… and {more} more", [Text(K.small(IN_THE_LOG))])]
+        return shown + [K.row(f"… and {more} more", [Text(K.small(IN_THE_LOG if logged else "No room for them here"))])]
     running = any(row.state == RUNNING for row in rows)
     room -= ROW_SPARE * len(rows)
     results = [K.units(work_log.trim_block(row.result, RESULT_CHARS)) for row in rows]
@@ -202,11 +203,9 @@ class Board:
     """`head()` gives the Head as it is now. `live` is the LiveCard to edit
     (the plan's), or a new one."""
 
-    def __init__(self, live: card.LiveCard, head, *, interval: float | None = None,
-                 clock=time.time):
+    def __init__(self, live: card.LiveCard, head, *, interval: float | None = None):
         self.live = live
         self.head = head
-        self.clock = clock
         self.rows: dict[str, Row] = {}
         self._files: dict = {}
         self._over = False

@@ -509,6 +509,8 @@ class Editor:
         if self._closed or (self._task is not None and not self._task.done()):
             return
         self._task = asyncio.get_running_loop().create_task(self._run())
+        _background.add(self._task)  # asyncio itself keeps only a weak reference
+        self._task.add_done_callback(_background.discard)
 
     async def _run(self) -> None:
         while self._dirty and not self._closed:

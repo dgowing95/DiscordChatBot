@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Request
 from redis.exceptions import ResponseError
 
-from classes import admin_protocol, config_manager, feature_requests, settings_registry as registry
+from classes import admin_protocol, feature_requests, settings_registry as registry
 
 from dashboard import auth, chat_store, config, published, redis_store, settings_store
 from dashboard.app import render

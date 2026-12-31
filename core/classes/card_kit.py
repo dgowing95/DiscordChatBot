@@ -297,6 +297,7 @@ def row_text(text: str) -> str:
     text = " ".join(_MARKS.sub("", unlinked(sendable(text))).split())
     if units(text) <= MAX_ROW_LABEL:
         return text
+    text = text[:MAX_ROW_LABEL]  # never fewer units than characters
     while units(text) > MAX_ROW_LABEL - 1:
         text = text[:-1]
     return text.rstrip(" ,.;:·") + "…"

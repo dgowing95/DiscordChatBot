@@ -799,3 +799,19 @@ def test_history_text_gives_the_newest_long_cards_more_room():
     text = brain.history_text([{"role": "assistant", "content": c} for c in (old, newer, chat, newest)])
     assert "end-three" in text and "end-two" in text
     assert "end-one" not in text and "end-chat" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_broke_after_its_work_keeps_its_log_too():
+    session = _Session()
+    model = ScriptedModel([
+        ModelStep(output=[function_call("attach_file", {"path": "out/chart.png"}, call_id="a1")]),
+        ModelStep(output=[_report_call()]),
+    ])
+    with _brain(model, session=session), \
+            patch.object(brain, "_post_files", AsyncMock(side_effect=RuntimeError("boom"))):
+        session.files = _AnyPath(b"png!")
+        report = await brain.run_brain(_ctx(_channel()), "chart it")
+    assert report.status == brain_result.FAILED
+    [path] = [p for p in dict.keys(session.files) if p.endswith(work_log.LOG_NAME)]
+    assert "chart it" in dict.__getitem__(session.files, path).decode()

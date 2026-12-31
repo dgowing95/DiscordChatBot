@@ -129,7 +129,11 @@ class _Listed:
         self.step = step
 
     def show_soon(self, spec: CardSpec) -> None:
-        self.step.text = work_log.short_line(tool_cards.step_line(spec))
+        try:
+            self.step.text = work_log.short_line(tool_cards.step_line(spec))
+        except Exception as e:  # the lookup worked: its line must not fail it
+            logger.warning(f"Progress: ignoring an error: {e!r}")
+            return
         self.hooks.changed()
 
 

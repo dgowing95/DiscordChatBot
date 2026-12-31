@@ -655,7 +655,8 @@ def build_task(ctx: dict, request: str, *, job_dir: str, earlier_jobs=(), inputs
     folder = f"Your folder (the working directory, already open): {job_dir}/"
     if earlier_jobs:
         folder += ("\nEarlier jobs in this channel, newest first (their files are still "
-                   "there; full-log.txt in each says what was asked and done): " + ", ".join(f"../{posixpath.basename(j)}/" for j in earlier_jobs))
+                   "there; full-log.txt in each says what was asked and done): "
+                   + ", ".join(f"../{posixpath.basename(j)}/" for j in earlier_jobs))
     parts.append(folder)
     if inputs_preamble:
         parts.append(inputs_preamble.strip())
@@ -957,6 +958,10 @@ async def _run_in_workspace(ctx, lease, request, inputs, problems, hooks_box) ->
     try:
         return await _run_and_deliver(ctx, lease, agent, task, run_config, hooks, progress,
                                       out_dir, marker, before, given, problems)
+    except Exception:  # not a cancel: a shutdown or a stop must not wait on the log
+        await progress.finalize(ok=False, note="⚠️ Something went wrong.",
+                                keep_log=lambda text: save_log(session, out_dir, text))
+        raise
     finally:
         # Idempotent: the normal path already closed it. This covers an
         # error nothing below maps (a model timeout, a dropped connection,

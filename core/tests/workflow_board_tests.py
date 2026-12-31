@@ -293,3 +293,13 @@ async def test_a_second_list_of_rows_does_not_change_what_the_bot_reads():
     assert card.texts_of(_message(_raw(board.spec()))) == before
     assert K.raw_texts(_raw(board.spec())) == before
     await board.close()
+
+
+@pytest.mark.asyncio
+async def test_no_room_at_all_is_no_rows_and_never_an_endless_loop():
+    board = _board(3)
+    rows = list(board.rows.values())
+    assert wb.fit(rows, 100, 0) == [] and wb.fit(rows, 100, -2) == []
+    [more] = wb.fit(rows, 100, 1)
+    assert more.label == "… and 3 more" and wb.IN_THE_LOG not in _text(more)
+    await board.close()
