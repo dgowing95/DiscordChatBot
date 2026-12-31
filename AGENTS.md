@@ -80,14 +80,15 @@ core/                    # the bot (what runs in production)
     loop_guard.py          # P stops a brain run that repeats itself (also a page or search asked again)
     token_usage.py         # P a model call's tokens (input, cached, output) and cost, for logs and metrics
     context_trim.py        # P cuts old tool outputs in a long brain run; keeps a local run in its slot
-    brain_progress.py      # the "Working on it" status card and live command output
-    brain_status.py        # the card's one-line status in plain words ("Creating the script")
+    brain_progress.py      # a run's hooks as steps (StepHooks), and the brain's card (BrainProgress)
+    work_log.py            # P a run's steps: fitted into a card's row, and the full log
+    brain_status.py        # the card's few words on what it does now ("Creating the script")
     workspace_tools.py     # shell wrappers, attach_file and delivery, in/ files, thread tools
     workspace_inputs.py    # P which chat files go to a brain call's in/
     workspace_lifecycle.py # P the per-guild workspace state machine, WORKSPACE_* settings
     workspace_manager.py   # one Docker container per server: start, resume, snapshot, stop, reap
     workspace_snapshot_store.py    # workspace snapshots in Redis, one per guild
-    workspace_commands.py  # /workspace (status, reset, progress)
+    workspace_commands.py  # /workspace (status, reset)
     # Tier 3 workflows (runtime item 13)
     workflows.py           # start, approval, steps, questions, finish, the completion reply
     workflow_planning.py   # the plan stage: scouts, questions before the plan, submit_plan
@@ -97,6 +98,7 @@ core/                    # the bot (what runs in production)
     workflow_store.py      # records and each server's running slot, in Redis
     workflow_tools.py      # start_workflow (brain); discover, ask_requester, submit_plan,
                            #   submit_review (manager); submit_verdict (verifier)
+    workflow_board.py      # the one card of a running workflow: a row per step, scout and check
     workflow_views.py      # the plan card's Approve / Edit / Cancel buttons (work across restarts)
     task_commands.py       # /task
     thread_inbox.py        # P thread-message ledger (a workflow claims its thread's)
@@ -267,7 +269,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    | Which tools a call gets | `brain_tools.py` |
    | What the persona is told; must-keep facts | `brain_result.py` |
    | Loop guard, context trimming, limits | `loop_guard.py`, `context_trim.py`, `brain_policy.py` |
-   | Status card, live command output | `brain_progress.py` (its status line: `brain_status.py`) |
+   | Its card and the steps in it | `brain_progress.py`, `work_log.py` (its words: `brain_status.py`) |
    | Shell wrappers, `attach_file`, delivery, `in/` files | `workspace_tools.py` |
    | The server's container | `workspace_manager.py` (rules: `workspace_lifecycle.py`) |
    | The running calls, and stopping one | `brain_runs.py` |
@@ -285,16 +287,19 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    | `start_workflow` (`WORKFLOW_ENABLED`; never in a reply nobody asked for) | yes | no | no |
    | `attach_file`, `save_messages_to_file`, `ask_user`, `report`, the Shell tools | yes | yes | yes |
 
-   - **It works inline, in the channel**, not in a thread: each tool posts its own card, attached files
-     are posted before the persona replies. Lookups (web search, a page, messages searched, read or
-     saved) are capped: the first `tool_cards.LOOKUP_CARDS` (3) of a reply post their own, every later
-     one is an item in one "🔎 More lookups" card (the newest 6), edited at most every 20 s
-     (`card.lookup_notice`, `card.Lookups`; a workflow step counts its own). Results (a picture, poll, event, memory, skill)
-     always post. The "🧠 Working on it" card appears only once it uses
-     the workspace. With `/workspace progress` off it carries one line on what the brain is doing
-     ("⏳ Creating the script"): a side call (`brain_status.py`, the brain's connection, background
-     lane) writes it from the newest tool calls at most every 30 s, and until then (or when it
-     fails) the line is `tool_cards.helper_line`'s. Never a raw command.
+   - **It works inline, in the channel**, not in a thread, with ONE card per call
+     (`brain_progress.BrainProgress`): a single row, closed until someone opens it, that says what it is
+     doing and how many steps it took. Inside: the request, every step (a search, a page, a command
+     with its output) and, once over, the result (`work_log.py` fits them; what does not fit is in
+     `full-log.txt`, attached to the card and kept in the job folder). A lookup or a used skill is a
+     step there, never a card of its own (`card.step_notice`, the run context's `card.STEPS`). Results
+     (a picture, file, poll, event, memory, saved skill) and questions always post. The card goes out at
+     the first lookup, skill or use of the workspace, so a call that only makes a poll shows only the
+     poll. Its words ("Creating the script") are a side call's (`brain_status.py`, the brain's
+     connection, background lane), written from the newest tool calls at most every 30 s; until then
+     (or when it fails) they are `tool_cards.helper_line`'s. Never a raw command.
+   - **It can find what it did before**: the finished card reads back in the history as the request and
+     the result, and the task names the channel's earlier job folders, each with its `full-log.txt`.
    - **The run context is the persona's**: the same dict plus a few brain keys removed when the call
      ends (`brain._BRAIN_KEYS`). So every tool reads what it always read, per-reply caps hold across
      brain calls, and the persona's counters say what was posted (`brain._posted_things`).
@@ -353,8 +358,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
      persona's run context and `MessageHandler` starts it AFTER the reply is sent
      (`skill_reflection.py`, background lane). Chat replies only: voice and automatic runs are not
      reviewed. Anyone in the server manages skills with `/skills` (no permission check by decision,
-     since every change is a version and a delete is undoable). Every event posts its own card
-     (`tool_cards`: 📘 saved, 📗 updated, 📖 used, 🗑️ deleted, ♻️ restored, ⏪ reverted); a deleted or
+     since every change is a version and a delete is undoable). Every change posts its own card
+     (`tool_cards`: 📘 saved, 📗 updated, 🗑️ deleted, ♻️ restored, ⏪ reverted; a used one, 📖, is a step
+     in the job's card); a deleted or
      retired skill's card has a Restore button (`skill_tools.RestoreButton`, a `DynamicItem`).
      **The tidy-up** (`skill_curator.py`, a loop started in `on_ready`): every
      `SKILLS_CURATOR_INTERVAL_HOURS`, one background call per server with
@@ -508,12 +514,15 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       before its limit (`FINISH_UP`), and one that reaches a limit gets one last call that can only be
       `report` (`_last_report`), so what it found is kept. Findings and answers go to every later run
       by code (`planning_text`).
-    - **One card per scout and researcher** (`brain_progress.HelperProgress`): their last tool call
-      and turn, trimmed, edited at most every 30 s since two share a thread's edits. Their tools post
-      nothing (`common.QuietChannel` drops notice cards), which replaced dozens of them a run. An
-      implementer keeps the status card and its tools' own, since a picture has to reach the thread.
-      Steps are named on their cards by the `title` the planner gives each (`submit_plan`), else their
-      role ("🔬 Research · step 1 of 3"); the plan has a `title` too.
+    - **One board** (`workflow_board.py`): the plan's card turns into it when it is approved, with a row
+      per step (its state, what it does now, its turn; inside, what it found, its brief and its steps)
+      and one each for the checks. Scouts, who run before there is a plan, have a small board of their
+      own. A row is its helper's run hooks and `card.STEPS`. Rows never move and are never taken out
+      (Discord remembers an open row by its place), and the whole board always fits one message
+      (`fit`). Edits are held to one per 15 s. Researchers', scouts' and checkers' tools post nothing
+      (`common.QuietChannel` drops notice cards); an implementer's results do, since a picture has to
+      reach the thread. Steps are named by the `title` the planner gives each (`submit_plan`), else
+      their role; the plan has a `title` too. Each step's `full-log.txt` is kept in its folder.
     - **Told a plan is coming**: the persona's start reply and `/task`'s message say so, and discovery
       leaves a note in the thread. Only the plan and a question ping the requester.
     - **Its own run context**, built once (`_run_context`): the thread is `channel`, there is no source
@@ -747,7 +756,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       second atomic script, with its Python twin and pinned hash in
       `dashboard/tests/settings_script.py`. They record no origin.
     - **A server's chat values** (`dcb:<guild id>:<name>`: personality, temperature, reply chance,
-      voice, speed, wake word, workspace progress) are read and written only through
+      voice, speed, wake word) are read and written only through
       `chat_store.py` and `config_manager.py`, with a compare-and-set on what the page drew. These
       keys are NOT per instance, so for a server the bot is not in the tab shows nothing and saves
       are refused.
@@ -885,11 +894,17 @@ and the plan's text fallback stay plain text. **To add or change one, follow `do
   partly / heads-up, red failed, grey over, pink waiting on someone.
 - **Nothing is cut**: past 4000 characters or 40 components a card goes on in more messages
   (`card_kit.split`; the label and title only on the first, the footer on the last).
+- **What only some want to see goes in rows** (`card_kit.Rows`, Discord's Collapsible): one line each,
+  closed until opened. Hidden text still counts to the limits; keep a changing card's rows where they
+  are. discord.py does not know them yet, so `card.py` sends and reads them itself
+  (`card_rows_tests.py` fails once it does).
 - **A mention in a card pings**, so `send_card` allows none unless given `mentions`.
 - **Text the bot did not write** goes through `card_kit.safe` / `quote`, so it never becomes a heading.
 - **History**: the container's id says what a card is (`KIND_IDS`). A `NOTICE` reads in a prompt as a
   status card, not as something the bot said; an `ANNOUNCE` is left out; a `CARD` (question, plan)
-  reads as its text.
+  reads as its text. Of a row it reads the line and the texts marked `keep` (a job's request and
+  result), never the steps; while the card is yellow, only what does not change, so an edit never
+  breaks the cached prompt.
 - **Files a card shows** are sent with that message (`card.safe_filename` keeps the name Discord
   stores). Discord lists them in no `message.attachments`, only in the card: read a message's
   files with `card.files_of` (the image edit, the brain's chat files, history images do).

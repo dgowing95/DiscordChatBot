@@ -20,9 +20,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from agents import Agent, RunConfig, Runner, function_tool
+from agents import Agent, RunConfig, Runner, function_tool, RunContextWrapper
 from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
 
+from classes import card, card_kit as K, work_log
 from classes import brain, brain_result
 
 
@@ -118,8 +119,7 @@ def _brain(model, session=None, extra_tools=(), restore_failed=False):
 
     with patch.object(brain, "_acquire_workspace", _acquire), \
          patch.object(brain, "build_brain_agent", side_effect=_agent) as build, \
-         patch.object(brain, "_run_config", _config), \
-         patch("classes.workspace_commands.progress_enabled", AsyncMock(return_value=False)):
+         patch.object(brain, "_run_config", _config):
         yield SimpleNamespace(session=session, build=build)
 
 
@@ -218,6 +218,47 @@ class _AnyPath(dict):
 
     def get(self, key, default=None):
         return self.data
+
+
+@pytest.mark.asyncio
+async def test_the_finished_card_names_the_result_and_the_full_log_is_kept_in_the_job_folder():
+    session = _Session()
+    message = MagicMock(edit=AsyncMock())
+    channel = _channel()
+    channel.send = AsyncMock(return_value=message)
+    seen = []
+
+    @function_tool
+    async def peek(wrapper: RunContextWrapper[dict]) -> str:
+        """Looks at the run context."""
+        seen.append(wrapper.context.get(card.STEPS))
+        return "ok"
+
+    model = ScriptedModel([
+        ModelStep(output=[function_call("attach_file", {"path": "out/chart.png"}, call_id="a1")]),
+        ModelStep(output=[function_call("peek", {}, call_id="p1")]),
+        ModelStep(output=[_report_call(facts=["Sales doubled."])]),
+    ])
+    ctx = _ctx(channel)
+    with _brain(model, session=session, extra_tools=[peek]):
+        session.files = _AnyPath(b"png!")
+        report = await brain.run_brain(ctx, "chart it")
+    assert report.status == brain_result.DONE
+
+    [progress] = seen
+    assert progress is not None and card.STEPS not in ctx
+    from card_checks import rows_of
+    [(label, _description, text)] = rows_of(message.edit.await_args.kwargs["view"])
+    assert label.startswith("🧠 Done")
+    assert "**Result:** Made chart.png." in text and "- Sales doubled." in text
+    [path] = [p for p in dict.keys(session.files) if p.endswith(work_log.LOG_NAME)]
+    assert path.startswith("/workspace/jobs/") and "/out/" not in path
+    log = dict.__getitem__(session.files, path).decode()
+    assert "chart it" in log and "Attaching out/chart.png" in log and "Sales doubled." in log
+    # kept in the folder, never posted as a file it made
+    assert report.files_posted == ["chart.png"]
+    posted = [f.filename for c in channel.send.await_args_list for f in c.kwargs.get("files") or []]
+    assert posted == ["chart.png"]
 
 
 @pytest.mark.asyncio
@@ -657,10 +698,10 @@ async def test_an_unmapped_error_stops_the_run_but_still_delivers_its_files():
     assert report.status == brain_result.PARTIAL
     assert report.files_posted == ["a.txt"]
     assert "error" in report.note
-    from card_checks import label_of
+    from card_checks import rows_of
     edits = ctx["channel"].send.return_value.edit.await_args_list
-    status = [e.kwargs["view"] for e in edits if label_of(e.kwargs["view"]).startswith("🧠")]
-    assert label_of(status[-1]) == "🧠 Stopped"
+    status = [label for e in edits for label, _d, _t in rows_of(e.kwargs["view"])]
+    assert status[-1] == "🧠 Stopped"
 
 
 @pytest.mark.asyncio
@@ -749,3 +790,12 @@ def test_the_workflow_bullet_is_there_only_when_the_tool_is(monkeypatch):
     off = brain.build_brain_agent(workflows=False)
     assert "start_workflow" in names(on) and "`start_workflow`" in on.instructions
     assert "start_workflow" not in names(off) and "`start_workflow`" not in off.instructions
+
+
+def test_history_text_gives_the_newest_long_cards_more_room():
+    old, newer, newest = (f"[Status card posted by 'Bot', not a chat message] {name} " + "x " * 500 + f"end-{name}"
+                          for name in ("one", "two", "three"))
+    chat = "Message from 'A': " + "y " * 500 + "end-chat"
+    text = brain.history_text([{"role": "assistant", "content": c} for c in (old, newer, chat, newest)])
+    assert "end-three" in text and "end-two" in text
+    assert "end-one" not in text and "end-chat" not in text

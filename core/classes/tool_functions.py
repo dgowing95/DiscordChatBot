@@ -27,11 +27,10 @@ UNPROMPTED_NO_BRAIN = ("Nobody asked you here, so there is no brain this time: j
                        "from the conversation.")
 
 
-async def _lookup_notice(wrapper: RunContextWrapper[dict], spec):
-    """A lookup's notice card where it was asked (card.lookup_notice: past the
-    first few of a reply it is an item in one shared card; either is updated
-    with show_soon; None when the run has no channel; never raises)."""
-    return await card.lookup_notice(wrapper.context, spec)
+async def _step_notice(wrapper: RunContextWrapper[dict], spec):
+    """A lookup as a step in the run's own card, or a card of its own where
+    there is none (card.step_notice); updated with show_soon either way."""
+    return await card.step_notice(wrapper.context, spec)
 
 
 @function_tool
@@ -55,7 +54,7 @@ async def web_search(wrapper: RunContextWrapper[dict], search_request: str) -> s
         return ("I can't perform that search — it was blocked by the safety "
                 "guard. Please rephrase with a safe, non-harmful query.")
 
-    live = await _lookup_notice(wrapper, tool_cards.web_search_card(search_request))
+    live = await _step_notice(wrapper, tool_cards.web_search_card(search_request))
     from classes import web_research
     seen = {}
     try:
@@ -91,7 +90,7 @@ async def fetch_url(wrapper: RunContextWrapper[dict], url: str, part: int = 1) -
         return ("I can't fetch that URL — it was blocked by the safety "
                 "guard.")
 
-    live = await _lookup_notice(wrapper, tool_cards.page_card(url, part))
+    live = await _step_notice(wrapper, tool_cards.page_card(url, part))
     try:
         page = await web_reader.read(url)
     except web_reader.FetchError as e:

@@ -170,8 +170,7 @@ def test_the_plan_reads_as_text_and_as_a_card_with_step_states():
     assert "**You'll get**\n- a.md" in goal
     # a step with no title is named by its role; ids never show
     assert first.startswith("✅ **1. Research**\n-# 🔬 Research — ")
-    assert second.startswith("▶️ **2. Write it up**\n-# 🛠️ Build · after step 1 — Write")
-    assert wp.step_label(plan, plan.steps[1]) == "🛠️ Build · step 2 of 2"
+    assert second.startswith("⏳ **2. Write it up**\n-# 🛠️ Build · after step 1 — Write")
     assert wp.step_title(plan.steps[0]) == "Research"
 
 

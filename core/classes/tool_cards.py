@@ -4,6 +4,8 @@ Every one used to be an embed titled "Tool Usage", with the action and its
 subject run together in one sentence ("Visiting URL: https://..."). Now each
 is a card (classes/card_kit.py):
 
+- a lookup (a search, a page) is one line of the run's own card instead
+  (step_line), where there is one (card.step_notice),
 - its LABEL says in plain words what is happening ("🔎 Searching the web"),
 - its body is only the subject (the query, the page, the prompt),
 - its footer, small and grey, carries any detail or hint,
@@ -44,8 +46,8 @@ SKILL_REVERTED = "⏪ Skill reverted"
 SKILL_FOOTER_REFLECTION = "after reviewing the last job"
 SKILL_FOOTER_CURATOR = "daily tidy-up"
 
-# The brain's status card, posted only once it uses the workspace (a command
-# or a file): a search or a poll shows only its own card.
+# The brain's card, posted once it looks something up or uses the workspace:
+# a call that only makes a poll shows only the poll.
 BRAIN_WORKING = "🧠 Working on it"
 BRAIN_DONE = "🧠 Done"
 BRAIN_STOPPED = "🧠 Stopped"
@@ -57,16 +59,6 @@ GENERATED_IMAGE = "generated-image.png"
 
 LINK_LABEL_CHARS = 80
 HELPER_LINE_CHARS = 80
-
-# Lookups (a web search, a page, a message search, messages read or saved)
-# post their own card only for the first LOOKUP_CARDS of a reply (or of a
-# workflow step); every later one is an item in one more card, edited in place
-# (classes/card.py, Lookups). One brain call once posted twenty search cards
-# in a row, between people's messages (prod, 2026-11-12).
-LOOKUP_CARDS = 3
-MORE_LOOKUPS = "🔎 More lookups"
-LOOKUP_ITEMS = 6  # the newest the card shows; the rest are counted
-
 
 def reading_page_title(part: int) -> str:
     return READING_PAGE if part <= 1 else f"{READING_PAGE} · part {part}"
@@ -200,28 +192,36 @@ def message_search_card(label: str, line: str, footer: str = "") -> CardSpec:
     return CardSpec(label=label, body=[Text(line)], footer=footer)
 
 
-def lookup_item(spec: CardSpec) -> str:
-    """A lookup's card as one item of the more-lookups card, read the same
-    way as the card itself: its label small, then what it looked up, then
-    its footer small (a failed one's "It didn't work")."""
-    texts = [K.small(spec.label)] if spec.label else []
+# A lookup's card as one line of a run's steps: what its label's emoji means
+# once it is over.
+_STEP_VERBS = {"🔎": "Searched", "🌐": "Read", "🔍": "Searched messages:", "🗂️": "Saved messages:",
+               "📜": "Read messages:", "📖": "Used the skill"}
+
+
+def _unsmall(text: str) -> str:
+    return "\n".join(line.removeprefix("-# ") for line in str(text or "").split("\n"))
+
+
+def step_line(spec: CardSpec) -> str:
+    """A lookup's card as one step: "🔎 Searched **oslo** · Read 2 pages · ..."."""
+    label, parts = spec.label, []
     for block in spec.body:
         if isinstance(block, Text):
-            texts.append(block.content)
+            parts.append(_unsmall(block.content))
         elif isinstance(block, Section):  # a page: its label is the first text
-            texts.extend(block.texts)
-    if spec.footer:
-        texts.append(K.small(spec.footer))
-    return "\n".join(t for t in texts if t)
-
-
-def more_lookups_card(items: list[str]) -> CardSpec:
-    """The lookups past the first LOOKUP_CARDS: the newest LOOKUP_ITEMS, a gap
-    between each (as in every card's list), and how many came before them."""
-    shown = items[-LOOKUP_ITEMS:]
-    earlier = len(items) - len(shown)
-    return CardSpec(label=f"{MORE_LOOKUPS} · {len(items)}", body=K.listing(shown),
-                    footer=f"and {earlier} earlier" if earlier else "")
+            label = label or _unsmall(block.texts[0])
+            parts.extend(_unsmall(t) for t in block.texts[1:])
+    if not label and parts:  # a page with no Open button: all in one text
+        label, _, parts[0] = parts[0].partition("\n")
+    emoji, _, words = label.partition(" ")
+    # What the label adds past its first part ("· part 2").
+    extra = [p for p in words.split(" · ")[1:]]
+    head = f"{emoji} {_STEP_VERBS.get(emoji, words.split(' · ')[0])}"
+    if spec.title:
+        head += f" {K.bold(spec.title)}"
+    texts = [" · ".join(line for line in p.split("\n") if line.strip()) for p in parts]
+    texts = [t for t in texts if t] + extra + ([" ".join(spec.footer.split())] if spec.footer else [])
+    return " ".join([head] + texts[:1]) + "".join(f" · {t}" for t in texts[1:])
 
 
 def drawing_card(prompt: str, editing: bool = False) -> CardSpec:
@@ -255,13 +255,25 @@ def skill_card(label: str, name: str, detail: str = "", footer: str | None = Non
 
 # --- a workflow helper's one line -------------------------------------------------
 
+# Quoted text, whose own ; and | are not the shell's (python -c "a; b"). One
+# left open runs on in the next lines.
+_QUOTED = re.compile(r"""'[^']*(?:'|$)|"(?:\\.|[^"\\])*(?:"|$)""")
+# What a command does around its real work: named only when there is no other.
+_ASIDES = {"cd", "ls", "echo", "export", "set", "mkdir", "source", "sleep", "true",
+           "head", "tail", "grep", "cat", "cp", "rm"}
+_WRITES = re.compile(r"(?:^|[;&|])\s*cat\s*(?:<<-?\s*\S+\s*)?>>?\s*[\"']?([^\s\"'<>|;&]+)")
+
+
 def _program(cmd: str) -> str:
     """What a shell command runs, in a word: "python3" for
     "cd /workspace/jobs/x && python3 - <<'EOF'"."""
     first = cmd.strip().splitlines()[0] if cmd.strip() else ""
-    last = re.split(r"&&|\|\||;|\|", first)[-1].strip()
-    words = [w for w in last.split() if "=" not in w or w.startswith("-")]
-    return (words[0].rsplit("/", 1)[-1] if words else "") or "a command"
+    found = []
+    for part in re.split(r"&&|\|\||;|\|", _QUOTED.sub("''", first)):
+        words = [w for w in part.split() if "=" not in w or w.startswith("-")]
+        if words:
+            found.append(words[0].rsplit("/", 1)[-1])
+    return next((p for p in reversed(found) if p not in _ASIDES), found[-1] if found else "") or "a command"
 
 
 _PROGRAMS = {"python": "a Python script", "python3": "a Python script", "pip": "pip",
@@ -287,8 +299,7 @@ def helper_line(tool: str, args: dict) -> str | None:
     elif tool == "save_messages_to_file":
         line = "🗂️ Saving messages"
     elif tool == "exec_command":
-        program = _program(str(args.get("cmd") or ""))
-        line = f"💻 Running {_PROGRAMS.get(program, program)}"
+        line = command_line(str(args.get("cmd") or ""))
     elif tool == "attach_file":
         line = f"📎 Attaching {args.get('path') or ''}"
     elif tool == "view_image":
@@ -298,15 +309,26 @@ def helper_line(tool: str, args: dict) -> str | None:
     return trim(_plain(line), HELPER_LINE_CHARS)
 
 
-def helper_ending(ok: bool, note: str | None, found: int) -> str:
-    """How a helper ended: how it went and how many facts it kept."""
-    head = note or ("✅ Finished" if ok else "⚠️ Not finished")
-    return f"{head} · found {found} fact{'' if found == 1 else 's'}"
+def command_line(cmd: str, over: bool = False) -> str:
+    """A command as a step's line: "💻 Ran a Python script", "💻 Wrote chart.py"."""
+    program = _program(cmd)
+    wrote = _WRITES.search(cmd.strip().splitlines()[0]) if cmd.strip() else None
+    if wrote and program in _ASIDES:
+        return f"💻 {'Wrote' if over else 'Writing'} {_plain(wrote[1].rsplit('/', 1)[-1])[:60]}"
+    return f"💻 {'Ran' if over else 'Running'} {_plain(_PROGRAMS.get(program, program))[:60]}"
 
 
-def work_task_text(task: str, files=()) -> str:
-    """The status card's request, quoted, and the chat files given to it."""
-    text = K.quote(task)
-    if files:
-        text += "\n" + K.small("📎 " + ", ".join(files))
-    return text
+# Tools that post something of their own, or change something: their line in
+# the run's steps, written as they start, so it never says it worked. Any
+# other tool's is its name.
+_TOOL_STEPS = {"create_poll": "📊 Making a poll", "check_polls": "📊 Looking at the polls",
+               "generate_image": "🎨 Drawing a picture", "view_image": "👀 Looking at a picture",
+               "create_event": "📅 Making an event", "update_event": "📅 Changing an event",
+               "list_events": "📅 Looking at the events", "store_memory": "💾 Remembering something",
+               "remove_memory": "💾 Forgetting something", "clear_memories": "💾 Forgetting everything",
+               "save_skill": "📘 Saving a skill", "search_skills": "📖 Looking through the skills",
+               "ask_user": "❓ Asking a question", "change_personality": "🎭 Changing the personality"}
+
+
+def tool_step(tool: str) -> str:
+    return _TOOL_STEPS.get(tool) or f"🔧 {tool.replace('_', ' ').capitalize()}"

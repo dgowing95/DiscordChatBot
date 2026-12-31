@@ -1,91 +1,71 @@
-"""The brain's status card ("🧠 Working on it") and its live progress.
+"""What a run is doing, as it goes: the brain's card, and the hooks that feed it.
 
-Posted ONLY when the brain uses the server's workspace: its first shell
-command, file attachment or message export (D18). A brain call that only
-searches, saves a memory or posts a poll shows just that tool's own card, as
-before; a status card on top of a poll would be noise. So nothing is sent
-until the first workspace action (BrainProgressHooks.on_tool_start).
+The brain's card ("🧠 Working on it") is ONE LINE in the channel, closed until
+someone opens it (card_kit.Rows): what it is doing now, and how many steps it
+has taken. Inside: the request, then every step (a search, a page, a command
+with its output), and once it is over, what came of it. Nothing a tool does on
+the way posts a card of its own, except what the person asked for or has to
+act on: a picture, a file, a poll, an event, a memory, a question.
 
-Two forms, chosen per server with /workspace progress:
-  - off (the default): the card with the request (and its notes), relabelled
-    when the call ends ("🧠 Done" / "🧠 Stopped"). While it works, one line
-    says what the brain is doing in plain words ("⏳ Creating the script"),
-    so a long job never looks frozen: a side call writes it
-    (classes/brain_status.py) from the newest tool calls, at most every
-    STATUS_INTERVAL_SECONDS. Until the first one answers (or when it fails),
-    the line is the rule-written one helpers use (tool_cards.helper_line).
-    The line goes when the call ends.
-  - on: the same card with every exec_command and its output streamed in,
-    a gap between each, edited in place.
+It is posted at the first step worth opening a card for (OPENING_KINDS): a call
+that only makes a poll shows only the poll.
 
 How it hooks in:
   The OpenAI Agents SDK fires on_tool_start / on_tool_end for every
   function-tool call, the Shell capability's exec_command and write_stdin
-  included (they are FunctionTools underneath). BrainProgressHooks is one of
-  the brain run's hooks: on_tool_start carries the arguments (the command),
-  on_tool_end the result (the command's output, formatted by the SDK). The
-  Docker workspace runs with a PTY, so long commands are polled with
-  write_stdin, each poll returning fresh output.
+  included (they are FunctionTools underneath). StepHooks writes them into a
+  WorkLog (classes/work_log.py): the start carries the arguments (the
+  command), the end the result (its output, formatted by the SDK). The Docker
+  workspace runs with a PTY, so long commands are polled with write_stdin,
+  each poll returning fresh output. The LOOKUPS (a search, a page, messages, a
+  skill) say themselves what they found, through card.step_notice: the run
+  context's card.STEPS is this object.
+  A workflow helper uses StepHooks too, on its own row of the workflow's board
+  (classes/workflow_board.py).
 
-Discord rate limits:
-  Sends are limited to 5 messages/5s per channel and EDITS to 5/minute per
-  channel, so after the first message progress is edited at most every
-  EDIT_INTERVAL seconds (15s, so at most 4 edits a minute), plus one final
-  flush when the call ends. Every network failure is swallowed (progress
-  must never break the brain's run) with a backoff before the next attempt; a
-  deleted message falls back to a fresh send.
+The words on the card's line: a side call (classes/brain_status.py) writes
+them from the newest tool calls, at most every STATUS_INTERVAL_SECONDS. Until
+the first one answers (or when it fails) they are tool_cards.helper_line's.
 
-Rendering (streamed form):
-  Each command in a ```sh block, its output (the newest OUTPUT_CHARS of it:
-  a live log) in a plain block, then a small status line (✅ / ❌ exit N /
-  ⏳ running). Nothing is dropped: when the commands outgrow one message the
-  card goes on in more (card.LiveCard), and while the call runs only its last
-  message is edited (EDIT_LAST), so the edit rate holds; the finish updates
-  them all.
+Discord takes 5 edits a minute per channel, so after the first post the card
+is edited in the background at most every EDIT_INTERVAL_SECONDS
+(card.Editor), plus once when the call ends. Every network failure is
+swallowed: progress must never break the run.
 
-The pure parts (WorkTranscript, parse_exec_result) are unit-tested in
-core/tests/brain_progress_tests.py.
-
-A workflow's scouts and researchers have their own, smaller card
-(HelperProgress): one each, posted when they start, showing only the last thing
-they did. Their tools post nothing (common.QuietChannel). Two can run in one
-thread, so each edits at most every HELPER_EDIT_SECONDS, which keeps the pair
-under the 5 edits a minute.
+What the bot reads back of it later (card.texts_of): while it works only the
+request, since a card that reads differently after every step would break the
+LLM server's cached prompt; then how it went, the request and the result.
 """
 import asyncio
-import logging
 import json
+import logging
 import re
 import time
-from dataclasses import dataclass
 
 from agents import RunHooks
 
-from classes import card_kit as K
+from classes import card, card_kit as K, tool_cards, work_log
 from classes.brain_status import plain_words
-from classes.card import LiveCard
-from classes.card_kit import CardSpec, Divider, Text
-from classes.tool_cards import (
-    BRAIN_DONE, BRAIN_NOT_FINISHED, BRAIN_STOPPED, BRAIN_WORKING,
-    helper_ending, helper_line, work_task_text,
-)
+from classes.card_kit import CardSpec, Divider, FileRef, Text
+from classes.tool_cards import BRAIN_DONE, BRAIN_NOT_FINISHED, BRAIN_STOPPED, BRAIN_WORKING
+from classes.work_log import LOG_NAME, WorkLog
 
 logger = logging.getLogger(__name__)
 
-EDIT_INTERVAL_SECONDS = 15.0  # Discord allows 5 edits/minute per channel
-HELPER_EDIT_SECONDS = 30.0    # two helpers share a thread's edits
-BACKOFF_SECONDS = 25.0        # wait before retrying after a failed update
-MAX_NOTES = 5                 # status notes kept
-NOTE_CHARS = 300              # per-note cap
-CMD_CHARS = 1500              # a command's text shown (a heredoc can be long)
-OUTPUT_CHARS = 1500           # the newest output of a command (a live log)
-PROGRESS_HINT = "live progress is on (/workspace progress)"
-STATUS_INTERVAL_SECONDS = 30.0  # between status lines: two of the 5 edits a minute
+EDIT_INTERVAL_SECONDS = 15.0    # Discord allows 5 edits/minute per channel
+STATUS_INTERVAL_SECONDS = 30.0  # between status lines
 STATUS_STEPS = 3                # newest tool calls the status line is written from
+STATUS_CHARS = 80               # of it on the card (a row's label is 100)
+REQUEST_CHARS = 700             # of the request in the card: the log has it all
+RESULT_CHARS = 900
+MARGIN = 60                     # for the notes between the parts
 
 _EXIT_RE = re.compile(r"Process exited with code (-?\d+)")
 _RUNNING_RE = re.compile(r"Process running with session ID (\d+)")
 _OUTPUT_HEADER = "Output:"
+# How the SDK answers a write_stdin it could not do, with an exit code of 1
+# that is not the command's (agents/sandbox/capabilities/tools/shell_tool.py).
+STDIN_ERRORS = ("write_stdin failed", "stdin is not available", "Tool call rejected")
 
 
 def parse_exec_result(result) -> dict:
@@ -131,279 +111,182 @@ def _tool_args(context) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-@dataclass
-class _Block:
-    """One command the brain ran, plus everything that came back."""
-    cmd: str
-    stdin: str = ""
-    output: str = ""
-    exit_code: int | None = None
-    process_id: int | None = None
+# Tools that list themselves as a step, with what they found (card.step_notice).
+LOOKUPS = frozenset({"web_search", "fetch_url", "search_messages", "read_messages_around",
+                     "save_messages_to_file", "use_skill"})
+# Tools that are no step: the run's own end, and a poll of a command.
+SILENT = frozenset({"report", "write_stdin", "start_workflow", "submit_verdict"})
+_LOOKUP_KINDS = {"🔎": work_log.SEARCH, "🌐": work_log.PAGE, "📖": work_log.SKILL}
+OPENING_KINDS = frozenset({work_log.SEARCH, work_log.PAGE, work_log.MESSAGES, work_log.COMMAND,
+                           work_log.FILE, work_log.SKILL})
 
 
-def _fence(text: str, lang: str = "") -> str:
-    # A ``` inside would end the block early.
-    return f"```{lang}\n{text.replace('```', 'ˋˋˋ')}\n```"
+class _Listed:
+    """A lookup's step, updated like a card (card.LiveCard.show_soon)."""
+
+    def __init__(self, hooks: "StepHooks", step: work_log.Step):
+        self.hooks = hooks
+        self.step = step
+
+    def show_soon(self, spec: CardSpec) -> None:
+        self.step.text = work_log.short_line(tool_cards.step_line(spec))
+        self.hooks.changed()
 
 
-def _tail(text: str, cap: int) -> str:
-    """Keep the last `cap` chars (ellipsis marks what was cut)."""
-    if len(text) <= cap:
-        return text
-    return "… " + text[-(cap - 2):]
+class StepHooks(RunHooks):
+    """A run's tool calls as steps of `log`. A subclass, or `on_change`, shows
+    them: it is called, without waiting, after every change. Never raises."""
 
-
-def _head(text: str, cap: int) -> str:
-    """Keep the first `cap` chars (ellipsis marks what was cut)."""
-    if len(text) <= cap:
-        return text
-    return text[: cap - 2] + "… "
-
-
-def _took(seconds: float) -> str:
-    minutes = round(seconds / 60)
-    return f"{max(1, round(seconds))} s" if minutes < 1 else f"{minutes} min"
-
-
-class WorkTranscript:
-    """The commands and notes behind the live card.
-
-    Pure (no Discord/SDK interaction): append events, render a CardSpec.
-    """
-
-    def __init__(self, task: str, *, label: str = BRAIN_WORKING, title: str = "", files=(),
-                 started: float | None = None, hint: str = ""):
-        self._task = (task or "").strip()
-        self._label = label
-        self._title = title
-        self._final: tuple | None = None  # (label, colour, seconds taken)
-        self._files = list(files or ())
-        self._started = started
-        self._hint = hint
-        self._blocks: list[_Block] = []
-        self._notes: list[str] = []
-        self._thinking = False
-        self._status = ""
-
-    # -- events -----------------------------------------------------------
-
-    def add_note(self, text: str) -> None:
-        note = " ".join((text or "").split())
-        if not note:
-            return
-        self._notes.append(note[:NOTE_CHARS])
-        del self._notes[:-MAX_NOTES]
-
-    def add_command(self, cmd: str) -> _Block:
-        block = _Block(cmd=_head((cmd or "").strip("\n"), CMD_CHARS))
-        self._blocks.append(block)
-        return block
-
-    def _current_block(self) -> _Block:
-        if not self._blocks:
-            self._blocks.append(_Block(cmd=""))
-        return self._blocks[-1]
-
-    def add_input(self, chars: str) -> None:
-        chars = (chars or "").strip("\n")
-        if not chars:
-            return
-        block = self._current_block()
-        block.stdin = _head(f"{block.stdin}\n{chars}".strip("\n"), CMD_CHARS)
-
-    def add_output(self, output: str, exit_code: int | None = None,
-                   process_id: int | None = None, block: _Block | None = None) -> None:
-        """block: the command this output belongs to, when the caller knows
-        it (BrainProgressHooks keys blocks by tool call); otherwise the
-        latest one."""
-        out = (output or "").strip("\n")
-        if not out and exit_code is None and process_id is None:
-            return
-        block = block if block is not None else self._current_block()
-        if out:
-            block.output = _tail(f"{block.output}\n{out}".strip("\n"), OUTPUT_CHARS * 2)
-        block.exit_code = exit_code
-        block.process_id = process_id
-
-    def set_thinking(self, thinking: bool) -> None:
-        self._thinking = bool(thinking)
-
-    def set_status(self, text: str | None) -> None:
-        """The one line on what the call is doing now, as plain words (it
-        is model or search text); None clears it."""
-        self._status = plain_words(text)[:NOTE_CHARS]
-
-    @property
-    def status(self) -> str:
-        return self._status
-
-    @property
-    def task(self) -> str:
-        return self._task
-
-    def set_final(self, label: str, colour: int, seconds: float | None = None) -> None:
-        """The call is over: its closing label and colour."""
-        self._final = (label, colour, seconds)
-
-    # -- render -----------------------------------------------------------
-
-    @staticmethod
-    def _status_line(block: _Block) -> str:
-        if block.exit_code is not None:
-            return "-# ✅ Finished" if block.exit_code == 0 else f"-# ❌ Failed · exit {block.exit_code}"
-        if block.process_id is not None or block.output:
-            return "-# ⏳ Running…"
-        return "-# ⏳ Starting…"
-
-    def _block_text(self, block: _Block) -> str | None:
-        if (not block.cmd and not block.stdin and not block.output
-                and block.exit_code is None and block.process_id is None):
-            return None
-        parts = []
-        if block.cmd:
-            parts.append(_fence(block.cmd, "sh"))
-        if block.stdin:
-            parts.append("-# ⌨ typed in\n" + _fence(block.stdin, "sh"))
-        if block.output:
-            parts.append(_fence(_tail(block.output, OUTPUT_CHARS)))
-        parts.append(self._status_line(block))
-        return "\n".join(parts)
-
-    def _head_label(self) -> str:
-        if self._final is not None:
-            label, _colour, seconds = self._final
-            return f"{label} · took {_took(seconds)}" if seconds is not None else label
-        if self._started:
-            return f"{self._label} · started <t:{int(self._started)}:R>"
-        return self._label
-
-    def render(self) -> CardSpec:
-        body = []
-        if self._task:
-            body.append(Text(work_task_text(self._task, self._files)))
-        commands = [t for t in (self._block_text(b) for b in self._blocks) if t]
-        if commands:
-            body += [Divider(), *K.listing(commands)]
-        if self._notes:
-            body += [Divider(), Text(K.safe("\n".join(self._notes)))]
-        footer = []
-        if self._final is None and self._status:
-            footer.append(f"⏳ {K.safe(self._status)}")
-        if self._final is None and self._thinking:
-            footer.append("💭 Thinking…")
-        if self._final is None and self._hint:
-            footer.append(self._hint)
-        colour = self._final[1] if self._final is not None else K.WORKING
-        return CardSpec(label=self._head_label(), title=self._title, body=body,
-                        footer=" · ".join(footer), colour=colour, whole=True)
-
-
-# The tools that use the server's workspace: the first of them posts the
-# status card (D18).
-WORKSPACE_TOOLS = frozenset({"exec_command", "write_stdin", "attach_file", "save_messages_to_file"})
-
-
-class HelperProgress(RunHooks):
-    """A scout's, researcher's or check's one card: what it is, its last tool
-    call and its turn, out of `max_turns` (workflows._agent_run sets the run's
-    real share). Like the hooks below it never raises, and a failed edit only
-    waits for the next one.
-
-    `label` says in plain words what this helper is ("🔬 Research · step 1 of
-    3"), `title` names its job in a few words, `brief` is the whole of it (in
-    small text: nothing is cut)."""
-
-    def __init__(self, channel, label: str, *, max_turns: int, title: str = "", brief: str = "",
-                 edit_interval: float = HELPER_EDIT_SECONDS):
-        self.channel = channel
-        self.label = label
-        self.title = title
-        self.brief = brief
-        self.max_turns = max_turns
-        self.edit_interval = edit_interval
+    def __init__(self, on_change=None):
+        self.log = WorkLog()
         self.turn = 0
-        self.line = ""
-        self.card = LiveCard(channel)
-        self._last_sent = 0.0
-        self._finalized = False
+        self.max_turns: int | None = None  # set by workflows._agent_run
+        self.status = ""                   # what it is doing now, in words
+        self._on_change = on_change
+        # One response's tool calls run side by side, so a result is matched
+        # to its command by the call's id, a poll's by the command's process.
+        self._commands: dict[str, work_log.Step] = {}
 
-    def spec(self, text: str, colour: int, footer: str | None = None) -> CardSpec:
-        body = [Text(K.small(K.safe(self.brief)))] if self.brief else []
-        if footer is None:
-            footer = f"Turn {self.turn} of {self.max_turns}" if self.turn else ""
-        return CardSpec(label=self.label, title=self.title,
-                        body=body + [Divider(), Text(text)], footer=footer, colour=colour)
+    # -- for a subclass --------------------------------------------------------
 
-    async def _send(self, spec: CardSpec) -> None:
-        self._last_sent = time.monotonic()
+    def changed(self) -> None:
+        if self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception as e:  # a progress error must never kill the run
+                logger.warning(f"Progress: ignoring an error: {e!r}")
+
+    async def _opened(self) -> None:
+        """After a step that is worth a card (OPENING_KINDS)."""
+
+    def _called(self, name: str, args: dict) -> None:
+        """Before each tool call."""
+        line = tool_cards.helper_line(name, args)
+        if line:
+            # helper_line starts with an emoji: the card has its own.
+            self.status = plain_words(line.split(" ", 1)[-1])[:STATUS_CHARS]
+
+    # -- steps -------------------------------------------------------------------
+
+    async def _add(self, kind: str, text: str, **kwargs) -> work_log.Step:
+        step = self.log.add(kind, text, **kwargs)
+        self.changed()
+        if kind in OPENING_KINDS:
+            await self._opened()
+        return step
+
+    async def step(self, spec: CardSpec):
+        """card.step_notice: a lookup as a step of this run."""
         try:
-            await self.card.show(spec)
+            line = tool_cards.step_line(spec)
+            kind = _LOOKUP_KINDS.get(line.split(" ", 1)[0], work_log.MESSAGES)
+            return _Listed(self, await self._add(kind, line))
         except Exception as e:
-            logger.warning(f"Helper progress: update failed: {e}")
+            logger.warning(f"Progress: ignoring a step: {e!r}")
+            return None
 
-    async def start(self) -> None:
-        await self._send(self.spec("Starting…", K.WORKING))
-
-    async def _update(self) -> None:
-        if not self._finalized and time.monotonic() - self._last_sent >= self.edit_interval:
-            await self._send(self.spec(self.line or "Thinking…", K.WORKING))
+    # -- SDK hooks ------------------------------------------------------------------
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
         self.turn += 1
 
     async def on_tool_start(self, context, agent, tool) -> None:
         try:
-            line = helper_line(getattr(tool, "name", ""), _tool_args(context))
-        except Exception as e:  # a progress error must never kill the run
-            logger.warning(f"Helper progress: ignoring a bad tool call: {e}")
+            await self._tool_started(context, getattr(tool, "name", None))
+        except Exception as e:
+            logger.warning(f"Progress: ignoring an error: {e!r}")
+
+    async def _tool_started(self, context, name) -> None:
+        if not isinstance(name, str):
             return
-        if line:
-            self.line = line
-            await self._update()
-
-    async def finalize(self, ok: bool = True, note: str | None = None, found: int = 0) -> None:
-        if self._finalized:
+        args = _tool_args(context)
+        self._called(name, args)
+        if name == "write_stdin":
+            command = self._command_of(args)
+            if command is not None:
+                command.add_input(str(args.get("chars") or ""))
             return
-        self._finalized = True
-        footer = " · ".join(([f"Last: {self.line}"] if self.line else [])
-                            + ([f"{self.turn} turns"] if self.turn else []))
-        await self._send(self.spec(helper_ending(ok, note, found), K.OK if ok else K.FAIL, footer))
+        if name in SILENT or name in LOOKUPS:
+            return
+        if name == "exec_command":
+            cmd = str(args.get("cmd") or "")
+            if not cmd.strip():
+                return
+            step = self.log.add(work_log.COMMAND, tool_cards.command_line(cmd),
+                                state=work_log.RUNNING, cmd=cmd)
+            call_id = getattr(context, "tool_call_id", None)
+            if isinstance(call_id, str) and call_id:
+                self._commands[call_id] = step
+            self.changed()
+            await self._opened()
+        elif name == "attach_file":
+            await self._add(work_log.FILE, f"📎 Attaching {K.safe(plain_words(args.get('path')))}")
+        else:
+            await self._add(work_log.OTHER, tool_cards.tool_step(name))
+
+    async def on_tool_end(self, context, agent, tool, result) -> None:
+        try:
+            self._tool_ended(context, getattr(tool, "name", None), result)
+        except Exception as e:
+            logger.warning(f"Progress: ignoring an error: {e!r}")
+
+    def _tool_ended(self, context, name, result) -> None:
+        if name not in ("exec_command", "write_stdin"):
+            return
+        parsed = parse_exec_result(result)
+        if name == "exec_command":
+            call_id = getattr(context, "tool_call_id", None)
+            step = self._commands.pop(call_id, None) if isinstance(call_id, str) else None
+            # Without the call's id: the newest command that has no answer yet.
+            step = step or next((s for s in reversed(self.log.steps) if s.kind == work_log.COMMAND
+                                 and s.state == work_log.RUNNING and s.process_id is None), None)
+        else:
+            step = self._command_of(_tool_args(context))
+        # What could not be typed says nothing about the command, which runs on.
+        if name == "write_stdin" and parsed["output"].startswith(STDIN_ERRORS):
+            return
+        # A poll with no fresh output and no exit adds nothing (one can come
+        # every 250 ms).
+        if step is None or (name == "write_stdin" and not parsed["output"]
+                            and parsed["exit_code"] is None):
+            return
+        step.add_output(parsed["output"])
+        step.ended(parsed["exit_code"], parsed["process_id"])
+        if step.state != work_log.RUNNING:
+            step.text = tool_cards.command_line(step.cmd, over=True)
+        self.changed()
+
+    def _command_of(self, args: dict) -> work_log.Step | None:
+        """The running command a write_stdin is about. None for a session that
+        has ended or never was: its answer is about no command here."""
+        session = args.get("session_id")
+        return next((s for s in reversed(self.log.steps) if s.kind == work_log.COMMAND
+                     and s.process_id is not None and s.process_id == session), None)
 
 
-class BrainProgressHooks(RunHooks):
-    """RunHooks for a brain call: posts the status card at its first
-    workspace action and, with `stream` on (/workspace progress), mirrors
-    each exec_command / write_stdin call and its output into it (edited in
-    place, throttled to stay under Discord's edit rate limit).
+class BrainProgress(StepHooks):
+    """A brain call's card. finalize() must be called when the call ends."""
 
-    All hook methods are exception-safe — the SDK awaits them inside the
-    run loop, and a raised hook would abort the brain's run.
-    """
-
-    def __init__(self, channel, task: str, *, stream: bool = False, files=(),
-                 label: str = BRAIN_WORKING, title: str = "",
+    def __init__(self, channel, request: str, files=(), *,
                  edit_interval: float = EDIT_INTERVAL_SECONDS, clock=time.time):
+        super().__init__()
         self.channel = channel
-        self.stream = stream
+        self.request = " ".join((request or "").split())
+        self.files = list(files or ())
         self.clock = clock
-        self.transcript = WorkTranscript(task, label=label, title=title, files=files,
-                                            hint=PROGRESS_HINT if stream else "")
-        self.edit_interval = edit_interval
-        self.card = LiveCard(channel)
+        self.card = card.LiveCard(channel)
+        self.result = ""
+        self._why = ""              # what stopped it
+        self._attached: dict = {}
+        self._final: tuple | None = None   # (label, colour, seconds taken)
+        self._editor = card.Editor(self._show, interval=edit_interval)
         self._started = False
         self._started_at = 0.0
-        self._dirty = False
-        self._last_flush = 0.0
-        self._backoff_until = 0.0
         self._finalized = False
-        # tool_call_id -> the transcript block its exec_command created.
-        # One response's tool calls start concurrently, so the latest block
-        # is not necessarily the one a finishing call belongs to.
-        self._call_blocks: dict[str, _Block] = {}
-        # The status line (off form only): the newest tool calls, whether one
-        # came since the last line, and the task that writes it.
+        # The status line: the newest tool calls, whether one came since the
+        # last line, and the task that writes it.
         self.status_interval = STATUS_INTERVAL_SECONDS
-        self._steps: list[str] = []
+        self._calls: list[str] = []
         self._status_wanted = False
         self._status_task: asyncio.Task | None = None
         self._last_status = float("-inf")  # no line yet: the first comes at once
@@ -414,134 +297,114 @@ class BrainProgressHooks(RunHooks):
 
     @property
     def started(self) -> bool:
-        """Whether the status card went out (the call used the workspace)."""
+        """Whether the card went out."""
         return self._started
 
-    # -- lifecycle -----------------------------------------------------------
+    # -- the card ----------------------------------------------------------------
 
-    async def _start(self) -> None:
-        if self._started or self._finalized or self.channel is None:
-            return
-        self._started = True
-        self._started_at = self.clock()
-        self.transcript._started = self._started_at
-        await self._flush(force=True)
+    def _inside(self) -> tuple[list, str, bool]:
+        """The request and the result, the steps that fit under them, and
+        whether any were left out."""
+        asked = "**Request:** " + K.safe(tool_cards.trim(self.request, REQUEST_CHARS))
+        if self.files:
+            asked += "\n" + K.small("📎 " + tool_cards.trim(", ".join(self.files), 200))
+        blocks = [Text(asked, keep=True)]
+        if self.result:
+            blocks.append(Text(f"**Result:** {self.result}", keep=True))
+        room = K.TEXT_BUDGET - sum(K.units(b.content) for b in blocks) - MARGIN
+        return blocks, *self.log.text(room, logged=bool(self._attached))
 
-    async def finalize(self, ok: bool = True, note: str | None = None,
-                       stopped: bool = True) -> None:
-        """Flush the final state once the call is over. Nothing when the
-        card never went out. `stopped` False: nothing stopped it, it only
-        reported that it did not finish."""
+    def spec(self) -> CardSpec:
+        over = self._final is not None
+        if over:
+            label, colour, seconds = self._final
+            label = f"{label} in {work_log.took(seconds)}" if label == BRAIN_DONE else label
+        else:
+            label = f"{BRAIN_WORKING} · {self.status}" if self.status else BRAIN_WORKING
+            colour = K.WORKING
+        blocks, steps, _cut = self._inside()
+        if steps:
+            blocks += [Divider(), Text(steps)]
+        blocks += [FileRef(name) for name in self._attached]
+        # Why it stopped is worth more than the counts: the row is closed.
+        about = " · ".join(filter(None, [self._why, self.log.counts()]))
+        return CardSpec(body=[K.Rows((K.row(label, blocks, about),))], colour=colour)
+
+    async def _show(self) -> bool:
+        return await self.card.show(self.spec(), files=self._attached)
+
+    async def _opened(self) -> None:
+        if not self._started and not self._finalized and self.channel is not None:
+            self._started = True
+            self._started_at = self.clock()
+            await self._editor.now()
+        self._want_status()
+
+    def changed(self) -> None:
+        if self._started and not self._finalized:
+            self._editor.soon()
+
+    async def finalize(self, ok: bool = True, note: str | None = None, stopped: bool = True,
+                       result: str = "", keep_log=None) -> None:
+        """The card once the call is over, if it went out at all.
+        `stopped` False: nothing stopped it, it only reported that it did not
+        finish. `keep_log(text)`: saves the full log in the job's folder."""
         if self._finalized:
             return
         self._finalized = True
         await self._stop_status()
-        if not self._started:
-            return
-        self.transcript.set_thinking(False)
-        self.transcript.set_status(None)
-        label, colour = ((BRAIN_DONE, K.OK) if ok else (BRAIN_STOPPED, K.FAIL) if stopped
-                         else (BRAIN_NOT_FINISHED, K.WARN))
-        self.transcript.set_final(label, colour, self.clock() - self._started_at)
-        if note:
-            self.transcript.add_note(note)
-        await self._flush(force=True)
-
-    # -- SDK hooks ----------------------------------------------------------
-
-    async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:
-        if self.stream and self._started:
-            self._note(self.transcript.set_thinking, True)
-
-    async def on_llm_end(self, context, agent, response) -> None:
-        if self.stream and self._started:
-            self._note(self.transcript.set_thinking, False)
-
-    async def on_tool_start(self, context, agent, tool) -> None:
-        name = getattr(tool, "name", None)
-        if not self.stream:
-            self._record_step(name, context)
-        if name in WORKSPACE_TOOLS:
-            await self._start()
-        if not self.stream:
-            self._want_status()
-            return
-        args = _tool_args(context)
-        if name == "exec_command":
-            cmd = args.get("cmd")
-            if cmd:
-                try:
-                    block = self.transcript.add_command(cmd)
-                    self._dirty = True
-                    call_id = getattr(context, "tool_call_id", None)
-                    if isinstance(call_id, str) and call_id:
-                        self._call_blocks[call_id] = block
-                except Exception as e:  # a progress error must never kill the run
-                    logger.warning(f"Brain progress: ignoring transcript error: {e}")
-        elif name == "write_stdin":
-            chars = args.get("chars") or ""
-            if chars.strip("\n"):
-                self._note(self.transcript.add_input, chars)
-        await self._maybe_flush()
-
-    async def on_tool_end(self, context, agent, tool, result) -> None:
-        name = getattr(tool, "name", None)
-        if not self.stream or name not in ("exec_command", "write_stdin"):
-            return
-        block = None
-        if name == "exec_command":
-            call_id = getattr(context, "tool_call_id", None)
-            if isinstance(call_id, str):
-                block = self._call_blocks.pop(call_id, None)
-        parsed = parse_exec_result(result)
-        if block is not None:
-            parsed["block"] = block
-        # A pure write_stdin poll with no fresh output and no exit adds
-        # nothing — skip it (polls can arrive every 250ms).
-        if name == "write_stdin" and not parsed["output"] and parsed["exit_code"] is None:
-            return
-        self._note(self.transcript.add_output, **parsed)
-        await self._maybe_flush()
-
-    # -- the status line (off form) ---------------------------------------------
-
-    def _record_step(self, name, context) -> None:
-        """Keeps the newest tool calls for the status line. Until the side
-        call has written one, the newest also sets the rule-written line, so
-        the card's first post already says what it is doing."""
+        await self._editor.close()
         try:
-            from classes.brain_status import step_text
-            from classes.tool_cards import helper_line
-            if not isinstance(name, str):
-                return
-            args = _tool_args(context)
-            step = step_text(name, args)
-            if step is None:
-                return
-            self._steps = (self._steps + [step])[-STATUS_STEPS:]
-            self._status_wanted = True
-            if not self._model_line:
-                line = helper_line(name, args)
-                if line:
-                    # helper_line starts with an emoji: the card adds its own ⏳.
-                    # Marked dirty: on a card already out, the status task shows it.
-                    self._note(self.transcript.set_status, line.split(" ", 1)[-1])
-        except Exception as e:  # a progress error must never kill the run
-            logger.warning(f"Brain progress: ignoring status error: {e}")
+            await self._finish(ok, note, stopped, result, keep_log)
+        except Exception as e:  # the work is done: its card must not undo it
+            logger.warning(f"Brain progress: could not finish the card: {e!r}")
+
+    async def _finish(self, ok, note, stopped, result, keep_log) -> None:
+        self.log.close()
+        self.result = "\n".join(filter(None, [note, result]))[:RESULT_CHARS]
+        text = work_log.log_text(self.request, self.result, self.log)
+        if self._started:
+            label, colour = ((BRAIN_DONE, K.OK) if ok else (BRAIN_STOPPED, K.FAIL) if stopped
+                             else (BRAIN_NOT_FINISHED, K.WARN))
+            self._final = (label, colour, self.clock() - self._started_at)
+            self._why = "" if ok else (note or "").rstrip(".")
+            if self._inside()[2] or len(self.request) > REQUEST_CHARS:
+                self._attached = {LOG_NAME: work_log.log_bytes(text)}
+            if not await self._editor.now():
+                # The file may be what Discord refused (no Attach Files
+                # permission): without it, or the card says "Working" for ever.
+                self._attached = {}
+                await self._editor.now()
+        # Without a card too: later jobs look for it (brain.build_task).
+        if keep_log is not None:
+            try:
+                await keep_log(text)
+            except Exception as e:
+                logger.info(f"Brain progress: could not keep the log: {e!r}")
+
+    # -- the status line -----------------------------------------------------------
+
+    def _called(self, name: str, args: dict) -> None:
+        from classes.brain_status import step_text
+        call = step_text(name, args)
+        if call is None:
+            return
+        self._calls = (self._calls + [call])[-STATUS_STEPS:]
+        self._status_wanted = True
+        if not self._model_line:
+            super()._called(name, args)
+        self._want_status()
 
     def _want_status(self) -> None:
         """Starts the task that writes the status line, unless it runs."""
         if (self._finalized or not self._started or not self._status_wanted
                 or (self._status_task is not None and not self._status_task.done())):
             return
-        try:
-            self._status_task = asyncio.get_running_loop().create_task(self._status_loop())
-        except Exception as e:
-            logger.warning(f"Brain progress: could not start the status line: {e}")
+        self._status_task = asyncio.get_running_loop().create_task(self._status_loop())
 
     async def _status_loop(self) -> None:
-        """While new tool calls come: wait out the interval, write a line
-        from the newest ones, show it. Never raises (but is cancellable)."""
+        """While new tool calls come: wait out the interval, write a line from
+        the newest ones. Never raises (but is cancellable)."""
         try:
             from classes import brain_status
             while self._status_wanted and not self._finalized:
@@ -550,32 +413,18 @@ class BrainProgressHooks(RunHooks):
                     await asyncio.sleep(wait)
                 self._status_wanted = False
                 self._last_status = time.monotonic()
-                line = await brain_status.describe(self.transcript.task, list(self._steps))
+                line = await brain_status.describe(self.request, list(self._calls))
                 if line and not self._finalized:
                     self._model_line = True
-                    if line != self.transcript.status:
-                        self._note(self.transcript.set_status, line)
-                await self._show_status()
+                    self.status = plain_words(line)[:STATUS_CHARS]
+                    self.changed()
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.warning(f"Brain progress: status line failed: {e}")
-
-    async def _show_status(self) -> None:
-        """Puts a changed line on the card, waiting out the edit throttle
-        (or a backoff) rather than dropping it: during one long command no
-        other edit comes before the end, which clears the line."""
-        for _ in range(3):
-            if not self._dirty or self._finalized:
-                return
-            wait = (max(self._last_flush + self.edit_interval, self._backoff_until)
-                    - time.monotonic())
-            if wait > 0:
-                await asyncio.sleep(wait)
-            await self._maybe_flush()
+            logger.warning(f"Brain progress: status line failed: {e!r}")
 
     async def _stop_status(self) -> None:
-        """Ends the status task, so its edit never lands on the final card."""
+        """Ends the status task, so its line never lands on the final card."""
         task, self._status_task = self._status_task, None
         if task is None:
             return
@@ -583,40 +432,3 @@ class BrainProgressHooks(RunHooks):
             task.cancel()
         # Its own end only: a cancel of finalize itself still propagates.
         await asyncio.gather(task, return_exceptions=True)
-
-    # -- internals ------------------------------------------------------------
-
-    def _note(self, fn, /, *args, **kwargs) -> None:
-        try:
-            fn(*args, **kwargs)
-            self._dirty = True
-        except Exception as e:  # a progress error must never kill the run
-            logger.warning(f"Brain progress: ignoring transcript error: {e}")
-
-    async def _maybe_flush(self, force: bool = False) -> None:
-        if self._finalized or not self._started or not self._dirty:
-            return
-        now = time.monotonic()
-        if not force and now < self._backoff_until:
-            return
-        if not force and now - self._last_flush < self.edit_interval:
-            return
-        await self._flush(force=force)
-
-    async def _flush(self, force: bool = False) -> None:
-        try:
-            spec = self.transcript.render()
-        except Exception as e:
-            logger.warning(f"Brain progress: render failed: {e}")
-            return
-        # Only a message whose content changed is edited: with the commands
-        # kept whole (render), that is the newest one while it works; the
-        # finish updates them all (their colour).
-        if not await self.card.show(spec):
-            # Usually a Discord rate limit (edits: 5/minute per channel) or
-            # a network error — back off and keep the brain's run going.
-            logger.warning("Brain progress: update failed, backing off")
-            self._backoff_until = time.monotonic() + BACKOFF_SECONDS
-            return
-        self._last_flush = time.monotonic()
-        self._dirty = False

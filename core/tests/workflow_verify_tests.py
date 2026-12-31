@@ -439,5 +439,9 @@ async def test_no_research_check_without_an_implementer_or_room(researched, monk
 @pytest.mark.asyncio
 async def test_a_failed_workspace_is_not_a_fail_of_the_work(checked, monkeypatch):
     monkeypatch.setattr("classes.brain.prepare_job", AsyncMock(side_effect=OSError("gone")))
-    wf = SimpleNamespace(thread=checked.thread, id="a1", lease=None)
+    from workflows_tests import _board
+    wf = _board(SimpleNamespace(thread=checked.thread, id="a1", lease=None))
     assert await workflow_verify._check(wf, "v1") is None
+    row = wf.board.rows[workflow_verify.CHECKING_TITLE]
+    assert row.state == "failed" and row.summary == workflow_verify.NOT_CHECKED_NOTE
+    await wf.board.close()

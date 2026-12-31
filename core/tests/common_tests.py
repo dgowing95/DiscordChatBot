@@ -1,10 +1,11 @@
 """classes/common.py: the quiet channel a workflow's helpers run with, and
-classes/card.py's notice sender that every tool posts through."""
+classes/card.py's notices, steps and edit throttle that tools post through."""
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from classes import card, card_kit as K, tool_cards
+from classes import card, card_kit as K
 from classes.common import QuietChannel
 
 
@@ -78,93 +79,64 @@ async def test_a_live_card_edits_only_what_changed_and_knows_a_dropped_one():
     assert quiet_live.dropped
 
 
-# --- lookups: the first few cards, then one more-lookups card (card.Lookups) ------
+# --- a step of the run's own card (card.step_notice) ------------------------------
 
-def _lookup(n):
-    return K.CardSpec(label="🔍 Searching this server's messages", body=[K.Text(f"“word {n}”")])
+def _lookup():
+    return K.CardSpec(label="🔍 Searching this server's messages", body=[K.Text("“word”")])
 
 
 @pytest.mark.asyncio
-async def test_the_first_lookups_get_their_own_card_and_the_rest_share_one():
-    import asyncio
+async def test_with_a_steps_card_a_lookup_is_listed_there_and_posts_nothing_of_its_own():
     channel = _channel()
-    ctx = {"channel": channel}
-    lookups = card.Lookups(channel, shown=3, interval=0.01)
-    ctx[card.LOOKUPS] = lookups
-    own = [await card.lookup_notice(ctx, _lookup(n)) for n in range(3)]
-    assert all(isinstance(live, card.LiveCard) for live in own)
-    assert channel.send.await_count == 3
-
-    assert isinstance(await card.lookup_notice(ctx, _lookup(3)), card.LookupItem)
-    assert channel.send.await_count == 4  # the more-lookups card, sent at once
-    more = channel.send.await_args.kwargs["view"]
-    assert "More lookups · 1" in "".join(b.content for b in more.blocks if isinstance(b, K.Text))
-
-    for n in (4, 5):
-        assert isinstance(await card.lookup_notice(ctx, _lookup(n)), card.LookupItem)
-    await asyncio.sleep(0.05)  # the edit waits out the interval, in the background
-    assert channel.send.await_count == 4  # later lookups only edit it
-    message = lookups.card.message
-    assert message.edit.await_count == 1  # both in one edit
-    text = "".join(b.content for b in message.edit.await_args.kwargs["view"].blocks
-                   if isinstance(b, K.Text))
-    assert "More lookups · 3" in text and "word 3" in text and "word 5" in text
+    steps = MagicMock(step=AsyncMock(return_value="the step"))
+    spec = _lookup()
+    assert await card.step_notice({"channel": channel, card.STEPS: steps}, spec) == "the step"
+    steps.step.assert_awaited_once_with(spec)
+    channel.send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_the_count_starts_with_the_runs_first_lookup_and_needs_a_channel():
+async def test_without_one_it_is_a_notice_and_without_a_channel_nothing():
     channel = _channel()
-    ctx = {"channel": channel}
-    await card.lookup_notice(ctx, _lookup(0))
-    assert isinstance(ctx[card.LOOKUPS], card.Lookups) and ctx[card.LOOKUPS].count == 1
-    assert ctx[card.LOOKUPS].shown == tool_cards.LOOKUP_CARDS == 3
-    assert await card.lookup_notice({"channel": None}, _lookup(0)) is None
+    live = await card.step_notice({"channel": channel}, _lookup())
+    assert isinstance(live, card.LiveCard) and channel.send.await_count == 1
+    assert await card.step_notice({"channel": None}, _lookup()) is None
 
 
-@pytest.mark.asyncio
-async def test_two_lookups_at_once_past_the_first_few_send_one_more_lookups_card():
-    import asyncio
-
-    async def send(**kwargs):
-        await asyncio.sleep(0.01)  # the post takes a while
-        return MagicMock(edit=AsyncMock())
-
-    channel = MagicMock()
-    channel.send = AsyncMock(side_effect=send)
-    ctx = {"channel": channel, card.LOOKUPS: card.Lookups(channel, shown=0, interval=0)}
-    await asyncio.gather(card.lookup_notice(ctx, _lookup(0)), card.lookup_notice(ctx, _lookup(1)))
-    await asyncio.sleep(0.05)
-    assert channel.send.await_count == 1
-
+# --- card.Editor: one live card within Discord's edit rate ------------------------
 
 @pytest.mark.asyncio
-async def test_a_quiet_channels_more_lookups_card_is_not_edited():
-    # A workflow helper's QuietChannel keeps the card: no edits to wait on.
-    import asyncio
-    channel = _channel()
-    lookups = card.Lookups(QuietChannel(channel), shown=0, interval=0)
-    ctx = {"channel": lookups.channel, card.LOOKUPS: lookups}
-    for n in range(3):
-        item = await card.lookup_notice(ctx, _lookup(n))
-    item.show_soon(K.finished(_lookup(2), "It didn't work"))
+async def test_edits_asked_for_at_once_make_one_and_wait_out_the_interval():
+    show = AsyncMock(return_value=True)
+    editor = card.Editor(show, interval=0.2)
+    editor.soon()
+    editor.soon()
+    await editor._task
+    assert show.await_count == 1
+    editor.soon()
     await asyncio.sleep(0.01)
-    assert lookups._task is None and channel.send.await_count == 0
+    assert show.await_count == 1  # not yet
+    await editor._task
+    assert show.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_a_lookup_in_the_more_lookups_card_is_updated_in_place():
-    # A lookup past the first few still shows how it ended ("It didn't work"),
-    # in its own item, at the card's next edit.
-    import asyncio
-    channel = _channel()
-    lookups = card.Lookups(channel, shown=0, interval=0.01)
-    ctx = {"channel": channel, card.LOOKUPS: lookups}
-    first = await card.lookup_notice(ctx, _lookup(0))
-    await card.lookup_notice(ctx, _lookup(1))
-    first.show_soon(K.finished(_lookup(0), "It didn't work"))
-    await asyncio.sleep(0.05)
-    texts = [b.content for b in lookups.card.message.edit.await_args.kwargs["view"].blocks
-             if isinstance(b, K.Text)]
-    assert texts[1:] == ["-# 🔍 Searching this server's messages\n“word 0”\n-# It didn't work",
-                         "-# 🔍 Searching this server's messages\n“word 1”"]
-    assert channel.send.await_count == 1
+async def test_a_failed_or_raising_edit_is_tried_again_after_the_backoff():
+    show = AsyncMock(side_effect=[RuntimeError("rate limited"), False, True])
+    editor = card.Editor(show, interval=0, backoff=0.02)
+    editor.soon()
+    await editor._task
+    assert show.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_a_closed_editor_makes_no_background_edit_but_now_still_works():
+    show = AsyncMock(return_value=True)
+    editor = card.Editor(show, interval=3600)
+    await editor.now()
+    editor.soon()
+    await editor.close()
+    editor.soon()
+    await asyncio.sleep(0.01)
+    assert show.await_count == 1
+    assert await editor.now() and show.await_count == 2

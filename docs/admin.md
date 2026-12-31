@@ -215,7 +215,6 @@ Discord when you save. An empty box goes back to the bot's default.
 | Voice | a voice, or a blend of up to four; only the shape is checked, not that the voice exists | to the next voice call, or when someone uses a `/voice` command during one |
 | Speaking speed | 0.5 to 2 | the same as Voice |
 | Wake phrase | what `/voice wake_word` accepts (a short phrase of plain words); empty means "hey" and the bot's name | the same as Voice |
-| Live progress | on or off | to the next task |
 
 If someone else changed a field while you had the page open, your save is refused. For a server
 the bot has left, no chat values are shown and none can be saved.

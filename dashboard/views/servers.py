@@ -20,7 +20,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from classes import admin_protocol, config_manager, settings_registry as registry
+from classes import admin_protocol, settings_registry as registry
 
 from dashboard import auth, chat_store, published, redis_store, settings_store as store
 from dashboard.app import render
@@ -32,8 +32,7 @@ router = APIRouter()
 
 _GUILD_RE = re.compile(r"[1-9][0-9]{16,19}")
 _CHAT_KEY_RE = re.compile(
-    r"dcb:([1-9][0-9]{16,19}):(?:" + "|".join(sorted(
-        [*chat_store.BY_NAME, config_manager.OLD_WORKSPACE_PROGRESS])) + ")")
+    r"dcb:([1-9][0-9]{16,19}):(?:" + "|".join(sorted(chat_store.BY_NAME)) + ")")
 _ICON_PREFIX = "https://cdn.discordapp.com/"
 
 
@@ -256,13 +255,7 @@ def _chat_closed(server: dict) -> str:
 async def _chat_item(guild_id: int, name: str, error: str = "", typed: str | None = None) -> dict:
     value = await chat_store.read(guild_id, name)
     field = value.field
-    if typed is not None:
-        shown = typed
-    elif field.kind == "switch":
-        shown = "1" if config_manager.switch_is_on(
-            value.legacy if value.stored is None else value.stored) else "0"
-    else:
-        shown = value.stored or ""
+    shown = typed if typed is not None else value.stored or ""
     return {"name": name, "field": field, "value": shown, "drawn": chat_store.digest(value.stored),
             "stored": value.stored, "in_force": chat_store.in_force(value),
             "unreadable": chat_store.UNREADABLE if value.unreadable else "", "error": error}
@@ -303,8 +296,7 @@ async def save_chat(guild_id: str, name: str, request: Request,
     form = await request.form()
     value = form.get("value")
     if not isinstance(value, str):
-        saved = chat_store.Saved(False, "Choose on or off." if chat_store.BY_NAME[name].kind == "switch"
-                                 else "Enter a value.")
+        saved = chat_store.Saved(False, "Enter a value.")
         value = None
     else:
         saved = await chat_store.save(request, server, name, value, drawn=form.get("drawn"))

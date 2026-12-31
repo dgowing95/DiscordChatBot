@@ -89,8 +89,9 @@ class FakeChannel:
                                             else "") for m in self.sent]
 
     def plans(self):
-        """The plan cards (the first message of each)."""
-        return [m for m in self.sent if getattr(m.kwargs.get("view"), "kind", None) == K.CARD
+        """The plan cards (the first message of each), or the board one starts
+        as when nobody has to approve it."""
+        return [m for m in self.sent if getattr(m.kwargs.get("view"), "kind", None) in (K.CARD, K.NOTICE)
                 and label_of(m.kwargs["view"]).startswith("🧵 Plan")]
 
     def closings(self):
@@ -172,8 +173,7 @@ def env(monkeypatch):
                         AsyncMock(side_effect=lambda guild, text: f"(voiced) {text}"))
     monkeypatch.setattr("classes.persona_voice.voice_replies",
                         AsyncMock(side_effect=lambda guild, texts: [f"(voiced) {t}" for t in texts]))
-    monkeypatch.setattr("classes.workspace_commands.progress_enabled",
-                        AsyncMock(return_value=False))
+    monkeypatch.setattr("classes.workflow_board.EDIT_INTERVAL_SECONDS", 0)
     workflows.configure(queue=ns.queue)
     ns.store = store
     yield ns
@@ -229,7 +229,7 @@ async def test_the_test_command_approves_two_steps_report_and_the_completion_rep
     second_task = json.dumps(env.model.calls[2].input)
     assert "$1,199" in second_task and f"../c500-w{wf.id}-s1/" in second_task
     # The plan was posted (approved at once by the test command), then the closing embed.
-    assert "Started at once (test command)." in env.thread.texts()[0]
+    assert "Started at once (test command)" in env.thread.texts()[0]
     assert env.thread.closings()[-1] == "🧵 Big job · finished"
     # The completion reply waits on the queue, with the manager's report.
     item = env.queue.get_nowait()
@@ -949,17 +949,15 @@ async def test_each_run_watches_the_context_of_its_own_server(env, monkeypatch):
     assert roles == ["brain", "subagent", "brain"]
 
 
+def _board(wf):
+    """A board for a workflow made up by a test, drawn nowhere."""
+    from classes import card, workflow_board
+    wf.board = workflow_board.Board(card.LiveCard(FakeChannel(500)), workflow_board.Head, interval=0)
+    return wf
+
+
 @pytest.mark.asyncio
-async def test_a_cancelled_step_closes_its_embed(monkeypatch):
-    calls = []
-
-    class Progress:
-        async def start(self):
-            pass
-
-        async def finalize(self, **kwargs):
-            calls.append(kwargs)
-
+async def test_a_cancelled_step_is_not_left_running_on_the_board(monkeypatch):
     started = asyncio.Event()
 
     async def step_work(*args):
@@ -967,17 +965,17 @@ async def test_a_cancelled_step_closes_its_embed(monkeypatch):
         await asyncio.sleep(30)
 
     monkeypatch.setattr(workflows, "_step_work", step_work)
-    monkeypatch.setattr(workflows, "_update_plan_message", AsyncMock())
-    monkeypatch.setattr("classes.brain_progress.HelperProgress", lambda *a, **k: Progress())
     step = wp.Step(id="s1", role="researcher", brief="b")
-    wf = SimpleNamespace(step_states={}, thread=None, guild_id=1, first_wave={}, wave=1,
-                         plan=wp.Plan(goal="g", steps=[step]))
+    wf = _board(SimpleNamespace(step_states={}, thread=None, guild_id=1, first_wave={}, wave=1,
+                                plan=wp.Plan(goal="g", steps=[step])))
     task = asyncio.create_task(workflows._run_step(wf, step))
     await asyncio.wait_for(started.wait(), 5)
+    assert wf.board.rows["s1"].state == "running"
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert calls == [{"ok": False, "note": workflows.STOPPED_NOTE}]
+    assert (wf.board.rows["s1"].state, wf.board.rows["s1"].summary) == ("failed", "Stopped")
+    await wf.board.close()
 
 
 def test_the_routing_prompt_stays_small():
@@ -1298,32 +1296,11 @@ async def test_every_stop_is_logged_with_its_reason(env, monkeypatch, caplog):
 async def test_a_helper_that_only_reports_partial_was_not_stopped(env):
     env.model = LaneModel([_plan_call(("s1", "implementer", [])),
                            _report(status="partial", call_id="a"), _report(call_id="f")])
-    calls = []
-
-    class Progress:
-        async def finalize(self, **kwargs):
-            calls.append(kwargs)
-
     wf, _ = await _start(env)
     await _finish(wf)
-    wf2 = SimpleNamespace(cancel_reason="", ledger=None, record={}, id="a1",
-                          results={}, step_states={})
-    report = brain_result.BrainReport(status=brain_result.PARTIAL)
-
-    async def attempt(*args):
-        return report, None
-
-    original = workflows._step_attempt
-    workflows._step_attempt = attempt
-    update = workflows._update_plan_message
-    workflows._update_plan_message = AsyncMock()
-    try:
-        await workflows._step_work(wf2, wp.Step(id="s1", role="implementer", brief="b"),
-                                   Progress(), False)
-    finally:
-        workflows._step_attempt = original
-        workflows._update_plan_message = update
-    assert calls == [{"ok": False, "note": None, "stopped": False}]
+    row = wf.board.rows["s1"]
+    assert row.state == "partial" and "Stopped" not in row.description()
+    assert row.label().startswith("🟡 1. ")
 
 
 def test_this_channel_means_where_it_was_asked():
@@ -1480,8 +1457,6 @@ async def test_the_brains_start_workflow_ends_its_run_with_the_thread_link(monke
     monkeypatch.setattr(brain, "_run_config", lambda lease, guard, watch=None: RunConfig(
         tracing_disabled=True))
     monkeypatch.setattr(brain, "_skills_index", AsyncMock(return_value=""))
-    monkeypatch.setattr("classes.workspace_commands.progress_enabled",
-                        AsyncMock(return_value=False))
     channel = FakeChannel(77)
     report = await brain.run_brain({"guild_id": 1, "user_id": 5, "channel": channel,
                                     "original_message": None, "poll_tool_calls": 0,
@@ -1934,30 +1909,18 @@ async def test_a_step_that_crashes_leaves_nothing_saying_it_is_running(env, monk
     wf, _ = await _start(env)
     await _finish(wf)
     assert wf.step_states["s1"] == "failed" and wf.record["state"] == wp.FAILED
-    status = next(m for m in env.thread.sent if m.kwargs.get("view") is not None
-                  and label_of(m.kwargs["view"]) == "🔬 Research")
-    assert "step 1 of 1" in view_text(status.kwargs["view"])
-    assert workflows.HELPER_FAILED in view_text(status.edits[-1]["view"])
+    row = wf.board.rows["s1"]
+    assert row.label().startswith("❌ 1. ") and workflows.HELPER_FAILED.rstrip(".") in row.description()
 
 
 @pytest.mark.asyncio
-async def test_a_researchers_card_counts_to_its_real_share_of_turns(env, monkeypatch):
-    from classes import brain_progress
+async def test_a_researchers_row_counts_to_its_real_share_of_turns(env, monkeypatch):
     monkeypatch.setenv("WORKFLOW_MAX_TURNS", "60")  # less than SUBAGENT_MAX_TURNS (100)
-    seen = []
-    real = brain_progress.HelperProgress.finalize
-
-    async def _finalize(self, *args, **kwargs):
-        seen.append((self.label, self.max_turns))
-        return await real(self, *args, **kwargs)
-
-    monkeypatch.setattr(brain_progress.HelperProgress, "finalize", _finalize)
     env.model = LaneModel([_plan_call(("s1", "researcher", [])), _report(call_id="a"),
                            _report(call_id="f")])
     wf, _ = await _start(env)
     await _finish(wf)
-    [share] = [turns for label, turns in seen if label.startswith("🔬 Research")]
-    assert share < 60  # "Turn 1 of <share>", not "of 100"
+    assert 0 < wf.board.rows["s1"].max_turns < 60  # "turn 1 of <share>", not "of 100"
 
 
 def test_runs_side_by_side_split_the_turns_left():
@@ -2014,7 +1977,7 @@ def test_the_longest_plan_goes_over_several_cards_with_nothing_cut():
     plan = wp.Plan(goal="g" * wp.MAX_GOAL_CHARS, steps=steps, deliverables=["d" * 200],
                    notes="", title="Big plan")
     wf = SimpleNamespace(id="abc", plan=plan, step_states={}, plan_lead="<@5> " + "l" * 300)
-    built = card.views(workflows._plan_spec(wf, "approval", "Starts by itself soon"))
+    built = card.views(workflows._plan_spec(wf, "Starts by itself soon"))
     assert len(built) > 1 and all(v.content_length() <= 4000 for v in built)
     text = "\n".join(view_text(v) for v in built)
     assert all(f"{n}" + "b" * wp.MAX_BRIEF_CHARS in text for n in range(1, 9))
@@ -2305,11 +2268,13 @@ async def test_a_cancel_between_runs_stops_the_next_run_from_starting(env, monke
     env.model = LaneModel([_plan_call(("s1", "implementer", []), ("s2", "implementer", ["s1"]))])
     wf, _ = await _start(env)
 
-    async def _cancelled_meanwhile(guild_id):
-        workflows.request_cancel(wf, "the requester pressed Cancel")
-        return False
+    real = brain.prepare_job
 
-    monkeypatch.setattr("classes.workspace_commands.progress_enabled", _cancelled_meanwhile)
+    async def _cancelled_meanwhile(*args):
+        workflows.request_cancel(wf, "the requester pressed Cancel")
+        return await real(*args)
+
+    monkeypatch.setattr(brain, "prepare_job", _cancelled_meanwhile)
     await _finish(wf)
     assert wf.record["state"] == wp.CANCELLED
     assert len(env.model.calls) == 1  # the plan: no helper ever started
@@ -2493,14 +2458,11 @@ async def test_task_says_why_it_did_not_start_on_its_first_message(monkeypatch):
     assert rest.count("🧵") + shown.count("🧵") == 1800 + 1  # and the label's
 
 
-def test_each_steps_lookup_cards_are_counted_afresh():
-    # A step shows its own first few lookups (card.Lookups), not what is
-    # left of the workflow's or another step's.
-    from types import SimpleNamespace
+def test_each_helpers_lookups_go_to_its_own_row():
     from classes import card
-    wf = SimpleNamespace(ctx={card.LOOKUPS: object(), "guild_id": 1})
-    ctx = workflows._helper_ctx(wf)
-    assert ctx[card.LOOKUPS] is None and ctx["guild_id"] == 1
+    wf = SimpleNamespace(ctx={card.STEPS: "the brain call's own", "guild_id": 1})
+    assert workflows._helper_ctx(wf, "row")[card.STEPS] == "row"
+    assert workflows._helper_ctx(wf)[card.STEPS] is None
 
 
 @pytest.mark.asyncio
@@ -2566,3 +2528,34 @@ async def test_only_an_admins_stop_marks_a_saved_record_cancelled(env, monkeypat
     live = await env.store.redis.smembers(LIVE)
     assert bool(live) is not by_admin
     assert await env.store.running(1) == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_step_shows_its_new_words_on_the_board():
+    from types import SimpleNamespace
+    plan = wp.Plan(goal="g", steps=[wp.Step(id="s1", role="researcher", brief="Find", title="Look"),
+                                    wp.Step(id="s2", role="implementer", brief="Draw it", title="Chart")])
+    wf = _board(SimpleNamespace(plan=plan, step_states={"s1": "done"}))
+    workflows._update_board(wf)
+    wf.board.rows["s1"].state = "done"
+    wf.plan = wp.Plan(goal="g", steps=[wp.Step(id="s1", role="researcher", brief="x", title="Other"),
+                                       wp.Step(id="s2", role="implementer", brief="Write it", title="Table")])
+    workflows._update_board(wf)
+    first, second = wf.board.rows["s1"], wf.board.rows["s2"]
+    assert first.title == "Look"  # over: what it did stays
+    assert (second.title, second.brief) == ("Table", "Write it")
+    await wf.board.close()
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_step_planned_again_waits_with_its_new_words():
+    plan = wp.Plan(goal="g", steps=[wp.Step(id="s3", role="implementer", brief="Draw", title="Chart")])
+    wf = _board(SimpleNamespace(plan=plan, step_states={"s3": "skipped"}, record={}))
+    workflows._update_board(wf)
+    assert wf.board.rows["s3"].state == "skipped"
+    wf.plan = wp.Plan(goal="g", steps=[wp.Step(id="s3", role="implementer", brief="Write", title="Table")])
+    workflows._store_plan(wf, wf.plan)
+    workflows._update_board(wf)
+    row = wf.board.rows["s3"]
+    assert (row.state, row.title, row.brief) == ("pending", "Table", "Write")
+    await wf.board.close()

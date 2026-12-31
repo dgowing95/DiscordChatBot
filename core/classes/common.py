@@ -19,9 +19,8 @@ class _NoMessage:
 class QuietChannel:
     """The channel a workflow's scouts and researchers run with: a tool's own
     notice card goes nowhere, and everything else (a question, a file) is the
-    real channel. Each posts one notice per tool call, dozens in a run, which
-    buried the thread. Their one status card (brain_progress.HelperProgress)
-    says what they are doing."""
+    real channel. Their row on the board (classes/workflow_board.py) says what
+    they are doing."""
 
     def __init__(self, channel):
         self._channel = channel

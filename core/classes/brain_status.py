@@ -1,12 +1,10 @@
-"""The one-line status on the brain's "Working on it" card.
-
-With /workspace progress off, the card used to show only the request until
-the call ended, so a three-minute job looked frozen. Now it also shows what
-the brain is doing, in plain words ("Installing python libraries", "Creating
-the script"), never a raw command.
+"""The few words on the brain's card about what it is doing now, in plain
+language ("Installing python libraries", "Creating the script"), never a raw
+command: the card is one closed line, and without them a three-minute job
+looks frozen.
 
 One small side call writes the line from the request and the brain's newest
-tool calls (brain_progress.BrainProgressHooks decides when):
+tool calls (brain_progress.BrainProgress decides when):
   - on the brain's own connection (it is the brain's work being described),
     with thinking off and a few tokens;
   - in the background lane, so it never holds a slot chat or the brain

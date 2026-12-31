@@ -37,7 +37,7 @@ _WHOLE_NUMBER = re.compile(r"[0-9]{1,3}")
 class Field:
     name: str          # the setting in the key, the path and the audit entry
     label: str
-    kind: str          # "textarea", "number", "text" or "switch"
+    kind: str          # "textarea", "number" or "text"
     help: str
     applies: str       # when core picks a change up
     min: float | None = None
@@ -68,9 +68,6 @@ FIELDS = (
     Field(cm.VOICE_WAKE_WORD, "Wake phrase", "text",
           "What gets the bot's attention in a call. Empty means \"hey\" and the bot's name.", NEXT_CALL,
           max_chars=MAX_WAKE_PHRASE_CHARS),
-    Field(cm.WORKSPACE_PROGRESS, "Live progress", "switch",
-          "A task's status card shows its commands and their output while it runs.",
-          "applies to the next task"),
 )
 BY_NAME = {field.name: field for field in FIELDS}
 
@@ -79,7 +76,6 @@ BY_NAME = {field.name: field for field in FIELDS}
 class Value:
     field: Field
     stored: str | None     # the stored text, None = nothing stored
-    legacy: str | None     # live progress only: the old key, used while the new one is unset
     unreadable: bool = False
 
 
@@ -95,12 +91,9 @@ async def read(guild_id: int, name: str) -> Value:
     field, config = BY_NAME[name], _config()
     try:
         stored = await config.stored_setting(name, guild_id)
-        legacy = None
-        if name == cm.WORKSPACE_PROGRESS and stored is None:
-            legacy = await config.stored_setting(cm.OLD_WORKSPACE_PROGRESS, guild_id)
     except (ResponseError, UnicodeDecodeError):
-        return Value(field, None, None, unreadable=True)
-    return Value(field, stored, legacy)
+        return Value(field, None, unreadable=True)
+    return Value(field, stored)
 
 
 def _number(text: str) -> float | None:
@@ -137,9 +130,7 @@ def in_force(value: Value) -> str:
             return f"{float(stored):g}"
         except ValueError:
             return "1 (the default)"
-    if name == cm.VOICE_WAKE_WORD:
-        return stored or "\"hey\" and the bot's name (the default)"
-    return "On" if cm.switch_is_on(value.legacy if stored is None else stored) else "Off"
+    return stored or "\"hey\" and the bot's name (the default)"    # the wake phrase
 
 
 def _lines(text: str) -> str:
@@ -150,10 +141,6 @@ def _parse(name: str, text: str) -> str | None:
     """The text to store for what was typed, None to remove the key. Raises
     ValueError with a sentence for the page."""
     text = _lines(text)
-    if name == cm.WORKSPACE_PROGRESS:
-        if text not in ("0", "1"):
-            raise ValueError("Choose on or off.")
-        return str(text == "1")
     if name == cm.VOICE_WAKE_WORD:
         # The command stores "" for the default, and so does this.
         return "" if not text or text.lower() == "default" else validate_wake_phrase(text)
@@ -185,9 +172,6 @@ class Saved:
 def _unchanged(value: Value, new: str | None) -> bool:
     """Whether saving would change nothing the bot does, so that pressing Save
     on an untouched field writes and audits nothing."""
-    if value.field.name == cm.WORKSPACE_PROGRESS:
-        now = value.legacy if value.stored is None else value.stored
-        return cm.switch_is_on(now) == cm.switch_is_on(new)
     return new == value.stored or (new == "" and value.stored is None)
 
 

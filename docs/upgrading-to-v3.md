@@ -30,7 +30,8 @@ where it changed, and what to do.
   ([docs/workflows.md](workflows.md)). `/task` starts one by hand.
 - **It remembers what you told it**: saved memories are used now.
 - **It learns skills**, per server, managed with `/skills` ([docs/skills.md](skills.md)).
-- **`/workspace` replaces `/sandbox_progress_updates`** (status, reset, progress).
+- **`/sandbox_progress_updates` is gone**, with nothing to turn on: a job's card opens to show its
+  steps. `/workspace` (status, reset) is new.
 - It can ask you a question with buttons when a guess would waste the work.
 - It no longer answers direct messages (it never worked there).
 - **The moderation check (`CONTENT_GUARD_*`) covers web searches, links and pictures only.** v2 also
@@ -156,9 +157,9 @@ thread's files when the task ended (up to 3 minutes after the reply). Now each D
   container, so nothing is lost.
 - Threads' saved workspaces from v2 are **not** carried over: v3 does not read them, and they expire
   within 7 days (a rollback to v2 within that week still finds them).
-- `/sandbox_progress_updates` is now `/workspace progress on|off`; a server's old setting is carried
-  over the first time it is read. New: `/workspace status` and `/workspace reset` (both need Manage
-  Server; reset deletes every file in the server's workspace).
+- `/sandbox_progress_updates` is gone, with nothing to turn on: a job's card opens to show its steps.
+  New: `/workspace status` and `/workspace reset` (both need Manage Server; reset deletes every file
+  in the server's workspace).
 - Each container is labelled `dcb.role=workspace`, `dcb.guild` and `dcb.instance`. To remove them by
   hand: `docker rm -f $(docker ps -aq --filter label=dcb.role=workspace)`.
 - E2E now runs the sandbox too, on the GitHub runner's own Docker.

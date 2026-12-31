@@ -21,8 +21,6 @@ RESPONSE_CHANCE = "response_chance"
 VOICE_NAME = "voice_name"
 VOICE_SPEED = "voice_speed"
 VOICE_WAKE_WORD = "voice_wake_word"     # "" = the default phrase
-WORKSPACE_PROGRESS = "workspace_progress"
-OLD_WORKSPACE_PROGRESS = "sandbox_progress_updates"    # read while the new one is unset
 
 SYSTEM_MAX_CHARS = 6000                 # the longest text a Discord slash option takes
 TEMPERATURE_MIN, TEMPERATURE_MAX = 0.0, 2.0
@@ -34,13 +32,6 @@ VOICE_NAME_MAX_CHARS = 200
 # The speech service's shape of one voice in a blend (speech_params.py). Which
 # voices exist only that service knows.
 _VOICE_PART = re.compile(r"[a-z]{2}_[a-z0-9]+(?::([0-9]+(?:\.[0-9]+)?|\.[0-9]+))?")
-
-
-def switch_is_on(raw) -> bool:
-    """A stored on/off setting as a bool: unset (None/False) is off."""
-    if raw in (None, False):
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def voice_name_text(text: str) -> str:

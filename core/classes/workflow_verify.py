@@ -55,7 +55,7 @@ Why it works this way:
 import asyncio
 import logging
 
-from classes import llm_lanes, metrics, workflow_steering, workflows
+from classes import card_kit as K, llm_lanes, metrics, workflow_steering, workflows
 from classes import workflow_policy as wp
 
 logger = logging.getLogger(__name__)
@@ -71,8 +71,9 @@ PASSED = "passed"
 FAILED = "failed"
 NOT_CHECKED = "not_checked"
 
-CHECKING_TITLE = "🔍 Checking the result · before you get it"
-RESEARCH_TITLE = "🔍 Checking the research · before it is built on"
+CHECKING_TITLE = "Check the result"
+RESEARCH_TITLE = "Check the research"
+CHECK_ROLE = "Check"
 CHECK_BRIEFS = {CHECKING_TITLE: "Comparing the finished work with what was asked for",
                 RESEARCH_TITLE: "Making sure what the research found holds up"}
 NOT_CHECKED_NOTE = "The result could not be checked."
@@ -248,32 +249,33 @@ async def _check(wf, label: str, title: str = CHECKING_TITLE,
     """One check: of the finished job, or of what the `research` steps found.
     Its verdict, or None when it could not give one."""
     from classes.brain import prepare_job
-    from classes.brain_progress import HelperProgress
+    from classes import work_log, workflow_board
     from classes.common import QuietChannel
 
-    progress = HelperProgress(wf.thread, title, max_turns=CHECK_TURNS,
-                              brief=CHECK_BRIEFS.get(title, ""))
-    await progress.start()
+    # A second check of the same thing uses its row again.
+    row = wf.board.row(title, title, CHECK_ROLE, CHECK_BRIEFS.get(title, ""))
+    row.start()
     try:
         job_dir, out_dir, _marker = await prepare_job(wf.lease, _job_id(wf, label))
-        ctx = workflows._helper_ctx(wf, job_dir=job_dir, out_dir=out_dir,
+        ctx = workflows._helper_ctx(wf, row, job_dir=job_dir, out_dir=out_dir,
                                     channel=QuietChannel(wf.thread))
-        verdict, stopped = await _verdict(wf, ctx, job_dir, progress, research)
+        verdict, stopped = await _verdict(wf, ctx, job_dir, row, research)
     except asyncio.CancelledError:
-        await workflows.close_progress(progress)
+        row.stop("Stopped")
         raise
     except Exception as e:
         logger.warning(f"Workflow {wf.id}: the check failed: {e!r}")
-        await progress.finalize(ok=False, note=f"⚠️ {NOT_CHECKED_NOTE}")
+        row.stop(NOT_CHECKED_NOTE)
         return None
-    note = None if stopped is None else f"⚠️ {stopped}"
     if verdict is None:
-        await progress.finalize(ok=False, note=note or f"⚠️ {NOT_CHECKED_NOTE}")
+        row.end(workflow_board.PARTIAL, stopped or NOT_CHECKED_NOTE)
     elif wp.verdict_failed(verdict):
-        await progress.finalize(ok=False, note="⚠️ Something is wrong",
-                                found=len(verdict["checks"]))
+        row.end(workflow_board.PARTIAL, "Something is wrong",
+                work_log.trim_block(K.safe(wp.verdict_notes(verdict)), workflow_board.RESULT_CHARS))
     else:
-        await progress.finalize(ok=True, note=note, found=len(verdict["checks"]))
+        count = len(verdict["checks"])
+        row.end(workflow_board.DONE,
+                stopped or f"Nothing wrong · {count} thing{'' if count == 1 else 's'} checked")
     return verdict
 
 
@@ -281,7 +283,7 @@ def _job_id(wf, label: str) -> str:
     return f"c{wf.thread.id}-w{wf.id}-{label}"
 
 
-async def _verdict(wf, ctx: dict, job_dir: str, progress,
+async def _verdict(wf, ctx: dict, job_dir: str, row,
                    research: list | None = None) -> tuple[dict | None, str | None]:
     from classes.tool_functions import get_current_datetime
     from classes.workflow_tools import submit_verdict
@@ -313,7 +315,7 @@ async def _verdict(wf, ctx: dict, job_dir: str, progress,
     # research check runs in the steps' budget.
     outcome = await workflows._agent_run(
         wf, agent, "\n\n".join(filter(None, parts)), max_turns=CHECK_TURNS,
-        lane=llm_lanes.SUBAGENT, workspace=True, progress=progress,
+        lane=llm_lanes.SUBAGENT, workspace=True, progress=row,
         caller="workflow_verifier", ctx=ctx, seconds=CHECK_SECONDS,
         finish_up_at=CHECK_TURNS - CHECK_FINISH_UP_TURNS, finish_up=FINISH_UP,
         checking=research is None)

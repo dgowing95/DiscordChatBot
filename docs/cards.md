@@ -52,6 +52,7 @@ body blocks...                    <- Text, Gap, Divider, Section, Gallery, FileR
   | `Buttons(items)` | one row of up to 5 buttons | `Link`s, or ready-made `discord.ui.Button` / `DynamicItem` |
   | `Gallery(urls)` | pictures | `"attachment://name.png"` for a file sent with the message |
   | `FileRef(name)` | a file shown in the card | the file must be sent with the message (below) |
+  | `Rows(rows)` | lines that open (Discord's Collapsible) | build with `row` and `in_rows` (below) |
 
 - **Everyday builders** set the colour for you: `info(label, text)`, `done(...)`,
   `heads_up(...)`, `error(text)` (label "❌ Couldn't do that"). `details([(key, value), ...])`
@@ -72,13 +73,12 @@ await card.notice(ctx.get("channel"), K.info("📊 Making a poll", K.bold(K.safe
 because of its card. Put a new tool's label and card builder in `tool_cards.py`, next to the
 others, and test the builder there (`tool_cards_tests.py`).
 
-A tool that only looks something up (a search, a page, messages read) uses
-`card.lookup_notice(ctx, spec)` instead. The first `tool_cards.LOOKUP_CARDS` (3) lookups of a
-reply post their own card; every later one becomes an item in one "🔎 More lookups" card
-(`tool_cards.lookup_item`: its label small, then its subject, a gap between items), so a long
-hunt is one card, not twenty. Past the first few it returns a `card.LookupItem`, whose
-`show_soon` updates that item (a failure, the pages a search read) at the card's next edit. A tool whose card
-is the result (a picture, a poll, a saved memory) keeps `card.notice`: it always posts.
+A tool that only looks something up (a search, a page, messages read, a skill opened) uses
+`card.step_notice(ctx, spec)` instead: the card becomes one line in the run's own card
+(`tool_cards.step_line`), so a long hunt is one closed line in the channel, not twenty cards.
+Add its name to `brain_progress.LOOKUPS`, or it is listed twice. What it returns has the same
+`show_soon` (a failure, the pages a search read). A tool whose card is the result (a picture, a
+poll, a saved memory) keeps `card.notice`: it always posts.
 
 ### A card that changes (a status, a search that then lists what it read)
 
@@ -93,10 +93,30 @@ if live is not None:
 messages whose content changed are edited. It grows into more messages when the card gets
 longer, and takes down the ones it no longer needs when it gets shorter. It never raises:
 `False` means "try again next time". Updates run one at a time, so two hooks updating at
-once can never post the card twice. For a card that grows often (live command output),
-set `CardSpec(whole=True)`: each text that fits one message is kept whole, so a growing
-text changes only its own message, and an update edits only the newest one. That keeps
-the card under Discord's edit rate.
+once can never post the card twice. For a card that changes often, put
+a `card.Editor` in front of it (below).
+
+### Rows that open (a job's steps)
+
+`Rows` is Discord's Collapsible: up to 10 lines, each closed until someone opens it.
+
+```python
+rows = [K.row("🧠 Done in 2 min", [K.Text("**Request:** a chart", keep=True), K.Divider(), K.Text(steps)],
+              "7 steps · 2 searches")]                     # label, blocks, description
+spec = K.CardSpec(body=K.in_rows(rows), colour=K.OK)        # in_rows: 10 to a Rows, as many as it takes
+```
+
+- A label and a description are plain text of at most 100 characters; `K.row` cleans and cuts them.
+- **Hidden text counts** to the 4000 characters and 40 components (the rows themselves do not), and a
+  `Rows` is never split over messages: fit what is inside first. `work_log.steps_text` and
+  `workflow_board.fit` do; `K.measure(spec)` says how big a card is.
+- **Discord remembers what a person opened by its place**: the `Rows`' place in the card, then the
+  row's number. In a card that is edited, keep the same number of blocks above the `Rows`, never take a
+  row out, and add new ones at the end.
+- Inside go texts, gaps, dividers, sections, pictures, files and link buttons. A button a person
+  presses goes outside, where it can be seen.
+- `card.Editor` keeps a changing card under Discord's 5 edits a minute: `soon()` after every change,
+  `close()` then `now()` at the end.
 
 ### A slash command's or a button's answer
 
@@ -185,9 +205,16 @@ The container's `id` marks what a card is (`KIND_IDS`), and Discord keeps it:
 | `ANNOUNCE` | left out (What's New) |
 | `CARD` | its text, as something the bot said (a question, a plan) |
 
+**Rows** read back as their line and the texts marked `Text(..., keep=True)`: a job's request and
+result, so "make that chart blue" finds the chart, and never its steps, which would fill the prompt.
+**While a card is yellow (`WORKING`)** its label, footer and row lines are left out and it says "(still
+working on it)": a message that reads differently after every edit breaks the LLM server's cached
+prompt. Mark a result `keep` only once the job is over, for the same reason.
+
 Choose the kind by how the model should see it later. A new kind needs an id in `KIND_IDS`
 and a branch in `MessageHandler._format_group`. Workflow helpers run on a `QuietChannel`,
-which drops `NOTICE` cards (with no files), so a helper's tools post nothing.
+which drops `NOTICE` cards (with no files), so a helper's tools post nothing: their lookups are lines
+in its row of the workflow's board.
 
 ## Testing a card
 

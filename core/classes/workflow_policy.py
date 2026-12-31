@@ -466,7 +466,7 @@ def clean_scout_subjects(raw) -> list[str]:
     # One string is one subject: _list would split it at its commas.
     items = [items] if isinstance(items, str) else _list(items)
     texts = [_text(item, MAX_SUBJECT_CHARS) for item in items]
-    return [text for text in texts if text][:MAX_SCOUTS]
+    return [text for text in dict.fromkeys(texts) if text][:MAX_SCOUTS]  # each has one row
 
 
 def scout_question(subject: str) -> str:
@@ -642,7 +642,8 @@ def plan_text(plan: Plan) -> str:
     return "\n".join(lines)
 
 
-STEP_ICONS = {"pending": "⏳", "running": "▶️", "done": "✅", "partial": "🟡",
+# The board's are the same (workflow_board.ICONS).
+STEP_ICONS = {"pending": "▫️", "running": "⏳", "done": "✅", "partial": "🟡",
               "failed": "❌", "cancelled": "⏹️", "skipped": "⏭️"}
 ROLE_LABELS = {RESEARCHER: "🔬 Research", IMPLEMENTER: "🛠️ Build"}
 
@@ -651,16 +652,14 @@ def step_number(plan: Plan, step_id: str) -> int:
     return next((i for i, s in enumerate(plan.steps, 1) if s.id == step_id), 0)
 
 
-def step_label(plan: Plan, step: Step) -> str:
-    """A step's card label, in plain words: "🔬 Research · step 1 of 3"."""
-    number = step_number(plan, step.id)
-    where = f" · step {number} of {len(plan.steps)}" if number else ""
-    return ROLE_LABELS.get(step.role, step.role) + where
+def role_name(step: Step) -> str:
+    """What kind of step it is, in a word: "Research"."""
+    return ROLE_LABELS.get(step.role, step.role).split(" ", 1)[-1]
 
 
 def step_title(step: Step) -> str:
     """The few words naming a step (the role's when the plan gave none)."""
-    return step.title or ROLE_LABELS.get(step.role, step.role).split(" ", 1)[-1]
+    return step.title or role_name(step)
 
 
 def plan_blocks(plan: Plan, step_states: dict | None = None) -> list:

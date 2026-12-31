@@ -1,13 +1,7 @@
-"""/workspace: the server workspace's status, reset, and live progress.
+"""/workspace: the server workspace's status and reset.
 
-status and reset need Manage Server (reset wipes the whole server's files),
-checked when the command runs: Discord's default_permissions can only gate a
-whole group, and progress keeps the permission /sandbox_progress_updates had
-(none). Every reply is ephemeral.
-
-progress replaces /sandbox_progress_updates. Its setting is now
-`workspace_progress`; a server's old `sandbox_progress_updates` value is
-copied over the first time it is read, then deleted (progress_enabled).
+Both need Manage Server (reset wipes the whole server's files), checked when
+the command runs. Every reply is ephemeral.
 """
 import logging
 import time
@@ -16,39 +10,8 @@ import discord
 from discord import app_commands
 
 from classes import card, card_kit as K
-from classes.config_manager import configManager
 
 logger = logging.getLogger(__name__)
-
-SETTING = "workspace_progress"
-OLD_SETTING = "sandbox_progress_updates"
-
-
-def _on(raw) -> bool:
-    """A stored setting as on/off: unset (None/False) is OFF."""
-    if raw in (None, False):
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-
-
-async def progress_enabled(guild_id) -> bool:
-    """Whether runs in this server stream their commands and output live.
-    A read failure is off: progress is a nice-to-have, never a dependency."""
-    from classes import config_manager  # looked up per call (tests patch it)
-    config = config_manager.configManager()
-    try:
-        # get_setting answers False for a key that is not set.
-        raw = await config.get_setting(SETTING, guild_id)
-        if raw in (None, False):
-            old = await config.get_setting(OLD_SETTING, guild_id)
-            if old not in (None, False):
-                await config.update_setting(SETTING, str(_on(old)), guild_id)
-                await config.delete_setting(OLD_SETTING, guild_id)
-                raw = str(_on(old))
-    except Exception as e:
-        logger.warning(f"Could not read the {SETTING} setting: {e}")
-        return False
-    return _on(raw)
 
 
 def _size(n) -> str:
@@ -154,22 +117,13 @@ def _confirm_card(user_id: int) -> K.CardSpec:
 
 
 async def _status_panel(guild_id, user_id: int) -> K.CardSpec:
-    """The status with its buttons: live progress on or off, and Reset…"""
+    """The status with its Reset… button."""
     from classes.workspace_manager import workspaces
     try:
         spec = status_card(await workspaces().status(guild_id))
     except Exception as e:
         logger.warning(f"Workspace status failed: {e}")
         spec = K.error("Could not read the workspace's status.", STATUS_LABEL)
-    on = await progress_enabled(guild_id)
-
-    async def toggle(ctx: discord.Interaction):
-        # Answered first: the status read below (a docker exec) can take
-        # longer than Discord's 3 seconds, as /workspace status defers too.
-        await ctx.response.defer()
-        await configManager().update_setting(SETTING, str(not on), ctx.guild_id)
-        await ctx.edit_original_response(view=card.views(
-            await _status_panel(ctx.guild_id, user_id), timeout=PANEL_SECONDS)[0])
 
     async def reset(ctx: discord.Interaction):
         if not _can_manage(ctx):
@@ -179,9 +133,7 @@ async def _status_panel(guild_id, user_id: int) -> K.CardSpec:
                                                         timeout=PANEL_SECONDS)[0])
 
     spec.body += [K.Divider(), K.Buttons((
-        card.button(f"Live progress: {'on' if on else 'off'}", discord.ButtonStyle.secondary,
-                    toggle, "📺"),
-        card.button("Reset…", discord.ButtonStyle.danger, reset, "🧹")))]
+        card.button("Reset…", discord.ButtonStyle.danger, reset, "🧹"),))]
     return spec
 
 
@@ -206,14 +158,5 @@ def register_workspace_commands(tree) -> None:
             await card.reply(ctx, K.error(NEEDS_MANAGE, "🔒 Not allowed"))
             return
         await card.reply(ctx, _confirm_card(ctx.user.id), timeout=PANEL_SECONDS)
-
-    @group.command(name="progress", description="Show each task's commands and output live while it runs")
-    @app_commands.describe(enabled="On: a task's message shows its commands as they run")
-    async def progress(ctx: discord.Interaction, enabled: bool):
-        await configManager().update_setting(SETTING, str(enabled), ctx.guild_id)
-        await card.reply(ctx, K.done("📺 Live progress " + ("on" if enabled else "off"),
-                                     "A task's status card now shows its commands as they run."
-                                     if enabled else "A task's status card shows only the request "
-                                                     "and how it went."))
 
     tree.add_command(group)

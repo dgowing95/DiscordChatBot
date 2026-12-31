@@ -76,9 +76,3 @@ def test_a_voice_name(given, stored):
 def test_a_refused_voice_name(given):
     with pytest.raises(ValueError):
         config_manager.voice_name_text(given)
-
-
-@pytest.mark.parametrize("raw, on", [("True", True), ("on", True), ("False", False), ("", False),
-                                     (None, False), (False, False)])
-def test_a_stored_switch(raw, on):
-    assert config_manager.switch_is_on(raw) is on

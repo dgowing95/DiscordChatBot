@@ -25,8 +25,22 @@ at a paragraph or line, never inside a code block. Nothing is cut short.
 Mentions in a card's text notify (unlike in an embed), so card.py sends with
 no mentions allowed unless a caller asks for them.
 
+What only some people want to see (a job's steps) goes in ROWS: one line each,
+closed until someone opens it (Discord's Collapsible). Discord's rules for
+them, the last two found by trying (2026-12-31):
+
+- a row's label and description are plain text, at most 100 characters;
+- the text inside still counts to the 4000 characters and 40 components;
+- Discord remembers which rows a person has open by POSITION: the Rows' place
+  in the card, then the row's number. A card that is edited must keep its Rows
+  at the same place (change what is above it, never how many blocks are) and
+  only add rows at the end, or an edit opens another row than the one opened;
+- buttons a person presses stay outside: only links work in here.
+
 The bot reads its own messages back as history (MessageHandler._format_group),
-where a card's container id says what it is (KIND_IDS): a NOTICE is shown to
+where a row gives only its label and the texts marked `keep` (a job's request
+and result, not its steps), and a card's container id says what it is
+(KIND_IDS): a NOTICE is shown to
 the model as a status card, not as something it said; an ANNOUNCE (What's
 New) is left out; a CARD (a question, a plan) reads as its text, as before.
 """
@@ -48,7 +62,11 @@ TEXT_BUDGET = 3800     # what split() fills a message to: room to spare under MA
 MAX_COMPONENTS = 40    # every component, nested ones included
 MAX_BUTTON_LABEL = 80
 MAX_URL = 512
+MAX_ROWS = 10          # rows in one Rows; a card may hold several
+MAX_ROW_LABEL = 100    # a row's label, and its description
 MIN_SPLIT_ROOM = 200   # less room than this left in a card: start a new one
+
+CONTAINER, COLLAPSIBLE = 17, 24  # Discord's component types, for raw messages
 
 # --- what a card is, for reading it back --------------------------------------
 NOTICE = "notice"
@@ -59,6 +77,30 @@ KIND_IDS = {NOTICE: _MARKER_BASE + 1, ANNOUNCE: _MARKER_BASE + 2, CARD: _MARKER_
 _KINDS = {v: k for k, v in KIND_IDS.items()}
 
 
+# A marked text's component id: its base + its number in the message (Discord
+# wants each id once, and gives it back as it was sent).
+_KEEP_BASE = _MARKER_BASE + 0x100
+_LIVE_BASE = _MARKER_BASE + 0x200
+
+
+def text_id(text: "Text", number: int) -> int | None:
+    """The component id that marks a kept or a live text; None for any other."""
+    base = _KEEP_BASE if text.keep else _LIVE_BASE if text.live else None
+    return None if base is None else base + number
+
+
+def _marked(component_id, base: int) -> bool:
+    return isinstance(component_id, int) and base <= component_id < base + MAX_COMPONENTS
+
+
+def is_kept(component_id) -> bool:
+    return _marked(component_id, _KEEP_BASE)
+
+
+def is_live(component_id) -> bool:
+    return _marked(component_id, _LIVE_BASE)
+
+
 def kind_of_id(component_id) -> str | None:
     return _KINDS.get(component_id)
 
@@ -67,6 +109,12 @@ def kind_of_id(component_id) -> str | None:
 @dataclass(frozen=True)
 class Text:
     content: str
+    # Inside a Row: also shown to the bot when it reads the card back. (Text
+    # outside rows always is.)
+    keep: bool = False
+    # Outside rows: changes while the job runs ("step 3 of 4"), so it is left
+    # out when the bot reads the card back.
+    live: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +166,23 @@ class FileRef:
     name: str
 
 
+@dataclass(frozen=True)
+class Row:
+    """One line that opens to show its blocks (Text, Gap, Divider, Section,
+    Gallery, FileRef, a Buttons row of Links). Label and description are plain
+    text: row() cleans and cuts them."""
+    label: str
+    blocks: tuple
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class Rows:
+    """Up to MAX_ROWS Rows, closed until opened (Discord's Collapsible). Not
+    split over messages: a caller keeps what it holds within TEXT_BUDGET."""
+    rows: tuple
+
+
 @dataclass
 class CardSpec:
     body: list = field(default_factory=list)
@@ -127,11 +192,6 @@ class CardSpec:
     colour: int = ACTIVE
     kind: str = NOTICE
     heading: int = 3  # the title's size: 3 (###) for most, 2 for a panel
-    # Keep each text whole when it fits one message: it starts the next
-    # message instead of being cut to fill this one. For a live card (the
-    # brain's commands): a text cut in two changes both messages each time it
-    # grows, a whole one only its own.
-    whole: bool = False
 
 
 # --- the everyday cards -------------------------------------------------------
@@ -168,7 +228,7 @@ def finished(spec: CardSpec, footer: str | None = None, colour: int = CLOSED,
     body = _trim_spacers([b for b in spec.body if not isinstance(b, Buttons)])
     return CardSpec(body=body, label=spec.label if label is None else label, title=spec.title,
                     footer=spec.footer if footer is None else footer, colour=colour,
-                    kind=spec.kind, heading=spec.heading, whole=spec.whole)
+                    kind=spec.kind, heading=spec.heading)
 
 
 def details(pairs) -> str:
@@ -220,11 +280,52 @@ def small(text: str) -> str:
     return "\n".join(f"-# {line}" if line.strip() else "" for line in str(text or "").split("\n"))
 
 
+# --- rows -------------------------------------------------------------------
+
+_MARKS = re.compile(r"\*\*|`|~~|\|\||(?<!\w)_+|_+(?!\w)|^\s*(?:#{1,3}|-#|>+)\s+")
+_LINK = re.compile(r"\[([^\]\n]*)\]\([^)\s]*\)")
+
+
+def unlinked(text: str) -> str:
+    """The text with each masked link as its label alone."""
+    return _LINK.sub(r"\1", str(text or ""))
+
+
+def row_text(text: str) -> str:
+    """A row's label or description: one line, no markdown (it would show as
+    typed), at most MAX_ROW_LABEL."""
+    text = " ".join(_MARKS.sub("", unlinked(sendable(text))).split())
+    if units(text) <= MAX_ROW_LABEL:
+        return text
+    while units(text) > MAX_ROW_LABEL - 1:
+        text = text[:-1]
+    return text.rstrip(" ,.;:·") + "…"
+
+
+def row(label: str, blocks, description: str = "") -> Row:
+    """A Row Discord takes: its texts cut to size, and something inside."""
+    blocks = tuple(b for b in blocks if not (isinstance(b, Text) and not b.content.strip()))
+    return Row(row_text(label) or "…", blocks or (Text(small("Nothing yet")),),
+               row_text(description))
+
+
+def in_rows(rows) -> list:
+    """Any number of Rows as blocks, MAX_ROWS to each."""
+    rows = tuple(rows)
+    return [Rows(rows[i:i + MAX_ROWS]) for i in range(0, len(rows), MAX_ROWS)]
+
+
 # --- size of a block ----------------------------------------------------------
 
 def units(text: str) -> int:
     """Text's length as Discord counts it: UTF-16 units (an emoji is two)."""
-    return len(text.encode("utf-16-le")) // 2
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def sendable(text: str) -> str:
+    """Text Discord takes: half an emoji (a model can write one, cut in a JSON
+    string) becomes a "�" instead of an error."""
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def _chars(block) -> int:
@@ -232,6 +333,8 @@ def _chars(block) -> int:
         return units(block.content)
     if isinstance(block, Section):
         return sum(units(t) for t in block.texts)
+    if isinstance(block, Rows):
+        return sum(_chars(b) for r in block.rows for b in r.blocks)
     return 0
 
 
@@ -240,7 +343,16 @@ def _components(block) -> int:
         return 2 + len(block.texts)  # the section, its texts, its accessory
     if isinstance(block, Buttons):
         return 1 + len(block.items)
+    if isinstance(block, Rows):  # the rows themselves are not counted
+        return 1 + sum(_components(b) for r in block.rows for b in r.blocks)
     return 1
+
+
+def measure(spec: CardSpec) -> tuple[int, int]:
+    """The card's size as Discord counts it: characters, and components
+    without its container."""
+    blocks = _header(spec) + list(spec.body) + ([Text(small(spec.footer))] if spec.footer else [])
+    return sum(map(_chars, blocks)), sum(map(_components, blocks))
 
 
 def _spacer(block) -> bool:
@@ -295,10 +407,16 @@ def _cut(text: str, limit: int) -> tuple[str, str]:
     return head, tail
 
 
+def _changing(spec: CardSpec) -> bool:
+    """Whether the card is a running job's: its label and footer say how far
+    it is, and change all the time."""
+    return spec.colour == WORKING and any(isinstance(b, Rows) for b in spec.body)
+
+
 def _header(spec: CardSpec) -> list:
     blocks = []
     if spec.label:
-        blocks.append(Text(small(spec.label)))
+        blocks.append(Text(small(spec.label), live=_changing(spec)))
     if spec.title:
         blocks.append(Text(f"{'#' * max(1, min(3, spec.heading))} {spec.title}"))
     return blocks
@@ -339,8 +457,7 @@ def split(spec: CardSpec, max_text: int = TEXT_BUDGET, max_components: int = MAX
                     comps += count
                 return
             if isinstance(block, Text) and comps + 1 <= room_components \
-                    and max_text - chars >= MIN_SPLIT_ROOM \
-                    and not (spec.whole and current and size <= max_text):
+                    and max_text - chars >= MIN_SPLIT_ROOM:
                 head, tail = split_text(block.content, max_text - chars)
                 if head:
                     current.append(Text(head))
@@ -371,7 +488,7 @@ def split(spec: CardSpec, max_text: int = TEXT_BUDGET, max_components: int = MAX
     for block in _header(spec) + list(spec.body):
         add(block)
     if spec.footer:
-        add(Text(small(spec.footer)))
+        add(Text(small(spec.footer), live=_changing(spec)))
     flush()
     return cards or [[Text("​")]]
 
@@ -400,6 +517,54 @@ def plain(texts) -> str:
     return "\n".join(lines)
 
 
+# What a card with rows says instead of their labels while its job runs: the
+# labels change with every step, and a changed message breaks the LLM server's
+# cached prompt from there on.
+STILL_WORKING = "(still working on it)"
+
+
+def row_history(label: str, description: str, kept, working: bool) -> list[str]:
+    """What the bot reads back of one row: its line and its kept texts."""
+    head = [] if working else [" · ".join(t for t in (label, description) if t)]
+    return [t for t in head + list(kept) if t]
+
+
+def raw_texts(components) -> list[str]:
+    """card.texts_of for the raw API's components (Discord's message search
+    returns those)."""
+    out: list[str] = []
+
+    def kept(items) -> list[str]:
+        found = []
+        for item in items or []:
+            if isinstance(item, dict):
+                if item.get("content") and is_kept(item.get("id")):
+                    found.append(str(item["content"]))
+                found += kept(item.get("components"))
+        return found
+
+    def walk(items, working=False) -> None:
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("content") and not is_live(item.get("id")):
+                out.append(str(item["content"]))
+            if item.get("type") == COLLAPSIBLE:
+                rows = [r for r in item.get("items") or [] if isinstance(r, dict)]
+                for r in rows:
+                    out.extend(row_history(str(r.get("label") or ""), str(r.get("description") or ""),
+                                           kept(r.get("components")), working))
+                # Once, however many lists there are: a card can get another.
+                if working and rows and STILL_WORKING not in out:
+                    out.append(STILL_WORKING)
+                continue
+            walk(item.get("components"),
+                 working or (item.get("type") == CONTAINER and item.get("accent_color") == WORKING))
+
+    walk(components)
+    return out
+
+
 _CODE_BLOCK = re.compile(r"```.*?```", re.DOTALL)
 # A live command's own status line (brain_progress): part of its log.
 _LOG_LINE = re.compile(r"^-# (✅ Finished|❌ Failed|⏳ Running|⏳ Starting|⌨ typed in)")
@@ -407,6 +572,9 @@ _LOG_LINE = re.compile(r"^-# (✅ Finished|❌ Failed|⏳ Running|⏳ Starting|�
 # the model only needs what the card was about (a status card's request, a
 # helper's brief: the request is in the history already, as a message).
 HISTORY_TEXT_CHARS = 1000
+
+
+STATUS_CARD = "[Status card posted by"   # how each one starts
 
 
 def notice_for_history(author: str, texts) -> str:
@@ -425,4 +593,4 @@ def notice_for_history(author: str, texts) -> str:
             text = text[:HISTORY_TEXT_CHARS - 1].rstrip() + "…"
         kept.append(text)
     body = plain(kept)
-    return f"[Status card posted by '{author}', not a chat message]\n{body}" if body else ""
+    return f"{STATUS_CARD} '{author}', not a chat message]\n{body}" if body else ""

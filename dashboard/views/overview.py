@@ -303,8 +303,6 @@ def _what(entry: dict) -> str:
     if action == "chat.save":
         field = chat_store.BY_NAME.get(target)
         what = field.label.lower() if field else _cut(target)
-        if new and field and field.kind == "switch":     # stored as "True" or "False"
-            new = "on" if config_manager.switch_is_on(new) else "off"
         return f"changed the {what}: " + (f"to {_cut(new)}" if new else "back to the default")
     if action in ("requests.approve", "requests.refuse"):
         feature = feature_requests.FEATURES.get(target)

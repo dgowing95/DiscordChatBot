@@ -18,22 +18,138 @@ The layout has rules of its own, and this is where they are kept:
   chat-file code find them by name).
 - **Its text is not message.content.** text_of() reads it back, and kind_of()
   says what it is (its container's id), for the history.
+- **Rows (Discord's Collapsible) are newer than our discord.py**, which drops
+  what it does not know when it reads a message. So this module has its own
+  item to send them (Collapsible) and teaches discord.py to keep them
+  (_teach_rows).
 
 Buttons come in rows of at most 5, in four colours: blurple, grey, green, red.
 """
 import asyncio
 import io
+import itertools
 import logging
 import time
 
 import discord
 
-from classes import card_kit as K, tool_cards
+from classes import card_kit as K
 from classes.card_kit import CardSpec
 
 logger = logging.getLogger(__name__)
 
 NO_MENTIONS = discord.AllowedMentions.none()
+
+
+# --- rows: Discord's Collapsible, until discord.py has it -------------------------
+
+class RowsComponent(discord.components.Component):
+    """A Collapsible as read from a message: `rows` of (label, description,
+    children), and every child of every row in `children`, where the readers
+    below look for files."""
+
+    __slots__ = ("id", "rows", "children", "data")
+    __repr_info__ = ("id", "rows")
+
+    def __init__(self, data: dict, state=None):
+        self.data = data
+        self.id = data.get("id")
+        self.rows = []
+        for row in data.get("items") or []:
+            built = (discord.components._component_factory(c, state)
+                     for c in row.get("components") or [])
+            self.rows.append((str(row.get("label") or ""), str(row.get("description") or ""),
+                              [c for c in built if c is not None]))
+        self.children = [child for _l, _d, children in self.rows for child in children]
+
+    @property
+    def type(self):
+        return _COLLAPSIBLE_TYPE
+
+    def to_dict(self) -> dict:
+        return self.data
+
+
+_COLLAPSIBLE_TYPE = discord.enums.try_enum(discord.ComponentType, K.COLLAPSIBLE)
+
+
+class Collapsible(discord.ui.Item):
+    """K.Rows as a discord item. `rows` is [(K.Row, [items])]. Built by
+    from_component (a pressed button's card, rebuilt by discord.py) it only
+    carries the message's own data."""
+
+    def __init__(self, rows=(), data: dict | None = None):
+        super().__init__()
+        self.rows = list(rows)
+        self.data = data
+
+    @property
+    def type(self):
+        return _COLLAPSIBLE_TYPE
+
+    def _is_v2(self) -> bool:
+        return True
+
+    def _has_children(self) -> bool:
+        return True
+
+    @property
+    def _total_count(self) -> int:
+        if self.data is not None:
+            return 1 + sum(len(r.get("components") or []) for r in self.data.get("items") or [])
+        return 1 + sum(item._total_count for _row, items in self.rows for item in items)
+
+    def walk_children(self):
+        for _row, items in self.rows:
+            for item in items:
+                yield item
+                if item._has_children():
+                    yield from item.walk_children()
+
+    def to_component_dict(self) -> dict:
+        if self.data is not None:
+            return self.data
+        out = []
+        for row, items in self.rows:
+            entry = {"label": row.label, "components": [i.to_component_dict() for i in items]}
+            if row.description:
+                entry["description"] = row.description
+            out.append(entry)
+        return {"type": K.COLLAPSIBLE, "items": out}
+
+    @classmethod
+    def from_component(cls, component):
+        return cls(data=component.to_dict())
+
+
+def _teach_rows() -> None:
+    """Makes discord.py keep a Collapsible it reads (2.7.1 drops it), so the
+    bot can read its own cards back, and rebuild it when a button of that card
+    is pressed: it looks through the card's items in order, and one it cannot
+    name, above the button, ends the press with nothing done. Remove this and
+    RowsComponent / Collapsible's own code once discord.py has them (PR
+    #10574); card_rows_tests.py fails when it does."""
+    import discord.ui.container as container
+
+    read, build = discord.components._component_factory, container._component_to_item
+
+    def _component_factory(data, state=None):
+        return RowsComponent(data, state) if data["type"] == K.COLLAPSIBLE else read(data, state)
+
+    def _component_to_item(component, parent=None):
+        if isinstance(component, RowsComponent):
+            item = Collapsible.from_component(component)
+            item._parent = parent
+            return item
+        return build(component, parent)
+
+    discord.components._component_factory = _component_factory
+    container._component_to_item = _component_to_item
+
+
+if not getattr(discord.components._component_factory, "_dcb_rows", False):
+    _teach_rows()
+    discord.components._component_factory._dcb_rows = True
 
 
 def _accessory(item):
@@ -45,9 +161,13 @@ def _accessory(item):
     return item  # a ready-made discord button
 
 
-def _item(block):
+def _item(block, ids=None):
+    """`ids`: the message's counter for the texts it marks (K.text_id)."""
     if isinstance(block, K.Text):
-        return discord.ui.TextDisplay(block.content)
+        marked = ids is not None and (block.keep or block.live)
+        return discord.ui.TextDisplay(K.sendable(block.content), id=K.text_id(block, next(ids)) if marked else None)
+    if isinstance(block, K.Rows):
+        return Collapsible([(row, [_item(b, ids) for b in row.blocks]) for row in block.rows])
     if isinstance(block, K.Gap):
         return discord.ui.Separator(visible=False)
     if isinstance(block, K.Divider):
@@ -83,6 +203,9 @@ def files_shown(blocks) -> set:
         elif isinstance(block, K.Gallery):
             names.update(u.removeprefix("attachment://") for u in block.urls
                          if u.startswith("attachment://"))
+        elif isinstance(block, K.Rows):
+            for row in block.rows:
+                names |= files_shown(row.blocks)
     return names
 
 
@@ -96,8 +219,9 @@ class KitView(discord.ui.LayoutView):
         self.colour = colour
         self.blocks = list(blocks)
         self.box = discord.ui.Container(accent_colour=colour, id=K.KIND_IDS.get(kind))
+        ids = itertools.count()
         for block in self.blocks:
-            self.box.add_item(_item(block))
+            self.box.add_item(_item(block, ids))
         self.add_item(self.box)
 
     @property
@@ -222,8 +346,17 @@ class LiveCard:
         could not be sent or edited (the next call tries again; a message
         deleted meanwhile is sent anew). Only the messages whose content
         changed are edited; a card edited often keeps under Discord's edit
-        rate with CardSpec.whole. Calls run one after another, so a call
+        rate with an Editor. Calls run one after another, so a call
         made while one is sending edits what that one sent."""
+        # Finished even when the caller is cancelled during the first send:
+        # the message would be up with nothing knowing it, and the last edit
+        # would post a second card.
+        showing = asyncio.ensure_future(self._show_next(spec, timeout, files))
+        _background.add(showing)  # asyncio itself keeps only a weak reference
+        showing.add_done_callback(_background.discard)
+        return await (showing if self.messages else asyncio.shield(showing))
+
+    async def _show_next(self, spec: CardSpec, timeout: float | None, files: dict | None) -> bool:
         async with self._lock:
             return await self._show(spec, timeout, files)
 
@@ -324,122 +457,74 @@ async def notice(channel, spec: CardSpec) -> LiveCard | None:
     return live
 
 
-# The run context's key for its Lookups: the persona's dict, so the count is
-# per reply, across its brain calls; a workflow step starts its own
-# (workflows._helper_ctx).
-LOOKUPS = "lookup_cards"
-LOOKUP_EDIT_SECONDS = 20.0  # Discord allows about 5 edits a minute per channel
+# The run context's key for the card that lists the run's steps: anything with
+# `async step(spec)` (brain_progress.StepHooks). A brain call and each workflow
+# helper have one.
+STEPS = "steps_card"
 
 
-class Lookups:
-    """A reply's lookup cards (tool_cards.LOOKUP_CARDS): the first few are
-    each a notice of their own, every later one an item in one more card.
-    That card is sent with the first of them, then edited at most every
-    `interval` seconds (a background task, so a lookup never waits on it);
-    the last edit lands after the run when it ends inside the interval."""
+async def step_notice(context: dict, spec: CardSpec):
+    """A step worth listing but not worth a message of its own (a web search,
+    a page, messages searched, read or saved, a skill opened): a line in the
+    run's own card. What comes back is updated with show_soon(spec), like a
+    card. With no such card in the run it is a notice of its own; None when
+    there is no channel either. Never raises."""
+    steps = context.get(STEPS)
+    if steps is not None:
+        return await steps.step(spec)
+    return await notice(context.get("channel"), spec)
 
-    def __init__(self, channel, *, shown: int | None = None,
-                 interval: float = LOOKUP_EDIT_SECONDS):
-        self.channel = channel
-        self.shown = tool_cards.LOOKUP_CARDS if shown is None else shown
+
+class Editor:
+    """Keeps one live card up to date within Discord's edit rate (5 a minute
+    per channel). `show` sends or edits the card and says whether it worked.
+    soon() asks for an edit at the next free moment, in the background, so the
+    work never waits; now() makes it at once; close() ends the background
+    edits, so none lands on the finished card."""
+
+    def __init__(self, show, *, interval: float, backoff: float = 25.0):
+        self._show = show
         self.interval = interval
-        self.count = 0
-        self.items: list[str] = []
-        self.card: LiveCard | None = None
-        self._changes = 0  # items added or updated, so a flush knows it is behind
-        self._last = float("-inf")
+        self.backoff = backoff
+        self._dirty = False
+        self._next = float("-inf")
         self._task: asyncio.Task | None = None
+        self._closed = False
 
-    async def post(self, spec: CardSpec) -> "LiveCard | LookupItem | None":
-        """The lookup's own card, or its item in the more-lookups card: either
-        is updated with show_soon(). None when the item could not be made.
-        Never raises."""
-        self.count += 1
-        if self.count <= self.shown:
-            return await notice(self.channel, spec)
+    async def now(self) -> bool:
+        self._dirty = False
+        self._next = time.monotonic() + self.interval
         try:
-            self.items.append(tool_cards.lookup_item(spec))
-        except Exception as e:
-            logger.info(f"Could not add a lookup to its card: {e!r}")
-            return None
-        item = LookupItem(self, len(self.items) - 1)
-        if self.card is None:
-            # Set before the send, so a lookup running beside this one edits
-            # it (LiveCard.show runs one call at a time) instead of sending one.
-            self.card = LiveCard(self.channel)
-            self._last = time.monotonic()
-            await self.card.show(tool_cards.more_lookups_card(self.items))
-        else:
-            self._changed()
-        return item
+            ok = await self._show()
+        except Exception as e:  # a card must never break the work it shows
+            logger.warning(f"Could not update a live card: {e!r}")
+            ok = False
+        if not ok:
+            self._dirty = True
+            self._next = time.monotonic() + max(self.interval, self.backoff)
+        return ok
 
-    def update(self, index: int, spec: CardSpec) -> None:
-        """An item's lookup changed (it failed, or a search now lists what
-        it read): shown at the next edit."""
-        try:
-            self.items[index] = tool_cards.lookup_item(spec)
-        except Exception as e:
-            logger.info(f"Could not update a lookup in its card: {e!r}")
+    def soon(self) -> None:
+        self._dirty = True
+        if self._closed or (self._task is not None and not self._task.done()):
             return
-        self._changed()
+        self._task = asyncio.get_running_loop().create_task(self._run())
 
-    def _changed(self) -> None:
-        self._changes += 1
-        if self.card is None or self._dropped():
-            return  # a QuietChannel kept it: editing it would do nothing
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._flush())
-            _background.add(self._task)
-            self._task.add_done_callback(_background.discard)
+    async def _run(self) -> None:
+        while self._dirty and not self._closed:
+            wait = self._next - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+                continue  # now() may have run meanwhile
+            await self.now()
 
-    def _dropped(self) -> bool:
-        """The card was sent to a QuietChannel, which kept it (a workflow
-        helper's). Not a send that failed: that one is tried again."""
-        return getattr(self.card.message, "dropped", False) is True
-
-    async def _flush(self) -> None:
-        """Shows the items once the interval is up, again while they change
-        meanwhile."""
-        try:
-            while True:
-                wait = self._last + self.interval - time.monotonic()
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                changes = self._changes
-                self._last = time.monotonic()
-                await self.card.show(tool_cards.more_lookups_card(self.items))
-                if self._changes == changes:
-                    return
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.info(f"Could not update the more-lookups card: {e!r}")
-
-
-class LookupItem:
-    """A lookup's item in the more-lookups card, updated like its own card
-    would be (LiveCard.show_soon)."""
-
-    def __init__(self, lookups: Lookups, index: int):
-        self.lookups = lookups
-        self.index = index
-
-    def show_soon(self, spec: CardSpec) -> None:
-        self.lookups.update(self.index, spec)
-
-
-async def lookup_notice(context: dict, spec: CardSpec) -> "LiveCard | LookupItem | None":
-    """A lookup's notice card (a web search, a page, messages searched, read
-    or saved), counted in the run's Lookups: past the first few it is an
-    item in one shared card. Either way what comes back is updated with
-    show_soon(). None when the run has no channel. Never raises."""
-    channel = context.get("channel")
-    if channel is None:
-        return None
-    lookups = context.get(LOOKUPS)
-    if lookups is None:
-        lookups = context[LOOKUPS] = Lookups(channel)
-    return await lookups.post(spec)
+    async def close(self) -> None:
+        self._closed = True
+        task, self._task = self._task, None
+        if task is not None and not task.done():
+            task.cancel()
+            # Its own end only: a cancel of the caller still propagates.
+            await asyncio.gather(task, return_exceptions=True)
 
 
 # --- a card waiting on a person (a question, a plan) ----------------------------
@@ -495,17 +580,33 @@ def button(label: str, style: discord.ButtonStyle, callback,
 
 # --- reading a card back ----------------------------------------------------------
 
-def _texts(items, out: list) -> None:
+def _texts(items, out: list, working: bool = False) -> None:
     for item in items:
         if isinstance(item, discord.components.TextDisplay):
-            out.append(item.content)
+            if not K.is_live(item.id):
+                out.append(item.content)
+        elif isinstance(item, RowsComponent):
+            for label, description, children in item.rows:
+                out.extend(K.row_history(label, description, _kept(children), working))
+            # Once, however many lists there are: a card can get another.
+            if working and item.rows and K.STILL_WORKING not in out:
+                out.append(K.STILL_WORKING)
         else:
-            _texts(getattr(item, "children", None) or [], out)
+            colour = getattr(item, "accent_colour", None)
+            _texts(getattr(item, "children", None) or [], out,
+                   working or getattr(colour, "value", None) == K.WORKING)
+
+
+def _kept(items) -> list[str]:
+    """The texts in a row that are marked for reading back (K.Text.keep)."""
+    return [i.content for i in items
+            if isinstance(i, discord.components.TextDisplay) and K.is_kept(i.id)]
 
 
 def texts_of(message) -> list[str]:
-    """Every TextDisplay of a card posted earlier, in order ([] for any other
-    message)."""
+    """The texts of a card posted earlier, in order ([] for any other
+    message): every one outside its rows, and of each row its line and the
+    texts it keeps for this (a job's request and result, never its steps)."""
     out: list = []
     components = getattr(message, "components", None)
     if isinstance(components, (list, tuple)):

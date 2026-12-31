@@ -192,7 +192,7 @@ def test_a_hostile_guild_entry(client, started, entry):
 
 
 @pytest.mark.parametrize("key", ["dcb:admin:v1:test:guilds", PREFIX + "guild:" + GUILD,
-                                 f"dcb:{GUILD}:system", f"dcb:{GUILD}:workspace_progress"])
+                                 f"dcb:{GUILD}:system", f"dcb:{GUILD}:temperature"])
 def test_a_key_of_the_wrong_type(client, started, key):
     run(started.delete(key))
     if key.endswith("guilds") or key.startswith(PREFIX):
@@ -350,11 +350,9 @@ def test_a_lost_store_saves_nothing(client, redis):
     ("voice_speed", "2", "2.0"),
     ("voice_wake_word", "Hey, Sparky!", "hey sparky"),
     ("voice_wake_word", "default", ""),
-    ("workspace_progress", "1", "True"),
-    ("workspace_progress", "0", "False"),
 ])
 def test_a_chat_value_is_stored_as_the_command_stores_it(client, started, name, typed, stored):
-    start = {"workspace_progress": "True" if typed == "0" else None, "voice_wake_word": "hey there"}.get(name)
+    start = "hey there" if name == "voice_wake_word" else None
     if start is not None:
         run(started.set(f"dcb:{GUILD}:{name}", start))
     assert say(client, name, typed, start).status_code == 303
@@ -373,7 +371,6 @@ def test_a_chat_value_is_stored_as_the_command_stores_it(client, started, name, 
     ("voice_name", "bella"), ("voice_name", "af_a,af_b,af_c,af_d,af_e"),
     ("voice_speed", "0.4"), ("voice_speed", "2.01"),
     ("voice_wake_word", "one two three four five six"), ("voice_wake_word", "!!!"),
-    ("workspace_progress", "yes"), ("workspace_progress", ""),
 ])
 def test_a_chat_value_out_of_bounds(client, started, name, typed):
     reply = say(client, name, typed, headers=HX)
@@ -385,7 +382,7 @@ def test_the_longest_personality(client, started):
     assert say(client, "system", "a" * config_manager.SYSTEM_MAX_CHARS).status_code == 303
 
 
-@pytest.mark.parametrize("name", [field.name for field in chat_store.FIELDS if field.kind != "switch"])
+@pytest.mark.parametrize("name", [field.name for field in chat_store.FIELDS])
 def test_empty_goes_back_to_the_default(client, started, name):
     run(started.set(f"dcb:{GUILD}:{name}", "kept"))
     assert say(client, name, "", "kept").status_code == 303
@@ -401,31 +398,12 @@ def test_empty_goes_back_to_the_default(client, started, name):
     ("temperature", "1", "1"),
     ("response_chance", None, ""),
     ("voice_wake_word", None, ""),
-    ("workspace_progress", None, "0"),
 ])
 def test_an_untouched_field_writes_nothing(client, started, name, stored, typed):
     if stored is not None:
         run(started.set(f"dcb:{GUILD}:{name}", stored))
     assert say(client, name, typed, stored).status_code == 303
     assert chat_value(started, name) == stored and not audit_log(started)
-
-
-def test_the_old_progress_value_is_shown_and_not_moved_by_looking(client, started):
-    run(started.set(f"dcb:{GUILD}:sandbox_progress_updates", "True"))
-    row = row_of(client.get(f"/servers/{GUILD}/chat").text, "chat-workspace_progress")
-    assert 'value="1" checked' in row and "In use: On" in row
-    assert chat_value(started, "workspace_progress") is None
-    assert say(client, "workspace_progress", "0").status_code == 303
-    assert chat_value(started, "workspace_progress") == "False"
-
-
-@pytest.mark.parametrize("typed, word", [("1", "on"), ("0", "off")])
-def test_the_overview_says_a_chat_switch_as_on_or_off(client, started, typed, word):
-    start = "True" if typed == "0" else None
-    if start is not None:
-        run(started.set(f"dcb:{GUILD}:workspace_progress", start))
-    assert say(client, "workspace_progress", typed, start).status_code == 303
-    assert f"changed the live progress: to {word}" in client.get("/").text
 
 
 @pytest.mark.parametrize("headers", [HX, {}])
