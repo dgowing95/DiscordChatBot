@@ -266,6 +266,9 @@ p { margin: 0 0 0.75rem; }
 .items { list-style: none; margin: 0; padding: 0; }
 .items > li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 1rem; padding: 0.6rem 0; border-top: 1px solid var(--border); }
 .items > li:first-child { border-top: 0; }
+/* A lone button keeps its height beside a row of several lines. */
+.items > li > .button { align-self: flex-start; }
+.card + p.muted { margin-top: 0.6rem; }
 .items.card { padding: 0.4rem 1.1rem; }
 .definitions { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.3rem 1.5rem; margin: 0; }
 .definitions dt { color: var(--muted); }

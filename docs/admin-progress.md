@@ -13,8 +13,8 @@ Status is one of: not started, in progress, in review, done.
 | 1. Settings in core, no UI | done | #271 | 2026-12-30 |
 | 2. The dashboard, login and global settings | done | #272 | 2026-12-30 |
 | 3. Per-server settings and feature requests | done | #282 | 2026-12-30 |
-| 4. Running work and cancel | in review | #283 | |
-| 5. Schedules and rules | in progress | | |
+| 4. Running work and cancel | done | #283 | 2026-12-31 |
+| 5. Schedules and rules | in review | #284 | |
 | 6. Workflows and workspaces | not started | | |
 | 7. Skills and memories | not started | | |
 | 8. Audit log page and usage | not started | | |
