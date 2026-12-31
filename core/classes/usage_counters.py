@@ -169,7 +169,9 @@ _counters: UsageCounters | None = None
 
 
 def start(redis, **kwargs) -> UsageCounters:
-    """Turns counting on. The caller runs `run_forever` and calls `close`."""
+    """Turns counting on. The caller runs `run_forever` and calls `close`.
+    `redis` must give text back, not bytes (redis_client.text_client): a batch
+    already written is known by its id."""
     global _counters
     _counters = UsageCounters(redis, **kwargs)
     return _counters

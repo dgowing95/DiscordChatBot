@@ -139,7 +139,7 @@ async def get_entries(redis_key: str, newest: str, oldest: str, count: int) -> l
 
 
 async def get_list(redis_key: str, count: int) -> list | None:
-    """A list's first `count` items, or None when the key is of another type."""
+    """A list's first `count` (at least 1) items, or None when the key is of another type."""
     return await _read(redis_key, redis().lrange(redis_key, 0, count - 1))
 
 

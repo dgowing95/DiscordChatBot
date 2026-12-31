@@ -116,6 +116,15 @@ async def test_a_brain_call_is_counted_for_its_server(counters):
 
 
 @pytest.mark.asyncio
+async def test_a_brain_call_the_bot_was_too_busy_for_is_not_counted(counters, monkeypatch):
+    monkeypatch.setattr(brain, "_take_slot", AsyncMock(return_value=None))
+    with rs.use_guild(GUILD):
+        report = await brain.run_brain(_ctx(), "do it")
+    assert report.status == "failed" and "busy" in report.note
+    assert counted(counters, GUILD) == {}
+
+
+@pytest.mark.asyncio
 async def test_a_workflow_counts_its_start_calls_and_reply_for_its_server(env, counters, monkeypatch):
     env.model = wf_tests.LaneModel([
         wf_tests._plan_call(("s1", "researcher", [])),

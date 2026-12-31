@@ -102,7 +102,8 @@ def test_the_docs_pages_are_off(client):
 @pytest.mark.parametrize("path, title", [("/", "Overview"), ("/settings", "Global settings"),
                                          ("/blocked", "Blocked users"), ("/servers", "Servers"),
                                          ("/requests", "Requests"), ("/running", "Running work"),
-                                         ("/schedules", "Schedules")])
+                                         ("/schedules", "Schedules"), ("/audit", "Audit log"),
+                                         ("/usage", "Usage")])
 def test_the_menu_pages(client, path, title):
     page = client.get(path)
     assert page.status_code == 200
