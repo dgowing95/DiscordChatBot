@@ -235,6 +235,13 @@ def check_off_adds_nothing():
     assert policies == ["dchatbot-browser-policy"], f"NetworkPolicies with the dashboard off: {policies}"
 
 
+def check_redis_is_recreated():
+    for values in (None, dashboard()):
+        doc = documents(render(values))[("Deployment", "dchatbot-redis-deployment")]
+        assert re.search(r"(?m)^  strategy:\s*\n    type: Recreate\s*$", doc), \
+            "two Redis pods could run on one volume during an update, and the last writes be lost"
+
+
 def check_redis_host():
     host = config_map(render())["REDIS_HOST"]
     assert host == "dchatbot-redis-service.dchatbot.svc.cluster.local", f"default release: {host}"
@@ -361,6 +368,7 @@ def main() -> int:
         *((f"render fails: {name}", fails_with(*case)) for name, case in RENDER_CHECKS.items()),
         *((f"render accepts: {name}", renders(values)) for name, values in ACCEPTED.items()),
         ("the dashboard off adds nothing", check_off_adds_nothing),
+        ("the old Redis pod stops before a new one starts", check_redis_is_recreated),
         ("REDIS_HOST follows the release", check_redis_host),
         ("the dashboard pod has only its own environment", check_dashboard_env),
         ("core and the dashboard use the same Redis and instance", check_dashboard_and_core_agree),

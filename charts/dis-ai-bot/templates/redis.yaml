@@ -5,6 +5,11 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
+  # The old pod must be gone before a new one starts: both would use the same
+  # volume, and the new one would load the data before the old one's last save,
+  # then write over it.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: {{ .Release.Name }}-redis

@@ -72,8 +72,10 @@ SPEECH_URL = os.environ.get("E2E_SPEECH_URL", "http://127.0.0.1:8002").rstrip("/
 DASHBOARD_URL = os.environ.get("E2E_DASHBOARD_URL", "http://127.0.0.1:8010").rstrip("/")
 # "e2e" is core's and the dashboard's WORKSPACE_INSTANCE in start_stack.sh.
 SETTINGS_KEY = "dcb:settings:v1:e2e:global"
+# Core's state for the dashboard: written every 10 s, gone after 30 s without.
+STATUS_KEY = "dcb:admin:v1:e2e:core"
 # restart_core.sh writes this line to core.log before it starts core again.
-RESTART_MARKER = "=== core restarted with the dashboard on ==="
+RESTART_MARKER = "=== core restarted with the dashboard off ==="
 RESTART_SCRIPT = Path(__file__).parent / "restart_core.sh"
 
 
@@ -339,6 +341,12 @@ class Run:
             raise CheckFailed("the reply has no text")
         return _quote(text)
 
+    async def chat_after_restart(self):
+        # The picture is in the thread by now, and the E2E LLM may be a
+        # text-only model: start the history after it.
+        await self.post("!reset_history")
+        return await self.chat()
+
     async def memory(self):
         await self.ask("Please remember this about me for later: my favourite colour is teal.")
         stored = await self.redis.get(f"guild:{self.guild_id}:user:{self.webhook_id}")
@@ -439,14 +447,18 @@ class Run:
         # registered set outlives the process, so an earlier run's sync
         # would hide this one failing.
         synced = await wait_until(
-            lambda: set(re.findall(r"Command '([^']+)' synced", core_log())),
+            lambda: set(re.findall(r"Command '([^']+)' synced", after_restart() or core_log())),
             120, "the slash commands to sync")
         expected = {"help", "whats_new", "system", "generate_image", "workspace", "task"}
+        if not after_restart():
+            expected.add("features")  # only with the dashboard on
         if self.voice_channel_id:
             expected.add("voice")
         missing = expected - synced
         if missing:
             raise CheckFailed(f"not synced: {sorted(missing)} (synced: {sorted(synced)})")
+        if "features" in synced - expected:
+            raise CheckFailed("/features was synced with the dashboard off")
         return f"{len(synced)} synced"
 
     async def speech_roundtrip(self):
@@ -469,7 +481,8 @@ class Run:
     async def voice(self):
         """Join, greet, answer one spoken request, leave -- driven from text
         by VOICE_DEV_INJECT (`!voice_join` / `!voice_say`), so no one has to
-        speak. Last: while the bot is in a call it does not answer text."""
+        speak. After the chat checks: while the bot is in a call it does not
+        answer text."""
         tts = lambda: metric(self.session, "discord_bot_voice_speech_seconds_count", kind="tts")
         active = lambda: metric(self.session, "discord_bot_voice_sessions_active")
         state = lambda: self.discord.request(
@@ -511,10 +524,20 @@ class Run:
                 raise CheckFailed(f"signed out, /settings answered {response.status} {target!r}")
         return f"redirects to {target}"
 
-    async def restart_with_dashboard(self):
-        """Every check before this ran with the dashboard off, which is how a
-        bot runs unless the chart switches it on. The check after it needs core
-        to load stored settings, so core starts again with DASHBOARD_ENABLED=1."""
+    async def stored_settings(self):
+        """Core runs with the dashboard on: its settings are in Redis and it
+        reports its state there. Without this check, a core started with the
+        dashboard off would pass most of the others."""
+        stored = await self.redis.hlen(SETTINGS_KEY)
+        if not stored:
+            raise CheckFailed("core stored no settings in Redis")
+        await wait_until(lambda: self.redis.exists(STATUS_KEY), 30, "core to report its state")
+        return f"{stored} stored"
+
+    async def restart_without_dashboard(self):
+        """Every check before this ran with the dashboard on. The checks after
+        it run with it off, which is how a bot runs unless the chart switches
+        it on."""
         process = await asyncio.create_subprocess_exec(
             "bash", str(RESTART_SCRIPT), stdin=asyncio.subprocess.DEVNULL)
         try:
@@ -533,11 +556,14 @@ class Run:
                 raise CheckFailed("core crashed after the restart:\n" + log[-1500:])
             return False
         await wait_until(logged_in, READY_TIMEOUT, "core to log in again")
-        return "core runs with DASHBOARD_ENABLED=1"
+        await wait_until(lambda: _eq(self.redis.exists(STATUS_KEY), 0), 60,
+                         "core to stop reporting to the dashboard")
+        return "core runs without DASHBOARD_ENABLED"
 
     async def dashboard_save(self):
         """Sign in with the dev login, save a setting through the page and see
-        core load it. Last: core was restarted with the dashboard on for it."""
+        core load it. After the checks that need one reply per message: it
+        turns double replies on (until core restarts with the dashboard off)."""
         name = "DOUBLE_REPLY_CHANCE"
         async with self.session.get(f"{DASHBOARD_URL}/login", allow_redirects=False) as response:
             morsel = response.cookies.get("dcb_session")
@@ -646,6 +672,7 @@ async def main() -> int:
             await run.case("speech service", run.speech_roundtrip)
             await run.case("dashboard up", run.dashboard_health)
             await run.case("dashboard signed out", run.dashboard_signed_out)
+            await run.case("stored settings", run.stored_settings)
             await run.case("slash commands", run.slash_commands)
             await run.case("chat reply", run.chat)
             await run.case("memory tool", run.memory)
@@ -660,10 +687,12 @@ async def main() -> int:
             await run.case("image", run.image)
             if voice_channel_id:
                 await run.case("voice call", run.voice)
-            await run.case("no tracebacks", run.clean_log)
-            # Everything above ran with the dashboard off. From here it is on.
-            await run.case("restart with the dashboard on", run.restart_with_dashboard)
             await run.case("dashboard setting", run.dashboard_save)
+            await run.case("no tracebacks", run.clean_log)
+            # Everything above ran with the dashboard on. From here it is off.
+            await run.case("restart with the dashboard off", run.restart_without_dashboard)
+            await run.case("slash commands, dashboard off", run.slash_commands)
+            await run.case("chat reply, dashboard off", run.chat_after_restart)
             await run.case("no tracebacks after the restart", run.clean_log_after_restart)
         finally:
             await run.teardown()

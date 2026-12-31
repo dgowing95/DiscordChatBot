@@ -63,6 +63,9 @@ docker-compose stack for local development.
 The llama.cpp pod downloads the GGUF on first boot, so the first start is slow; the same
 applies to the diffusion pod's model. Both cache onto a volume and survive redeploys.
 
+If an upgrade stops with `spec.strategy.rollingUpdate: Forbidden` for the Redis deployment (Helm 4
+installs, once, from v3.21 or older), run that upgrade with `--server-side=false`.
+
 ## Local development
 
 ```bash
