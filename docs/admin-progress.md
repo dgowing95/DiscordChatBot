@@ -15,9 +15,9 @@ Status is one of: not started, in progress, in review, done.
 | 3. Per-server settings and feature requests | done | #282 | 2026-12-30 |
 | 4. Running work and cancel | done | #283 | 2026-12-31 |
 | 5. Schedules and rules | done | #284 | 2026-12-31 |
-| 6. Workflows and workspaces | in review | #286 | |
+| 6. Workflows and workspaces | done | #286 | 2026-12-31 |
 | 7. Skills and memories | done | #285 | 2026-12-31 |
-| 8. Audit log page and usage | in progress | | |
+| 8. Audit log page and usage | done | #287 | 2026-12-31 |
 
 Order: 2 needs 1. 3 needs 2. 4 needs 2. 5 to 8 need 3, in any order.
 
