@@ -2,8 +2,10 @@
 
 The dashboard cannot ask Discord or this process, so core writes to Redis:
 its state (`core`, every few seconds, expiring so a dead core shows), the
-servers' names (`guilds`) and their channels' (`guild:<id>:channels`), a user's name when it was asked for (`users`) and
-the brain calls and workflows running now (`runs`, RunPublisher).
+servers' names (`guilds`) and their channels' (`guild:<id>:channels`), a user's
+name when it was asked for (`users`), the brain calls and workflows running now
+(`runs`, RunPublisher) and the servers' workspaces (`workspaces`,
+WorkspacePublisher).
 Only used with the dashboard on.
 
 This module knows no discord and no agents SDK: main.py hands in what needs
@@ -20,7 +22,7 @@ import os
 import time
 
 from classes import (admin_protocol as protocol, brain_runs, llm_lanes, runtime_settings,
-                     settings_registry as registry)
+                     settings_registry as registry, workspace_snapshot_store)
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +57,8 @@ def lane_states() -> list:
 
 
 def core_status(*, version: str, started: float, at: float, queue: dict, brain: dict, lanes: list,
-                guild_count: int, rev: int, restart_pending: dict, invalid: dict, features: dict) -> dict:
+                guild_count: int, rev: int, restart_pending: dict, invalid: dict, features: dict,
+                snapshot_max_bytes: int | None = None) -> dict:
     """The `core` JSON. `restart_pending` and `invalid` are as
     runtime_settings gives them; a None there means "not stored". Server ids
     are text, as everywhere between the two processes."""
@@ -74,6 +77,8 @@ def core_status(*, version: str, started: float, at: float, queue: dict, brain: 
         "invalid": [{"guild": None if guild_id is None else str(guild_id), "name": name, "reason": reason}
                     for (guild_id, name), reason in refused],
         "chart_features": features,
+        # The chart's alone, so the dashboard cannot work it out itself.
+        "snapshot_max_bytes": snapshot_max_bytes,
     }
 
 
@@ -137,6 +142,7 @@ class AdminStatus:
             restart_pending=runtime_settings.restart_pending(),
             invalid=runtime_settings.invalid(),
             features=chart_features(self.environ),
+            snapshot_max_bytes=workspace_snapshot_store.snapshot_max_bytes(self.environ),
         )
         await self.redis.set(self._key(protocol.CORE), json.dumps(state), ex=protocol.CORE_TTL_SECONDS)
 
@@ -325,3 +331,70 @@ class RunPublisher:
                 await asyncio.wait_for(self._wake.wait(), tick)
             except asyncio.TimeoutError:
                 pass
+
+
+class WorkspacePublisher:
+    """Keeps the `workspaces` hash, the way RunPublisher keeps `runs`: emptied
+    first, after a failed write and by clear() at a clean stop. It only looks
+    at the manager's state, from outside, so a slow or missing Redis never
+    holds up a workspace. A change is written on the next tick; every
+    `interval` all of it is written again and anything else taken off, so a
+    Redis that came back empty or from an older copy is soon right."""
+
+    def __init__(self, redis, instance: str, *, states, clock=time.monotonic,
+                 interval: float = RUN_INTERVAL_SECONDS):
+        """`states()` gives Workspaces.states()."""
+        self.redis = redis
+        self.key = protocol.key(instance, protocol.WORKSPACES)
+        self.interval = interval
+        self._states = states
+        self._clock = clock
+        self._written: dict[str, str] = {}
+        self._full_at = float("-inf")
+        self._emptied = False
+        self._failing = False
+
+    def _failed(self, exc: Exception) -> None:
+        log = logger.debug if self._failing else logger.warning
+        log(f"Could not tell the dashboard about the workspaces: {exc!r}")
+        self._failing = True
+        self._emptied = False
+
+    async def tick(self) -> None:
+        """One round. Never raises an ordinary error."""
+        try:
+            if not self._emptied:
+                await self.redis.delete(self.key)
+                self._emptied = True
+                self._written = {}
+                self._full_at = float("-inf")
+            current = {guild: protocol.workspace_entry(*state) for guild, state in self._states().items()}
+            now = self._clock()
+            full = now - self._full_at >= self.interval
+            known = await self.redis.hkeys(self.key) if full else self._written
+            gone = [guild for guild in known if guild not in current]
+            if gone:
+                await self.redis.hdel(self.key, *gone)
+            due = {guild: text for guild, text in current.items()
+                   if full or self._written.get(guild) != text}
+            if due:
+                await self.redis.hset(self.key, mapping=due)
+            self._written = current
+            if full:
+                self._full_at = now
+            self._failing = False
+        except Exception as exc:
+            self._failed(exc)
+
+    async def clear(self) -> None:
+        """At a clean stop, once run_forever is cancelled."""
+        try:
+            await asyncio.wait_for(self.redis.delete(self.key), CLEAR_TIMEOUT_SECONDS)
+            self._written = {}
+        except Exception as exc:
+            self._failed(exc)
+
+    async def run_forever(self, *, tick: float = RUN_TICK_SECONDS) -> None:
+        while True:
+            await self.tick()
+            await asyncio.sleep(tick)

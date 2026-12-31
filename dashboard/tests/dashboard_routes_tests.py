@@ -183,6 +183,12 @@ ASKS = {
     ("GET", "/servers/{guild_id}/memories/{user_id}"): ("memories.read", SERVER_ID),
     ("POST", "/servers/{guild_id}/memories/{user_id}/delete"): ("memories.write", SERVER_ID),
     ("POST", "/servers/{guild_id}/memories/{user_id}/delete-all"): ("memories.write", SERVER_ID),
+    ("GET", "/servers/{guild_id}/workflows"): ("workflows.read", SERVER_ID),
+    ("GET", "/servers/{guild_id}/workflows/live"): ("workflows.read", SERVER_ID),
+    ("POST", "/servers/{guild_id}/workflows/{run_id}/cancel"): ("runs.cancel", SERVER_ID),
+    ("GET", "/servers/{guild_id}/workspace"): ("workspace.read", SERVER_ID),
+    ("GET", "/servers/{guild_id}/workspace/live"): ("workspace.read", SERVER_ID),
+    ("POST", "/servers/{guild_id}/workspace/reset"): ("workspace.reset", SERVER_ID),
     ("GET", "/requests"): ("requests.read", None),
     ("POST", "/requests/{guild_id}/{feature}/approve"): ("requests.write", SERVER_ID),
     ("POST", "/requests/{guild_id}/{feature}/refuse"): ("requests.write", SERVER_ID),
@@ -206,5 +212,6 @@ def test_the_servers_and_requests_routes_ask_for_the_right_thing(web, client, mo
         url = path.replace("{guild_id}", SERVER_ID).replace("{name}", "system").replace("{feature}", "skills")
         url = url.replace("{ident}", "0" * 10).replace("{verb}", "pause")
         url = url.replace("{user_id}", USER_ID)
+        url = url.replace("{run_id}", "a" * 10)
         assert client.request(method, url).status_code == 403
         assert asked == [expected], f"{method} {path}"

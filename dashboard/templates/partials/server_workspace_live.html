@@ -1,0 +1,33 @@
+<div id="workspace-live" hx-get="/servers/{{ server.id }}/workspace/live" hx-trigger="every 5s" hx-swap="outerHTML">
+  {% if server.gone %}
+  <p class="empty">The bot is not in this server any more.</p>
+  {% else %}
+  {% if stale %}
+  <div class="notice notice-warn"><p>The bot has not reported in, so whether the workspace is running is not known.</p></div>
+  {% endif %}
+  <div class="card">
+    <dl class="definitions">
+      <dt>State</dt>
+      <dd>
+        {% if not state %}<span class="badge state-over">Not known</span>
+        {% elif state.running %}<span class="badge state-working">Running</span>
+        {% elif state.calls %}<span class="badge state-active">Starting</span>
+        {% else %}<span class="badge state-over">Stopped</span>{% endif %}
+        {% if state and state.reset_waiting %}<span class="badge state-headsup">Reset waiting</span>{% endif %}
+      </dd>
+      <dt>Calls using it</dt>
+      <dd>{% if state %}{{ state.calls }}{% else %}Not known{% endif %}</dd>
+      <dt>Last save</dt>
+      <dd>{% if saved_at %}{{ saved_at }}{% if saved_ago %} <span class="muted">{{ saved_ago }} ago</span>{% endif %}{% else %}None on record{% endif %}</dd>
+      <dt>Saved size</dt>
+      <dd>
+        {% if size_unread %}Could not be read{% elif size %}{{ size }}{% else %}Nothing saved{% endif %}
+        {% if limit_text %}<span class="muted">of at most {{ limit_text }}</span>{% else %}<span class="muted">limit not known</span>{% endif %}
+        {% if size and limit %}<progress class="meter{% if used >= limit %} meter-full{% endif %}" value="{{ used }}" max="{{ limit }}" aria-label="Saved size: {{ size }} of {{ limit_text }}"></progress>{% endif %}
+      </dd>
+    </dl>
+  </div>
+  {% if too_large %}<div class="notice notice-warn"><p>The last save was too big, so the save before it is kept.</p></div>{% endif %}
+  {% if kept %}<p class="muted">Its container is kept, so the next task picks up its files.</p>{% endif %}
+  {% endif %}
+</div>

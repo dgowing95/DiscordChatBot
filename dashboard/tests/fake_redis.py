@@ -237,6 +237,11 @@ class FakeRedis:
         return [member for member, score in await self.zrange(name, 0, -1, withscores=True)
                 if float(min) <= score <= float(max)]
 
+    async def zrevrange(self, name, start, end):
+        stored = self._get(name, _Sorted) or {}
+        ordered = sorted(stored, key=lambda member: (stored[member], member), reverse=True)
+        return self._span(ordered, start, end)
+
     # --- sets -----------------------------------------------------------------
     async def sadd(self, name, *values):
         members = self._make(name, set)

@@ -19,7 +19,7 @@ UserMemory decode every value to str, which would corrupt a tar).
 import asyncio
 import io
 
-from classes import runtime_settings
+from classes import runtime_settings, workspace_lifecycle
 from classes.redis_client import binary_client
 
 DEFAULT_SNAPSHOT_MAX_BYTES = 50_000_000  # Redis here shares a PVC with settings/user-memory
@@ -54,7 +54,7 @@ def snapshot_ttl_seconds(env=None) -> int:
 
 
 class WorkspaceSnapshotStore:
-    NAMESPACE = "dcb:workspace:v1:snapshot"
+    NAMESPACE = workspace_lifecycle.SNAPSHOT_NAMESPACE
 
     @property
     def redis(self):

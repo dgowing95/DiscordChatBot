@@ -142,7 +142,7 @@ dashboard/               # the admin dashboard: a web service of its own (runtim
   skills_store.py        # a server's skills, read and changed through core's skill_store
   memory_store.py        # a server's saved memories, through core's user_memory
   views/                 # one module per page: overview, running, servers, schedules, skills, memories,
-                         #   global_settings, blocked, requests_page
+                         #   workflow_page, workspace_page, global_settings, blocked, requests_page
   templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
   tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
   Dockerfile, requirements.txt
@@ -673,8 +673,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
     own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
     Discord login, the Overview, Running work, Servers (the list, a server's Settings, Personality
-    and chat, Schedules and rules, Skills and Memories tabs), Global settings, Blocked users,
-    Requests and Schedules (`docs/admin-progress.md` says what is built and what comes next).
+    and chat, Schedules and rules, Workflows, Workspace, Skills and Memories tabs), Global settings,
+    Blocked users, Requests and Schedules (`docs/admin-progress.md` says what is built and what
+    comes next).
 
     | Concern | Where it lives |
     |---|---|
@@ -686,6 +687,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | The Schedules page, a server's schedules and rules, pause / resume / delete | `dashboard/views/schedules.py` |
     | The servers' list and the running work, as core publishes them | `dashboard/published.py` |
     | The Servers list, a server's Settings and chat tabs | `dashboard/views/servers.py` |
+    | A server's Workflows tab (recent ones: `workflow_store.recent_key`) | `dashboard/views/workflow_page.py` |
+    | A server's Workspace tab and its reset | `dashboard/views/workspace_page.py` |
     | A server's Skills tab | `dashboard/views/skills.py`, `skills_store.py` |
     | A server's Memories tab | `dashboard/views/memories.py`, `memory_store.py` |
     | A server's personality and chat values | `dashboard/chat_store.py` |
@@ -785,12 +788,27 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       checks it against `admin_protocol.COMMANDS_ALLOWED`, runs one at a time (10 s each) and
       writes the result under the command's id for 5 minutes. The dashboard waits 26 s, the sum,
       so "the bot did not answer" means it will not happen later. The commands are `user.lookup`,
-      and `brain.cancel` and `workflow.cancel`, whose argument `run` is the run's id. The two answer
+      `workspace.reset`, and `brain.cancel` and `workflow.cancel`, whose argument `run` is the run's id. The last two answer
       with an outcome from `CANCEL_OUTCOMES` (what a stop does: runtime items 7 and 13): `stopped`,
       `posting` (left to finish), `finished` (no such run) or `workflow` (`brain.cancel` only: the
       job is a workflow's now, nothing was stopped). **A new command** goes in `COMMANDS_ALLOWED`
       with its argument check, gets a handler in `main.py`, and the page that sends it writes the
       audit entry.
+    - **The `workspaces` hash** (`admin_status.WorkspacePublisher`) holds running, calls and a
+      waiting reset per server that has any. It reads `Workspaces.states()` every second from
+      outside, so the manager never waits on Redis, and is emptied like `runs`. The `core` JSON also
+      carries `snapshot_max_bytes`, which the dashboard cannot work out itself (chart only).
+    - **The recent-workflows index** `dcb:workflows:v1:<guild>:recent` (newest 50, scored by start)
+      is written by `WorkflowStore.save` only with the dashboard on, and never fails a save. Its
+      records are not per instance, so the tab leaves out another instance's or server's.
+    - **`workspace.reset`** (`main.reset_workspace`) is `/workspace reset`'s own reset, run in a
+      task of its own: a command is cancelled after 10 s and removing a container can take longer,
+      which would leave the files behind. After 5 s it answers `started`; a clean stop waits 10 s
+      for it. It answers `now`, `later`, `started`, `unknown server` or `starting` (`RESET_OUTCOMES`),
+      so no answer at all may still mean a reset. It posts
+      nothing in Discord, and the page asks for the server's name to be typed. The workspace's
+      record and snapshot keys are in `workspace_lifecycle.py` (pure), so the dashboard can read
+      the last save and the size (`STRLEN`, never the snapshot).
     - **Every press of Cancel is audited**, also when nothing was sent. Once the command is sent,
       nothing that fails afterwards may skip the entry (an answer that cannot be read is
       `unknown`); if Redis refuses the entry, the pod's log line is what is left.

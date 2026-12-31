@@ -649,11 +649,13 @@ def test_the_cancel_commands_have_handlers_with_the_dashboard_on(monkeypatch):
     monkeypatch.setattr(m.admin_status, "AdminStatus", MagicMock())
     publisher = MagicMock()
     monkeypatch.setattr(m.admin_status, "RunPublisher", MagicMock(return_value=publisher))
+    monkeypatch.setattr(m.admin_status, "WorkspacePublisher", MagicMock())
     monkeypatch.setattr(m.asyncio, "get_running_loop", MagicMock())
     bot = m.Bot(intents=m.intents)
     bot._start_admin_tasks()
     assert handlers["brain.cancel"] is m.cancel_brain_call
     assert handlers["workflow.cancel"] is m.cancel_workflow
+    assert handlers["workspace.reset"] is m.reset_workspace
     assert brain_runs._listeners == [publisher.changed]
 
 

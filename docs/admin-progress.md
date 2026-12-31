@@ -15,8 +15,8 @@ Status is one of: not started, in progress, in review, done.
 | 3. Per-server settings and feature requests | done | #282 | 2026-12-30 |
 | 4. Running work and cancel | done | #283 | 2026-12-31 |
 | 5. Schedules and rules | done | #284 | 2026-12-31 |
-| 6. Workflows and workspaces | not started | | |
-| 7. Skills and memories | in review | #285 | |
+| 6. Workflows and workspaces | in review | #286 | |
+| 7. Skills and memories | done | #285 | 2026-12-31 |
 | 8. Audit log page and usage | not started | | |
 
 Order: 2 needs 1. 3 needs 2. 4 needs 2. 5 to 8 need 3, in any order.
@@ -435,16 +435,36 @@ Known issues:
 
 ## Phase 6: Workflows and workspaces
 
-- [ ] The recent-workflows index in `WorkflowStore.save` (section 11)
-- [ ] A server's Workflows tab: running and recent, cancel (6.3)
-- [ ] The `workspaces` status (section 7)
-- [ ] A server's Workspace tab (6.3)
-- [ ] `workspace.reset`, asking for the server's name to be typed (6.2, section 8)
-- [ ] Tests, `AGENTS.md` and `docs/admin.md` updated
+- [x] The recent-workflows index in `WorkflowStore.save` (section 11)
+- [x] A server's Workflows tab: running and recent, cancel (6.3)
+- [x] The `workspaces` status (section 7)
+- [x] A server's Workspace tab (6.3)
+- [x] `workspace.reset`, asking for the server's name to be typed (6.2, section 8)
+- [x] Tests, `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **The index is written only while the dashboard is on**, so older workflows are not listed.
+- **The `core` status also carries the save size limit** (`snapshot_max_bytes`):
+  `WORKSPACE_SNAPSHOT_MAX_BYTES` is the chart's alone, so the dashboard cannot work it out.
+- **A third reset answer, `started`**, for a reset still running after 5 seconds. It runs in a task
+  of its own, so the command's limit never cuts it off. A clean stop waits up to 10 seconds for it.
+- **The `workspaces` status is looked at every second**, not told of changes, and written again in
+  full every 5 seconds.
+- **A workspace left running from before a restart reads as stopped**, with a line saying its
+  container is kept. Core asks Docker nothing for this.
+- **A workflow's cost, title and steps are its record's**, as of the last saved step. The steps are
+  how many have run, not which one is running.
+- **A server the bot has left** still lists its workflows, but shows no workspace and no reset.
+- **A mistyped name is not audited**: nothing was asked of the bot.
+- **The permission names** `workflows.read`, `workspace.read` and `workspace.reset` were chosen here.
+
+Notes for later phases:
+
+- **A server's tabs** are pages of their own (`views/workflow_page.py`, `views/workspace_page.py`);
+  `views/servers._server()` draws their header.
+- **`dashboard/tests/fake_redis.py`** now has sorted sets and `strlen`.
+- **New audit action:** `workspace.reset`, with the outcome in `new`.
 
 ## Phase 7: Skills and memories
 

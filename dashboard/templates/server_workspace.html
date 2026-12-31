@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: workspace{% endblock %}
+{% block content %}
+{% set tab = "workspace" %}
+{% set lead = "Where the bot runs code and keeps files for this server." %}
+{% include "partials/server_header.html" %}
+{# Outside the parts that redraw, so what a press said stays. #}
+<div id="workspace-notice">{% if notice %}{% include "partials/running_notice.html" %}{% endif %}</div>
+{% if server.gone %}
+<p class="empty">The bot is not in this server, so its workspace is not shown and cannot be reset.</p>
+{% else %}
+{% include "partials/server_workspace_live.html" %}
+{% if may_reset %}{% include "partials/server_workspace_reset.html" %}{% endif %}
+{% endif %}
+{% endblock %}

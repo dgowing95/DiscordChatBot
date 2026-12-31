@@ -1,0 +1,18 @@
+<div id="workspace-reset"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <details class="confirm">
+    <summary class="button button-danger">Reset the workspace</summary>
+    <div class="confirm-body">
+      <p>Every file in this server's workspace is lost, including what was kept in shared/. It cannot be brought back. A workspace that is in use is reset when it is free. Nothing is posted in the server.</p>
+      <form method="post" action="/servers/{{ server.id }}/workspace/reset" hx-post="/servers/{{ server.id }}/workspace/reset" hx-target="#workspace-notice" hx-swap="innerHTML" hx-disabled-elt="find button">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="shown" value="{{ word }}">
+        <label class="field">
+          <span class="field-label">Type the server's {{ "name" if named else "id" }}, <span class="mono">{{ word }}</span>, to confirm</span>
+          <input type="text" name="name" autocomplete="off" required>
+        </label>
+        <button type="submit" class="button button-danger">Yes, delete every file</button>
+        <span class="htmx-indicator muted">Resetting&hellip;</span>
+      </form>
+    </div>
+  </details>
+</div>

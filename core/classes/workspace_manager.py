@@ -63,7 +63,7 @@ from classes.workspace_snapshot_store import SnapshotTooLargeError, WorkspaceSna
 
 logger = logging.getLogger(__name__)
 
-RECORD_KEY = "dcb:workspace:v1:guild:{}"
+RECORD_KEY = wl.RECORD_KEY
 DEFAULT_ROOT = "/workspace"
 EXEC_TIMEOUT = 30
 DELETE_TIMEOUT = 30
@@ -892,6 +892,19 @@ class Workspaces:
             await asyncio.wait_for(_all(), wl.snapshot_timeout_seconds(self._env))
         except Exception as e:
             logger.warning(f"Workspace: snapshots at shutdown did not all finish: {e}")
+
+    # --- what the dashboard is told -----------------------------------------
+
+    def states(self) -> dict[str, tuple[bool, int, bool]]:
+        """Server id -> (running, calls holding it, a reset is waiting), for
+        every server that is any of the three. Reads this process's state
+        only: no await, no lock, no Docker."""
+        found = {}
+        for guild, state in self.lifecycle.guilds.items():
+            now = (state.phase == wl.WARM, state.refcount, state.reset_pending)
+            if any(now):
+                found[guild] = now
+        return found
 
     # --- /workspace status -------------------------------------------------
 

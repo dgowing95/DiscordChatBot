@@ -145,6 +145,21 @@ def snapshot_id(guild_id) -> str:
     return f"guild-{guild_id}"
 
 
+# --- what is kept in Redis ----------------------------------------------------
+# Here so that the dashboard, which cannot import the manager, reads the same
+# keys. Neither is per WORKSPACE_INSTANCE: a record names its instance.
+RECORD_KEY = "dcb:workspace:v1:guild:{}"
+SNAPSHOT_NAMESPACE = "dcb:workspace:v1:snapshot"
+
+
+def record_key(guild_id) -> str:
+    return RECORD_KEY.format(guild_id)
+
+
+def snapshot_key(guild_id) -> str:
+    return f"{SNAPSHOT_NAMESPACE}:{snapshot_id(guild_id)}"
+
+
 # --- the state machine --------------------------------------------------------
 
 COLD = "cold"

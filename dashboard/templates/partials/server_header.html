@@ -12,6 +12,8 @@
   {% for label, href, current in (("Settings", "/servers/" ~ server.id, tab == "settings"),
                                   ("Personality and chat", "/servers/" ~ server.id ~ "/chat", tab == "chat"),
                                   ("Schedules and rules", "/servers/" ~ server.id ~ "/schedules", tab == "schedules"),
+                                  ("Workflows", "/servers/" ~ server.id ~ "/workflows", tab == "workflows"),
+                                  ("Workspace", "/servers/" ~ server.id ~ "/workspace", tab == "workspace"),
                                   ("Skills", "/servers/" ~ server.id ~ "/skills", tab == "skills"),
                                   ("Memories", "/servers/" ~ server.id ~ "/memories", tab == "memories")) %}
   <a href="{{ href }}"{% if current %} aria-current="page" class="filter-current"{% endif %}>{{ label }}</a>

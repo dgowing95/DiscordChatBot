@@ -232,6 +232,18 @@ _CANCEL_WORDS = {
 
 _SCHEDULE_WORDS = {"schedule.pause": "paused", "schedule.resume": "resumed", "schedule.delete": "deleted"}
 _SKILL_WORDS = {"skills.delete": "deleted", "skills.restore": "restored", "skills.revert": "reverted"}
+# A press of Reset on a server's Workspace tab (views/workspace_page.py).
+_RESET_WORDS = {
+    "now": "reset the workspace",
+    "later": "reset the workspace, which waits until it is free",
+    "started": "started a reset of the workspace",
+    "unknown server": "tried to reset the workspace; the bot is not in that server",
+    "starting": "tried to reset the workspace while the bot was still starting",
+    "no answer": "tried to reset the workspace; the bot did not answer, so it may have been reset",
+    "failed": "tried to reset the workspace; the bot could not",
+    "not sent": "tried to reset the workspace while the bot was not reporting",
+    "unknown": "pressed Reset on the workspace; the answer could not be read, so it may have been reset",
+}
 
 
 def _what(entry: dict) -> str:
@@ -254,6 +266,8 @@ def _what(entry: dict) -> str:
     if action in ("brain.cancel", "workflow.cancel"):
         work = "a brain call" if action == "brain.cancel" else "a workflow"
         return _CANCEL_WORDS.get(new, "tried to stop {}").format(work)
+    if action == "workspace.reset":
+        return _RESET_WORDS.get(new, "tried to reset the workspace")
     if target == "BLOCKED_USER_IDS" and action in ("settings.save", "settings.use_chart",
                                                    "settings.apply_chart", "settings.import"):
         difference = _block_list(old, new)

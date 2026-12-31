@@ -115,6 +115,7 @@ async def test_core_has_every_key_of_the_contract():
         "rev": 12,
         "restart_pending": {"QUEUE_MAX_SIZE": {"running": "10", "saved": "20"}},
         "chart_features": {"IMAGE_GEN_ENABLED": False, "VOICE_ENABLED": True},
+        "snapshot_max_bytes": 50_000_000,
     }
     assert [(entry["guild"], entry["name"]) for entry in invalid] == [
         (None, "BRAIN_MAX_TURNS"), (str(GUILD), "QUEUE_WORKERS")]
