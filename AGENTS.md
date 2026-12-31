@@ -32,7 +32,7 @@ core/                    # the bot (what runs in production)
     text_llm_handler.py    # the persona: an agents-SDK Agent with one tool, ask_brain
     response_filter.py     # P answer cleaning, reasoning extraction, Discord chunking
     content_guard.py       # moderation check for web_search / fetch_url / image generation
-    user_memory.py         # saved memories: JSON lists in Redis per (guild, user)
+    user_memory.py         # saved memories: JSON lists in Redis per (guild, user), changed with WATCH/MULTI
     config_manager.py      # per-guild settings in Redis (system prompt, temperature, ...) and their bounds; the
                            #   dashboard imports it, so no discord or agents imports here
     redis_client.py        # the two shared, lazily built Redis clients (str + binary)
@@ -139,7 +139,10 @@ dashboard/               # the admin dashboard: a web service of its own (runtim
   settings_store.py      # the one place it reads and writes stored settings
   chat_store.py          # the one place it reads and writes a server's personality and chat values
   published.py           # the one place it reads the servers' list and the running work core publishes
-  views/                 # one module per page: overview, running, servers, global_settings, blocked, requests_page, schedules
+  skills_store.py        # a server's skills, read and changed through core's skill_store
+  memory_store.py        # a server's saved memories, through core's user_memory
+  views/                 # one module per page: overview, running, servers, schedules, skills, memories,
+                         #   global_settings, blocked, requests_page
   templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
   tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
   Dockerfile, requirements.txt
@@ -670,8 +673,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
     own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
     Discord login, the Overview, Running work, Servers (the list, a server's Settings, Personality
-    and chat, and Schedules and rules tabs), Global settings, Blocked users, Requests and
-    Schedules (`docs/admin-progress.md` says what is built and what comes next).
+    and chat, Schedules and rules, Skills and Memories tabs), Global settings, Blocked users,
+    Requests and Schedules (`docs/admin-progress.md` says what is built and what comes next).
 
     | Concern | Where it lives |
     |---|---|
@@ -682,7 +685,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | The Running work page and Cancel | `dashboard/views/running.py` |
     | The Schedules page, a server's schedules and rules, pause / resume / delete | `dashboard/views/schedules.py` |
     | The servers' list and the running work, as core publishes them | `dashboard/published.py` |
-    | The Servers list and a server's two tabs | `dashboard/views/servers.py` |
+    | The Servers list, a server's Settings and chat tabs | `dashboard/views/servers.py` |
+    | A server's Skills tab | `dashboard/views/skills.py`, `skills_store.py` |
+    | A server's Memories tab | `dashboard/views/memories.py`, `memory_store.py` |
     | A server's personality and chat values | `dashboard/chat_store.py` |
     | Approving and refusing feature requests | `dashboard/views/requests_page.py` |
     | The record of changes | `dashboard/audit.py` |
@@ -748,6 +753,14 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       minimum interval and no quota, like `/schedule resume`; it takes the server's limits from `settings_store.resolved`, never this process's env; unreadable limits
       mean no resume. An entry's text is conversation content: cut on the page, never audited.
       Actions: `schedule.pause` / `resume` / `delete` (rules too; the kind is in `detail`).
+    - **Skills and memories** go through core's `SkillStore` and `UserMemory`. This process loads no
+      stored settings, so restore and revert are passed the server's resolved limits. An operator is
+      author `0` (`ADMIN_ACTOR`): Discord never learns who. A memory is named by a digest of its
+      text, "delete all" by a digest of the stored value. Like the chat keys, these keys are not per
+      instance, so for a server the bot is not in nothing is shown.
+    - **Memory text is shown by one route only** (the person's page), which writes `memories.read`
+      to the audit log first and shows nothing if that fails. Its buttons redirect, never redraw.
+      No audit entry holds memory or skill text.
     - **A Requests form carries the request's `by` / `at` and the feature's state as drawn**.
       Approve is `save_guild` and then `feature_requests.decide(..., at=...)`, two steps, so a
       retry must stay safe.

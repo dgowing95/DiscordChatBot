@@ -11,6 +11,8 @@ Layout, per guild:
   dcb:skills:v1:{guild}:skill:{name} JSON: counters + `versions`, oldest first;
                                      the current version is the LAST one
 A revert appends a copy of the old version, so history is never rewritten.
+The admin dashboard uses this store too: it names no person (ADMIN_ACTOR) and
+passes the server's limits in, since it loads no stored settings of its own.
 
 Every change is one WATCH/MULTI on the skill's record and the two sets, retried
 when something else wrote meanwhile, so two saves, or a save and a use, never
@@ -20,14 +22,15 @@ import asyncio
 import io
 import json
 import logging
+import math
 import random
 import time
 import zipfile
 
-from redis.exceptions import WatchError
+from redis.exceptions import ResponseError, WatchError
 
 from classes import skill_format
-from classes.redis_client import text_client
+from classes.redis_client import lost_answer, text_client
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,10 @@ SOURCES = ("brain", "reflection", "command", "curator", "revert")
 
 CREATED, UPDATED, UNCHANGED = "created", "updated", "unchanged"
 
+# The author of a change made in the admin dashboard: nobody, since a server
+# never learns which operator it was (the history and the export show ids).
+ADMIN_ACTOR = 0
+
 
 class SkillError(ValueError):
     """A change the store refuses; the text is written for the person or the
@@ -45,6 +52,10 @@ class SkillError(ValueError):
 
 class QuotaError(SkillError):
     pass
+
+
+class BusyError(SkillError):
+    """Something else kept writing."""
 
 
 class VersionError(SkillError):
@@ -68,6 +79,30 @@ def _check_version(doc, name, expected) -> None:
         return
     if not doc or doc.get("deleted") or doc["versions"][-1]["v"] != expected:
         raise VersionError(f"{name} changed since v{expected}; left as it is.")
+
+
+def sound(doc, name: str) -> bool:
+    """Whether a stored record has the shape this store writes: what reads one
+    for a page or a zip must not trust it."""
+    def text(value):
+        return isinstance(value, str)
+
+    def finite(number):
+        try:
+            return math.isfinite(number)
+        except OverflowError:  # a whole number of hundreds of digits
+            return False
+
+    def version(v):
+        files = v.get("files") if isinstance(v, dict) else None
+        return (isinstance(v, dict) and type(v.get("v")) is int and text(v.get("description"))
+                and text(v.get("body")) and type(v.get("created_at")) in (int, float)
+                and finite(v["created_at"])
+                and (files is None or isinstance(files, dict) and all(map(text, files.values()))))
+
+    versions = doc.get("versions") if isinstance(doc, dict) else None
+    return (isinstance(versions, list) and bool(versions) and doc.get("name") == name
+            and all(map(version, versions)))
 
 
 def _summary(doc: dict) -> dict:
@@ -104,6 +139,9 @@ class SkillStore:
     def __init__(self, redis=None, clock=time.time):
         self.redis = redis or text_client()
         self.clock = clock
+        # The connection failed under a write, which may have been applied: a
+        # refusal on the next try may then mean "done".
+        self.answer_lost = False
 
     # -- reading ---------------------------------------------------------
 
@@ -186,15 +224,19 @@ class SkillStore:
                         pipe.srem(_live(guild), name)
                     else:
                         pipe.sadd(_live(guild), name)
-                    await pipe.execute()
+                    try:
+                        await pipe.execute()
+                    except WatchError as exc:
+                        self.answer_lost = self.answer_lost or lost_answer(exc)
+                        raise
                     return result
                 except WatchError:
                     pass
             await asyncio.sleep(random.random() * 0.01)
-        raise SkillError("Skills are busy right now, please try again")
+        raise BusyError("Skills are busy right now, please try again")
 
-    def _append(self, doc, name, version: dict) -> dict:
-        cfg = skill_format.settings()
+    def _append(self, doc, name, version: dict, settings: dict | None = None) -> dict:
+        cfg = settings or skill_format.settings()
         versions = list(doc["versions"]) if doc else []
         version["v"] = (versions[-1]["v"] + 1) if versions else 1
         versions.append(version)
@@ -263,12 +305,17 @@ class SkillStore:
             return out, None
         await self._change(guild, name, build)
 
-    async def restore(self, guild, name, actor) -> None:
-        cfg = skill_format.settings()
+    async def restore(self, guild, name, actor, *, expect_version: int | None = None,
+                      settings: dict | None = None) -> None:
+        """settings: the server's skill_format.settings, for a caller that
+        has not loaded them (the dashboard)."""
+        cfg = settings or skill_format.settings()
 
         def build(doc, live):
             if not doc or not doc.get("deleted"):
                 raise SkillError(f"No deleted skill named {name} in this server.")
+            if expect_version is not None and doc["versions"][-1]["v"] != expect_version:
+                raise VersionError(f"{name} changed since v{expect_version}; left as it is.")
             if live >= cfg["max_per_guild"]:
                 raise QuotaError(f"This server already has {live} skills; delete one first.")
             out = dict(doc)
@@ -280,11 +327,14 @@ class SkillStore:
             return out, None
         await self._change(guild, name, build)
 
-    async def revert(self, guild, name, version: int, actor) -> int:
-        """Appends a copy of an old version as the newest. Returns its number."""
+    async def revert(self, guild, name, version: int, actor, *, expect_version: int | None = None,
+                     settings: dict | None = None, by: str = "") -> int:
+        """Appends a copy of an old version as the newest. Returns its number.
+        `by` ends the version's note; `settings` as in restore()."""
         def build(doc, live):
             if not doc or doc.get("deleted"):
                 raise SkillError(f"No skill named {name} in this server.")
+            _check_version(doc, name, expect_version)
             old = next((v for v in doc["versions"] if v["v"] == version), None)
             if old is None:
                 raise SkillError(f"{name} has no version {version}.")
@@ -292,8 +342,9 @@ class SkillStore:
                 raise SkillError(f"Version {version} is already the current one.")
             new = {"description": old["description"], "body": old["body"],
                    "files": old.get("files") or {}, "author_id": actor, "source": "revert",
-                   "job_id": "", "created_at": self.clock(), "note": f"back to v{version}"}
-            out = self._append(doc, name, new)
+                   "job_id": "", "created_at": self.clock(),
+                   "note": f"back to v{version}" + (f", {by}" if by else "")}
+            out = self._append(doc, name, new, settings)
             return out, out["versions"][-1]["v"]
         return await self._change(guild, name, build)
 
@@ -318,15 +369,27 @@ class SkillStore:
             return out, None
         await self._change(guild, name, build)
 
-    async def export(self, guild) -> bytes:
+    async def export(self, guild, only: str | None = None) -> bytes:
         """A zip: every live skill's current version as <name>/SKILL.md plus
-        its files, and history.json with every version of every skill."""
+        its files, and history.json with every version of every skill. `only`
+        keeps it to that one skill. A record, a name or a file path that this
+        store would not have written is left out."""
         buf = io.BytesIO()
         history = {}
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name in sorted(await self.redis.smembers(_names(guild))):
-                doc = await self._doc(guild, name)
-                if not doc:
+            names = [only] if only else sorted(await self.redis.smembers(_names(guild)))
+            for name in names:
+                if not skill_format.NAME_RE.fullmatch(name):
+                    continue
+                try:
+                    doc = await self._doc(guild, name)
+                except (ValueError, RecursionError):
+                    continue
+                except ResponseError as exc:
+                    if not str(exc).startswith("WRONGTYPE"):
+                        raise
+                    continue
+                if not sound(doc, name):
                     continue
                 history[name] = {"deleted": bool(doc.get("deleted")), "versions": doc["versions"]}
                 if doc.get("deleted"):
@@ -335,6 +398,7 @@ class SkillStore:
                 archive.writestr(f"{name}/SKILL.md", skill_format.render_skill_md(
                     name, current["description"], current["body"]))
                 for path, text in (current.get("files") or {}).items():
-                    archive.writestr(f"{name}/{path}", text)
+                    if not skill_format.safe_path_problem(path):
+                        archive.writestr(f"{name}/{path}", text)
             archive.writestr("history.json", json.dumps(history, indent=2))
         return buf.getvalue()

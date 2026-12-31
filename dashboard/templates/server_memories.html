@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: memories{% endblock %}
+{% block content %}
+{% set tab = "memories" %}
+{% set lead = "What people asked the bot to remember about them here. Opening someone's memories is recorded in the audit log." %}
+{% include "partials/server_header.html" %}
+{% if notice %}<div class="notice notice-{{ notice[1] }}" role="status">{{ notice[0] }}</div>{% endif %}
+{% if not_shown %}
+<p class="empty">{{ not_shown }}</p>
+{% elif people %}
+<ul class="items card">
+  {% for person in people %}
+  <li>
+    <span class="server-who">
+      <a href="/servers/{{ server.id }}/memories/{{ person.id }}">{{ person.name or person.id }}</a>
+      {% if person.name %}<span class="muted mono">{{ person.id }}</span>{% endif %}
+    </span>
+    <span class="muted">{% if person.count is none %}cannot be read{% else %}{{ person.count }} memor{{ "y" if person.count == 1 else "ies" }}{% endif %}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">No one here has saved memories.</p>
+{% endif %}
+{% if more %}<p class="muted">Not shown: {{ more }} more.</p>{% endif %}
+{% if cut %}<p class="muted">The search stopped early, so there may be more people than are counted here.</p>{% endif %}
+{% endblock %}

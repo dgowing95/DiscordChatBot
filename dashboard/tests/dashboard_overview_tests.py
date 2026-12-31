@@ -284,3 +284,24 @@ def test_polling_does_not_keep_a_session_alive(client, settings, clock):
     reply = client.get("/overview/live", headers={"HX-Request": "true"})
     assert reply.status_code == 401
     assert reply.headers["hx-redirect"].startswith("/login")
+
+
+@pytest.mark.parametrize("fields, words", [
+    ({"action": "skills.delete", "target": "weekly-chart"}, "deleted skill weekly-chart"),
+    ({"action": "skills.restore", "target": "weekly-chart"}, "restored skill weekly-chart"),
+    ({"action": "skills.revert", "target": "weekly-chart", "detail": "back to version 1"},
+     "reverted skill weekly-chart (back to version 1)"),
+    ({"action": "skills.delete", "target": "weekly-chart", "new": "unknown"},
+     "deleted skill weekly-chart; it is not known whether it was done"),
+    ({"action": "memories.read", "target": "223456789012345678"},
+     "looked at the memories of user 223456789012345678"),
+    ({"action": "memories.delete", "target": "223456789012345678", "detail": "1 memory"},
+     "deleted one memory of user 223456789012345678"),
+    ({"action": "memories.delete_all", "target": "223456789012345678", "detail": "3 memories"},
+     "deleted all memories of user 223456789012345678 (3 memories)"),
+    ({"action": "memories.delete_all", "target": "223456789012345678", "new": "unknown"},
+     "deleted all memories of user 223456789012345678; it is not known whether it was done"),
+])
+def test_the_words_for_skills_and_memories(client, fake_redis, clock, fields, words):
+    put_audit(fake_redis, clock, **fields)
+    assert words + "<" in page(client)

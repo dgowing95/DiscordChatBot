@@ -11,7 +11,9 @@
 <nav class="filters" aria-label="This server">
   {% for label, href, current in (("Settings", "/servers/" ~ server.id, tab == "settings"),
                                   ("Personality and chat", "/servers/" ~ server.id ~ "/chat", tab == "chat"),
-                                  ("Schedules and rules", "/servers/" ~ server.id ~ "/schedules", tab == "schedules")) %}
+                                  ("Schedules and rules", "/servers/" ~ server.id ~ "/schedules", tab == "schedules"),
+                                  ("Skills", "/servers/" ~ server.id ~ "/skills", tab == "skills"),
+                                  ("Memories", "/servers/" ~ server.id ~ "/memories", tab == "memories")) %}
   <a href="{{ href }}"{% if current %} aria-current="page" class="filter-current"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>

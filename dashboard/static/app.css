@@ -463,3 +463,11 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 .running-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
 .running-server { font-weight: 600; }
 .running-facts { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+
+/* --- a server's Skills and Memories tabs -------------------------------------- */
+.skill-text { max-height: 30rem; overflow: auto; margin: 0 0 0.75rem; padding: 0.6rem 0.8rem; border: 1px solid var(--border); border-radius: 5px; background: var(--field); white-space: pre-wrap; font: 0.85rem/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.memory-text { flex: 1 1 16rem; min-width: 0; white-space: pre-wrap; }
+.card + .confirm { margin-top: 0.75rem; }
+.skill-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
+.skill-actions form { margin: 0; }
+.history-facts { display: flex; flex: 1 1 16rem; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; }

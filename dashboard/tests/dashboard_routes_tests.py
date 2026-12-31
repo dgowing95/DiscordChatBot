@@ -172,6 +172,17 @@ ASKS = {
     ("POST", "/servers/{guild_id}/settings/{name}/global"): ("settings.write", SERVER_ID),
     ("GET", "/servers/{guild_id}/chat"): ("chat.read", SERVER_ID),
     ("POST", "/servers/{guild_id}/chat/{name}"): ("chat.write", SERVER_ID),
+    ("GET", "/servers/{guild_id}/skills"): ("skills.read", SERVER_ID),
+    ("GET", "/servers/{guild_id}/skills-export"): ("skills.export", SERVER_ID),
+    ("GET", "/servers/{guild_id}/skills/{name}"): ("skills.read", SERVER_ID),
+    ("GET", "/servers/{guild_id}/skills/{name}/export"): ("skills.export", SERVER_ID),
+    ("POST", "/servers/{guild_id}/skills/{name}/delete"): ("skills.write", SERVER_ID),
+    ("POST", "/servers/{guild_id}/skills/{name}/restore"): ("skills.write", SERVER_ID),
+    ("POST", "/servers/{guild_id}/skills/{name}/revert"): ("skills.write", SERVER_ID),
+    ("GET", "/servers/{guild_id}/memories"): ("memories.read", SERVER_ID),
+    ("GET", "/servers/{guild_id}/memories/{user_id}"): ("memories.read", SERVER_ID),
+    ("POST", "/servers/{guild_id}/memories/{user_id}/delete"): ("memories.write", SERVER_ID),
+    ("POST", "/servers/{guild_id}/memories/{user_id}/delete-all"): ("memories.write", SERVER_ID),
     ("GET", "/requests"): ("requests.read", None),
     ("POST", "/requests/{guild_id}/{feature}/approve"): ("requests.write", SERVER_ID),
     ("POST", "/requests/{guild_id}/{feature}/refuse"): ("requests.write", SERVER_ID),
@@ -194,5 +205,6 @@ def test_the_servers_and_requests_routes_ask_for_the_right_thing(web, client, mo
         asked.clear()
         url = path.replace("{guild_id}", SERVER_ID).replace("{name}", "system").replace("{feature}", "skills")
         url = url.replace("{ident}", "0" * 10).replace("{verb}", "pause")
+        url = url.replace("{user_id}", USER_ID)
         assert client.request(method, url).status_code == 403
         assert asked == [expected], f"{method} {path}"

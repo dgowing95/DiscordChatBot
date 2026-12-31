@@ -149,7 +149,16 @@ async def store_memory(wrapper: RunContextWrapper[dict], data: str) -> str:
     try:
         logger.info(f"Storing data for user {user_id} in guild {guild_id}: {data}")
         user_memory = UserMemory(user_id, guild_id)
-        await user_memory.append(data)
+        try:
+            await user_memory.append(data)
+        except Exception:
+            if user_memory.answer_lost:
+                # Redis may have it: the reply's one store stays used up.
+                return ("The connection dropped while storing, so it may have been stored. "
+                        "Do not try again.")
+            # Nothing was stored, so a second try is not a duplicate.
+            wrapper.context["redis_save_tool_calls"] -= 1
+            raise
         await add_emoji_to_message(wrapper.context.get("original_message"), "💾")
         await card.notice(wrapper.context.get("channel"), tool_cards.memory_card(
             data, f"<@{user_id}>" if user_id else ""))
