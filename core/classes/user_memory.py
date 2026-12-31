@@ -15,10 +15,14 @@ import random
 
 from redis.exceptions import WatchError
 
-from classes.redis_client import text_client
+from classes.redis_client import lost_answer, text_client
 
 RETRIES = 25
 _KEEP, _DELETE = object(), object()
+
+
+class MemoryBusy(RuntimeError):
+    """Something else kept writing."""
 
 
 def parse(value):
@@ -46,9 +50,9 @@ class UserMemory:
         self.guild_id = guild_id
         self.key = f"guild:{self.guild_id}:user:{self.user_id}"
         self._redis = redis
-        # A write that failed was tried again. A connection dropped after the
-        # write applied looks the same, so "nothing to do" may mean "done".
-        self.retried = False
+        # The connection failed under a write, which may have been applied:
+        # "nothing to do" on the next try may then mean "done".
+        self.answer_lost = False
 
     @property
     def redis(self):
@@ -74,14 +78,14 @@ class UserMemory:
                         pipe.set(self.key, new)
                     try:
                         await pipe.execute()
-                    except WatchError:
-                        self.retried = True
+                    except WatchError as exc:
+                        self.answer_lost = self.answer_lost or lost_answer(exc)
                         raise
                     return result
                 except WatchError:
                     pass
             await asyncio.sleep(random.random() * 0.01)
-        raise RuntimeError("Memories are busy right now, please try again")
+        raise MemoryBusy("Memories are busy right now, please try again")
 
     async def append(self, new_data):
         def build(value):

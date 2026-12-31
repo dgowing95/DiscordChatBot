@@ -29,3 +29,18 @@ def test_a_store_that_failed_can_be_tried_again(monkeypatch):
     failed, stored, again = asyncio.run(go())
     assert "busy" in failed and stored == "Data stored successfully." and "skipped" in again
     assert append.await_count == 2
+
+
+def test_a_store_that_may_have_been_applied_is_not_tried_again(monkeypatch):
+    async def lost(self, data):
+        self.answer_lost = True
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(UserMemory, "append", lost)
+    context = {"redis_save_tool_calls": 0, "user_id": 1, "guild_id": 2}
+
+    async def go():
+        return [await call(context) for _ in range(2)]
+
+    first, second = asyncio.run(go())
+    assert "may have been stored" in first and "skipped" in second

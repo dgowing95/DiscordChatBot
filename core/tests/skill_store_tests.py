@@ -5,7 +5,7 @@ import json
 import zipfile
 
 import pytest
-from redis.exceptions import WatchError
+from redis.exceptions import ResponseError, WatchError
 
 from classes import skill_curator, skill_format
 from classes import skill_store as ss
@@ -361,4 +361,21 @@ def test_a_record_with_a_number_of_hundreds_of_digits_is_not_exported(store):
         store.redis.data["dcb:skills:v1:1:skill:weekly-chart"] = json.dumps(doc)
         with zipfile.ZipFile(io.BytesIO(await store.export(1))) as archive:
             assert archive.namelist() == ["history.json"]
+    run(go())
+
+
+def test_export_leaves_out_a_record_of_the_wrong_redis_type(store, monkeypatch):
+    async def go():
+        await save(store)
+        await save(store, name="other-skill")
+        get = store.redis.get
+
+        async def typed(key):
+            if key.endswith("other-skill"):
+                raise ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
+            return await get(key)
+
+        monkeypatch.setattr(store.redis, "get", typed)
+        with zipfile.ZipFile(io.BytesIO(await store.export(1))) as archive:
+            assert set(archive.namelist()) == {"weekly-chart/SKILL.md", "history.json"}
     run(go())

@@ -28,6 +28,7 @@ environment only: it is needed before anything stored in Redis can be read.
 import os
 
 import redis.asyncio as redis
+from redis.exceptions import ConnectionError, TimeoutError
 
 _text_client = None
 _binary_client = None
@@ -63,6 +64,15 @@ def binary_client():
     if _binary_client is None:
         _binary_client = redis.Redis(host=_host(), port=6379, db=0, **_auth())
     return _binary_client
+
+
+def lost_answer(exc: BaseException) -> bool:
+    """Whether a WatchError from EXEC means the connection failed, so the
+    write may have been applied. A watched key that changed means it was not:
+    redis-py raises that one `from None`, and a failed connection's from
+    inside the handling of the connection's error."""
+    cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return isinstance(cause, (ConnectionError, TimeoutError, OSError))
 
 
 def reset_clients() -> None:

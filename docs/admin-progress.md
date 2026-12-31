@@ -463,6 +463,8 @@ Differences from the plan:
   number, `true`, `null` or a list holding an object makes a change fail and is left as it is; an
   object or a string reads as its keys or characters, and a new memory writes those back as a
   list. The dashboard shows none of these and changes none.
+- **A delete whose answer was lost** (a dropped connection, not a plain race) is said as "may
+  have been done" and audited with `unknown`. A store that stays busy says so and audits nothing.
 - **`/skills export` leaves out** a record, a name or a file path the store would not have
   written, where it used to fail or put it in the zip.
 - **Skills cannot be edited**, only deleted, restored and reverted, as the plan lists.

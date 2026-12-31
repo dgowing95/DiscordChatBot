@@ -260,7 +260,8 @@ class FakeRedis:
 
     async def sscan_iter(self, name, match=None, count=None):
         for member in list(self._get(name, set) or ()):
-            yield member
+            if match is None or fnmatch.fnmatchcase(member, match):
+                yield member
 
     async def sismember(self, name, value):
         return int(_text(value) in (self._get(name, set) or ()))
@@ -438,7 +439,7 @@ class FakePipeline:
             for name, version in self.watched.items():
                 self.client._get(name)
                 if self.client.versions.get(name, 0) != version:
-                    raise WatchError("Watched variable changed.")
+                    raise WatchError("Watched variable changed.") from None
             results = []
             for method, args, kwargs in self.queue:
                 try:

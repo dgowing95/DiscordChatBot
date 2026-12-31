@@ -61,23 +61,29 @@ def _store() -> ss.SkillStore:
     return ss.SkillStore(redis_store.redis(), clock=redis_store.now)
 
 
-async def _size(name_key: str) -> int | None:
-    try:
-        return await redis_store.redis().strlen(name_key)
-    except ResponseError:
-        return None
+async def _size(keys: list) -> int:
+    """The bytes of these records together, in one round trip. A key that is
+    not text counts nothing: the export leaves it out."""
+    async with redis_store.redis().pipeline(transaction=False) as pipe:
+        for each in keys:
+            pipe.strlen(each)
+        sizes = await pipe.execute(raise_on_error=False)
+    return sum(size for size in sizes if isinstance(size, int))
 
 
 async def record(guild: int, name: str) -> dict | None:
     """One skill's whole record, or None: unknown, too large or not the shape
     the store writes."""
-    key = ss._key(guild, name)
-    size = await _size(key)
-    if not size or size > RECORD_MAX:
+    async for _, raw in redis_store.capped_values([ss._key(guild, name)], RECORD_MAX):
+        return _record(raw, name)
+
+
+def _record(raw, name: str) -> dict | None:
+    if raw is redis_store.UNREADABLE or raw is None:
         return None
     try:
-        doc = json.loads(await redis_store.redis().get(key) or "null")
-    except (ResponseError, ValueError, RecursionError):
+        doc = json.loads(raw)
+    except (ValueError, RecursionError):
         return None
     return doc if ss.sound(doc, name) else None
 
@@ -117,8 +123,9 @@ async def listing(guild: int) -> tuple[list, int, int] | None:
         return None
     shown, more, broken = names
     rows = []
-    for name in shown:
-        doc = await record(guild, name)
+    keys = {ss._key(guild, name): name for name in shown}
+    async for key, raw in redis_store.capped_values(list(keys), RECORD_MAX):
+        doc = _record(raw, keys[key])
         if doc is None:
             broken += 1
         else:
@@ -166,12 +173,12 @@ async def _change(request: Request, guild: int, name: str, action: str, run, don
     store = _store()
     try:
         values = await run(store)
-    except ss.BusyError:
-        return "busy"
     except ss.SkillError as exc:
-        if store.retried:     # it may be our own write that the retry found
+        if store.answer_lost:     # it may be our own write that the retry found
             await audit.record(request, action, target=name, new="unknown", guild=guild)
             return "unsure"
+        if isinstance(exc, ss.BusyError):
+            return "busy"
         return "full" if isinstance(exc, ss.QuotaError) else "conflict"
     except Exception as exc:
         # It may have been written before the failure: say so in the log.
@@ -226,10 +233,7 @@ async def export(guild: int, name: str | None = None) -> bytes | str:
             return "There are too many skills for one download. Export them one at a time."
     else:
         wanted = [name]
-    size = 0
-    for each in wanted:
-        size += await _size(ss._key(guild, each)) or 0
-    if size > EXPORT_MAX:
+    if wanted and await _size([ss._key(guild, each) for each in wanted]) > EXPORT_MAX:
         return ("This skill is too large to download here." if name else
                 "These skills are too large for one download. Export them one at a time.")
     try:

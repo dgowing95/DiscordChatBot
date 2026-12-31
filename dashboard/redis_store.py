@@ -47,6 +47,56 @@ def key(part: str) -> str:
     return admin_protocol.key(instance(), part)
 
 
+BATCH_KEYS = 50
+BATCH_BYTES = 8_000_000     # read at once; one larger value goes alone
+UNREADABLE = object()
+
+
+async def capped_values(keys: list, cap: int):
+    """(key, value) for many string keys, in few round trips and little memory:
+    the sizes of BATCH_KEYS keys at once, then their values in groups of at
+    most BATCH_BYTES. A value is the text, None for no key, or UNREADABLE for
+    one over `cap` bytes, of another type or not UTF-8. Not in the keys' order.
+    The caller must not keep the values."""
+    for start in range(0, len(keys), BATCH_KEYS):
+        batch = keys[start:start + BATCH_KEYS]
+        async with redis().pipeline(transaction=False) as pipe:
+            for each in batch:
+                pipe.strlen(each)
+            sizes = await pipe.execute(raise_on_error=False)
+        group, total = [], 0
+        for each, size in zip(batch, sizes):
+            if not isinstance(size, int) or size > cap:
+                yield each, UNREADABLE
+                continue
+            if group and total + size > BATCH_BYTES:
+                async for pair in _values(group):
+                    yield pair
+                group, total = [], 0
+            group.append(each)
+            total += size
+        if group:
+            async for pair in _values(group):
+                yield pair
+
+
+async def _values(keys: list):
+    try:
+        async with redis().pipeline(transaction=False) as pipe:
+            for each in keys:
+                pipe.get(each)
+            values = await pipe.execute(raise_on_error=False)
+    except UnicodeDecodeError:      # one of them: read each alone to find it
+        values = []
+        for each in keys:
+            try:
+                values.append(await redis().get(each))
+            except (ResponseError, UnicodeDecodeError):
+                values.append(UNREADABLE)
+    for each, value in zip(keys, values):
+        yield each, UNREADABLE if isinstance(value, ResponseError) else value
+
+
 async def get_json(redis_key: str) -> dict | None:
     """One stored JSON object, or None. What is in Redis is never trusted: a
     key of another type reads as no object."""

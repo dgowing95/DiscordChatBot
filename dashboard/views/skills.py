@@ -123,7 +123,9 @@ async def skill(guild_id: str, name: str, request: Request, version: str = "", n
     found = None
     if not not_shown:
         doc = await skills_store.record(guild, name)
-        found = doc and skills_store.shown_skill(doc, _number(version) if version else None)
+        wanted = _number(version) if version else None
+        if not (version and wanted is None):     # not a number: no such version
+            found = doc and skills_store.shown_skill(doc, wanted)
         if not found:
             not_shown = "There is no such skill or version, or what is stored cannot be read."
     if found:

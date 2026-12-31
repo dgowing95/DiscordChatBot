@@ -27,10 +27,10 @@ import random
 import time
 import zipfile
 
-from redis.exceptions import WatchError
+from redis.exceptions import ResponseError, WatchError
 
 from classes import skill_format
-from classes.redis_client import text_client
+from classes.redis_client import lost_answer, text_client
 
 logger = logging.getLogger(__name__)
 
@@ -139,9 +139,9 @@ class SkillStore:
     def __init__(self, redis=None, clock=time.time):
         self.redis = redis or text_client()
         self.clock = clock
-        # A write that failed was tried again. A connection dropped after the
-        # write applied looks the same, so a refusal may then mean "done".
-        self.retried = False
+        # The connection failed under a write, which may have been applied: a
+        # refusal on the next try may then mean "done".
+        self.answer_lost = False
 
     # -- reading ---------------------------------------------------------
 
@@ -226,8 +226,8 @@ class SkillStore:
                         pipe.sadd(_live(guild), name)
                     try:
                         await pipe.execute()
-                    except WatchError:
-                        self.retried = True
+                    except WatchError as exc:
+                        self.answer_lost = self.answer_lost or lost_answer(exc)
                         raise
                     return result
                 except WatchError:
@@ -384,6 +384,10 @@ class SkillStore:
                 try:
                     doc = await self._doc(guild, name)
                 except (ValueError, RecursionError):
+                    continue
+                except ResponseError as exc:
+                    if not str(exc).startswith("WRONGTYPE"):
+                        raise
                     continue
                 if not sound(doc, name):
                     continue

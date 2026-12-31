@@ -14,6 +14,8 @@ from redis.exceptions import WatchError
 from classes import admin_protocol
 from classes.user_memory import UserMemory
 
+from dashboard import memory_store, redis_store
+
 GUILD = "222222222222222222"
 OTHER = "333333333333333333"
 USER = "555555555555555555"
@@ -129,8 +131,33 @@ def test_delete_all_only_what_the_page_showed(client, redis):
     assert "All their memories are deleted" in client.get(BASE + "?notice=cleared").text
 
 
-def test_the_delete_and_the_bots_save_do_not_undo_each_other(redis):
+def test_the_delete_and_the_bots_save_do_not_undo_each_other(redis, monkeypatch):
     remember(redis, "first", SECRET)
+    real = redis.pipeline
+
+    def pipeline(transaction=True):
+        """Gives the other change a turn after each read and before each write."""
+        pipe = real(transaction)
+        watch, execute = pipe.watch, pipe.execute
+
+        async def slow_watch(*keys):
+            await watch(*keys)
+            fetch = redis.get
+
+            async def get(name):
+                value = await fetch(name)
+                await asyncio.sleep(0)
+                return value
+            monkeypatch.setattr(redis, "get", get)
+
+        async def slow_execute(*args, **kwargs):
+            await asyncio.sleep(0)
+            return await execute(*args, **kwargs)
+
+        pipe.watch, pipe.execute = slow_watch, slow_execute
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
 
     async def both():
         memory = UserMemory(USER, GUILD, redis=redis)
@@ -188,6 +215,14 @@ def test_a_person_id_that_is_not_one(client, redis):
     assert client.get(BASE + "/12%3A34567").status_code == 404
 
 
+def connection_lost():
+    """As redis-py raises it: from inside the handling of the connection's error."""
+    try:
+        raise RedisConnectionError("reset by peer")
+    except RedisConnectionError:
+        raise WatchError("A ConnectionError occurred while watching one or more keys")
+
+
 def drop_after_apply(redis, monkeypatch):
     """A connection that drops once EXEC has applied: redis-py's WatchError."""
     real = redis.pipeline
@@ -199,7 +234,7 @@ def drop_after_apply(redis, monkeypatch):
         async def lost(*args, **kwargs):
             await execute(*args, **kwargs)
             monkeypatch.setattr(redis, "pipeline", real)
-            raise WatchError("connection lost")
+            connection_lost()
 
         pipe.execute = lost
         return pipe
@@ -226,3 +261,126 @@ def test_a_key_that_is_not_text_is_not_an_error_page(client, redis, monkeypatch)
     monkeypatch.setattr(redis, "scan_iter", scan)
     reply = client.get(BASE)
     assert reply.status_code == 200 and "cannot be read" in reply.text
+
+
+@pytest.mark.parametrize("path, data", [("delete", {"memory": sha(SECRET)}), ("delete-all", {})])
+def test_a_plain_race_is_not_recorded_as_unknown(client, redis, monkeypatch, path, data):
+    remember(redis, SECRET)
+    data = data or {"drawn": sha(stored(redis))}
+    real = redis.pipeline
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        execute = pipe.execute
+
+        async def raced(*args, **kwargs):
+            monkeypatch.setattr(redis, "pipeline", real)
+            await redis.set(f"guild:{GUILD}:user:{USER}", json.dumps(["another"]))
+            return await execute(*args, **kwargs)     # the real "key changed"
+
+        pipe.execute = raced
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    reply = client.post(f"{PERSON}/{path}", data=data)
+    assert reply.headers["location"].endswith("notice=gone" if path == "delete" else "notice=conflict")
+    assert audit_log(redis) == [] and json.loads(stored(redis)) == ["another"]
+
+
+@pytest.mark.parametrize("path, data", [("delete", {"memory": sha(SECRET)}), ("delete-all", {})])
+def test_a_store_that_stays_busy_says_so_and_records_nothing(client, redis, monkeypatch, path, data):
+    remember(redis, SECRET)
+    data = data or {"drawn": sha(stored(redis))}
+    real = redis.pipeline
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+
+        async def busy(*args, **kwargs):
+            raise WatchError("Watched variable changed.") from None
+
+        pipe.execute = busy
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    reply = client.post(f"{PERSON}/{path}", data=data)
+    assert reply.headers["location"] == PERSON + "?notice=busy"
+    assert audit_log(redis) == [] and json.loads(stored(redis)) == [SECRET]
+
+
+@pytest.mark.parametrize("path, action", [("delete", "memories.delete"), ("delete-all", "memories.delete_all")])
+def test_a_delete_that_fails_outright_is_an_error_recorded_as_unknown(client, redis, monkeypatch,
+                                                                      path, action):
+    remember(redis, SECRET)
+    data = {"memory": sha(SECRET), "drawn": sha(stored(redis))}
+    real = redis.pipeline
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+
+        async def down(*args, **kwargs):
+            raise RedisConnectionError("down")
+
+        pipe.watch = down
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    assert client.post(f"{PERSON}/{path}", data=data).status_code == 500
+    assert [(e["action"], e["new"]) for e in audit_log(redis)] == [(action, "unknown")]
+
+
+def test_a_value_just_over_the_size_limit_is_left_alone(client, redis):
+    raw = json.dumps(["x" * (memory_store.VALUE_MAX - 3)])
+    assert len(raw) == memory_store.VALUE_MAX + 1
+    run(redis.set(f"guild:{GUILD}:user:{USER}", raw))
+    assert "cannot be read" in client.get(BASE).text
+    assert "too large" in client.get(PERSON).text
+    for action, data in (("delete", {"memory": sha("x")}), ("delete-all", {"drawn": sha(raw)})):
+        assert client.post(f"{PERSON}/{action}", data=data).status_code == 303
+    assert stored(redis) == raw and [e["action"] for e in audit_log(redis)] == ["memories.read"]
+
+
+def test_the_list_takes_few_round_trips(client, redis, monkeypatch):
+    for index in range(120):
+        remember(redis, "one", user=str(600000000000000000 + index))
+    trips = count_trips(redis, monkeypatch)
+    assert client.get(BASE).text.count("1 memory") == 120
+    assert trips == {"pipeline": 6, "alone": 0}     # sizes and values, per 50
+    trips.update(pipeline=0)
+    monkeypatch.setattr(redis_store, "BATCH_BYTES", 70)     # 10 values of 7 bytes
+    client.get(BASE)
+    assert trips == {"pipeline": 3 + 12, "alone": 0}
+
+
+def count_trips(redis, monkeypatch):
+    """Pipelines run, and STRLENs or memory GETs sent one by one."""
+    trips = {"pipeline": 0, "alone": 0}
+    real, get, strlen, piped = redis.pipeline, redis.get, redis.strlen, []
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        execute = pipe.execute
+
+        async def counted(*args, **kwargs):
+            trips["pipeline"] += 1
+            piped.append(True)
+            try:
+                return await execute(*args, **kwargs)
+            finally:
+                piped.pop()
+
+        pipe.execute = counted
+        return pipe
+
+    def alone(method):
+        async def counted(name):
+            if not piped and name.startswith(("guild:", "dcb:skills:")):
+                trips["alone"] += 1
+            return await method(name)
+        return counted
+
+    # A queued command looks the method up when it is queued.
+    monkeypatch.setattr(redis, "get", alone(get))
+    monkeypatch.setattr(redis, "strlen", alone(strlen))
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    return trips

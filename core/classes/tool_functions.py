@@ -152,6 +152,10 @@ async def store_memory(wrapper: RunContextWrapper[dict], data: str) -> str:
         try:
             await user_memory.append(data)
         except Exception:
+            if user_memory.answer_lost:
+                # Redis may have it: the reply's one store stays used up.
+                return ("The connection dropped while storing, so it may have been stored. "
+                        "Do not try again.")
             # Nothing was stored, so a second try is not a duplicate.
             wrapper.context["redis_save_tool_calls"] -= 1
             raise

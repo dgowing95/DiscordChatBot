@@ -9,6 +9,7 @@ import json
 import zipfile
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import WatchError
 
 from classes import skill_curator
@@ -271,11 +272,16 @@ def test_a_change_whose_answer_was_lost_is_recorded_as_unknown(client, store, re
     def pipeline(transaction=True):
         pipe = real(transaction)
         execute = pipe.execute
+        if not transaction:
+            return pipe
 
         async def lost(*args, **kwargs):
             await execute(*args, **kwargs)
             monkeypatch.setattr(redis, "pipeline", real)
-            raise WatchError("connection lost")
+            try:       # as redis-py raises it
+                raise RedisConnectionError("reset by peer")
+            except RedisConnectionError:
+                raise WatchError("A ConnectionError occurred while watching one or more keys")
 
         pipe.execute = lost
         return pipe
@@ -325,3 +331,94 @@ def test_an_export_past_the_limit_is_refused(client, store, monkeypatch):
 
 def test_published_numbers_of_hundreds_of_digits_read_as_none():
     assert published.number(10 ** 400) is None and published.number(3.5) == 3
+
+
+@pytest.mark.parametrize("action, data", [("delete", {"version": "2"}), ("restore", {"version": "2"}),
+                                          ("revert", {"version": "2", "to": "1"})])
+def test_a_skill_race_is_a_conflict_and_not_unknown(client, store, redis, monkeypatch, action, data):
+    save(store)
+    save(store, "second steps")
+    if action == "restore":
+        run(store.delete(int(GUILD), NAME, 7))
+    real = redis.pipeline
+    key = f"dcb:skills:v1:{GUILD}:skill:{NAME}"
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        execute = pipe.execute
+        if not transaction:
+            return pipe
+
+        async def raced(*args, **kwargs):
+            monkeypatch.setattr(redis, "pipeline", real)
+            doc = json.loads(await redis.get(key))
+            doc["versions"].append({**doc["versions"][-1], "v": 3})
+            doc["deleted"] = False
+            await redis.set(key, json.dumps(doc))
+            return await execute(*args, **kwargs)     # the real "key changed"
+
+        pipe.execute = raced
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    assert "changed since the page was drawn" in post(client, action, "conflict", **data)
+    assert audit_log(redis) == []
+
+
+@pytest.mark.parametrize("lost, notice, entries", [(False, "busy", []), (True, "unsure", ["unknown"])])
+def test_a_skill_store_that_stays_busy(client, store, redis, monkeypatch, lost, notice, entries):
+    save(store)
+    real = redis.pipeline
+    first = [lost]
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        if not transaction:
+            return pipe
+
+        async def busy(*args, **kwargs):
+            if first[0]:
+                first[0] = False
+                try:
+                    raise RedisConnectionError("reset by peer")
+                except RedisConnectionError:
+                    raise WatchError("A ConnectionError occurred while watching one or more keys")
+            raise WatchError("Watched variable changed.") from None
+
+        pipe.execute = busy
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    post(client, "delete", notice, version="1")
+    assert [e["new"] for e in audit_log(redis)] == entries
+
+
+@pytest.mark.parametrize("version", ["abc", "-1", "1.5", "9" * 40])
+def test_a_version_that_is_not_a_number_shows_no_skill(client, store, version):
+    save(store)
+    page = client.get(SKILL, params={"version": version}).text
+    assert "There is no such skill or version" in page and "first steps" not in page
+
+
+def test_the_skill_list_and_export_take_few_round_trips(client, store, redis, monkeypatch):
+    for index in range(60):
+        save(store, name=f"skill-{index:02}")
+    real, executed = redis.pipeline, []
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        execute = pipe.execute
+
+        async def counted(*args, **kwargs):
+            executed.append([method.__name__ for method, _, _ in pipe.queue])
+            return await execute(*args, **kwargs)
+
+        pipe.execute = counted
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    assert client.get(BASE).text.count("saved</span>") == 60
+    assert [len(commands) for commands in executed] == [50, 50, 10, 10]
+    executed.clear()
+    assert client.get(BASE + "-export").status_code == 200
+    assert [len(commands) for commands in executed] == [60]

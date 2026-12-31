@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from fastapi import Request
 from redis.exceptions import ResponseError
 
-from classes.user_memory import UserMemory, digest, parse
+from classes.user_memory import MemoryBusy, UserMemory, digest, parse
 
 from dashboard import audit, redis_store
 from dashboard.skills_store import clean
@@ -53,15 +53,21 @@ async def read(guild: int, user_id: str) -> Person:
     try:
         if await redis_store.redis().strlen(memory.key) > VALUE_MAX:
             return Person()
-        raw = await memory.raw()
-        if raw is None:
-            return Person(None, [])
+        return _person(await memory.raw())
+    except (ResponseError, ValueError):
+        return Person()
+
+
+def _person(raw: str | None) -> Person:
+    if raw is None:
+        return Person(None, [])
+    try:
         # The bot would read an object or a string as its keys or characters:
         # not memories to show, or to rewrite from here.
         if not isinstance(json.loads(raw), list):
             return Person()
         return Person(raw, parse(raw))
-    except (ResponseError, ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, RecursionError):
         return Person()
 
 
@@ -82,12 +88,14 @@ async def people(guild: int) -> tuple[list, int, bool] | None:
     except UnicodeDecodeError:     # a key that is not text
         return None
     ordered = sorted(found, key=int)
-    listed = []
-    for user_id in ordered[:PEOPLE_MAX]:
-        person = await read(guild, user_id)
+    keys = {_memory(guild, user_id).key: user_id for user_id in ordered[:PEOPLE_MAX]}
+    counts = {}
+    async for key, raw in redis_store.capped_values(list(keys), VALUE_MAX):
+        person = Person() if raw is redis_store.UNREADABLE else _person(raw)
         # "[]" is left when the last memory is removed.
         if person.memories != []:
-            listed.append((user_id, len(person.memories) if person.readable else None))
+            counts[keys[key]] = len(person.memories) if person.readable else None
+    listed = [(user_id, counts[user_id]) for user_id in ordered if user_id in counts]
     return listed, max(0, len(ordered) - PEOPLE_MAX), cut
 
 
@@ -104,18 +112,24 @@ def drawn(person: Person) -> str:
     return digest(person.raw) if person.raw is not None else ""
 
 
-async def _unsure(request: Request, guild: int, user_id: str, action: str) -> str:
-    await audit.record(request, action, target=user_id, new="unknown", guild=guild)
-    return "unsure"
-
-
-async def _change(request: Request, guild: int, user_id: str, action: str, run):
+async def _apply(request: Request, guild: int, user_id: str, action: str, memory: UserMemory,
+                 run, refused: str) -> tuple:
+    """(what `run` returned, "") when it changed something, else (None, the
+    outcome). `refused` is the outcome of nothing to do."""
+    result = None
     try:
-        return await run()
+        result = await run()
+        outcome = "" if result else refused
+    except MemoryBusy:          # nothing of this try was written
+        outcome = "busy"
     except Exception:
         # It may have been written before the failure: say so in the log.
         await audit.record(request, action, target=user_id, new="unknown", guild=guild)
         raise
+    if outcome and memory.answer_lost:     # it may be our own write
+        await audit.record(request, action, target=user_id, new="unknown", guild=guild)
+        outcome = "unsure"
+    return result, outcome
 
 
 async def delete_one(request: Request, guild: int, user_id: str, wanted: str) -> str:
@@ -124,8 +138,10 @@ async def delete_one(request: Request, guild: int, user_id: str, wanted: str) ->
     if text is None:
         return "gone"
     memory = _memory(guild, user_id)
-    if not await _change(request, guild, user_id, "memories.delete", lambda: memory.remove(text)):
-        return await _unsure(request, guild, user_id, "memories.delete") if memory.retried else "gone"
+    _, outcome = await _apply(request, guild, user_id, "memories.delete", memory,
+                              lambda: memory.remove(text), "gone")
+    if outcome:
+        return outcome
     await audit.record(request, "memories.delete", target=user_id, guild=guild, detail="1 memory")
     return "deleted"
 
@@ -134,10 +150,10 @@ async def delete_all(request: Request, guild: int, user_id: str, shown: str) -> 
     if not (await read(guild, user_id)).readable:
         return "conflict"
     memory = _memory(guild, user_id)
-    count = await _change(request, guild, user_id, "memories.delete_all", lambda: memory.clear_if(shown))
-    if count is None:
-        return (await _unsure(request, guild, user_id, "memories.delete_all") if memory.retried
-                else "conflict")
+    count, outcome = await _apply(request, guild, user_id, "memories.delete_all", memory,
+                                  lambda: memory.clear_if(shown), "conflict")
+    if outcome:
+        return outcome
     await audit.record(request, "memories.delete_all", target=user_id, guild=guild,
                        detail=f"{count} {'memory' if count == 1 else 'memories'}")
     return "cleared"

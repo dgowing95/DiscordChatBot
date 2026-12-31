@@ -37,6 +37,7 @@ OUTCOMES = {
     "gone": ("That memory was already gone or had changed, so nothing was deleted.", "warn"),
     "unsure": ("The connection to Redis may have dropped, so it may have been deleted. Look at the list.",
                "warn"),
+    "busy": ("Memories are busy right now, so nothing was deleted. Try again.", "warn"),
     "conflict": ("Their memories changed since the page was drawn, so nothing was deleted. Look again.",
                  "warn"),
 }
