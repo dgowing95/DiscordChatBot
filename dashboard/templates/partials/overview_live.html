@@ -118,6 +118,8 @@
       </li>
       {% endfor %}
     </ul>
+    {% elif changes is none %}
+    <p class="empty">The record of changes could not be read.</p>
     {% else %}
     <p class="empty">Nothing has been changed yet.</p>
     {% endif %}

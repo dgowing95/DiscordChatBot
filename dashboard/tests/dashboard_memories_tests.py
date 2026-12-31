@@ -105,6 +105,8 @@ def test_delete_one_takes_that_memory_and_no_other(client, redis):
     entry = audit_log(redis)[-1]
     assert (entry["action"], entry["target"], entry["detail"]) == ("memories.delete", USER, "1 memory")
     assert SECRET not in json.dumps(audit_log(redis))
+    page = client.get("/audit?action=memories").text
+    assert "deleted one memory of user" in page and SECRET not in page
 
 
 def test_a_memory_already_gone_deletes_nothing(client, redis):

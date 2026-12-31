@@ -27,7 +27,7 @@
 </form>
 
 {% if unread %}
-<div class="notice notice-error"><p>The audit log cannot be read: its key in Redis is of the wrong type.</p></div>
+<div class="notice notice-error"><p>The audit log cannot be read: its key in Redis is of the wrong type or holds something that is not text.</p></div>
 {% elif rows %}
 <ul class="items card">
   {% for row in rows %}
@@ -69,7 +69,7 @@
 <h2>Refused sign-ins</h2>
 <p class="muted">Accounts that signed in with Discord but are not in the list of admins. The filters do not apply to these.</p>
 {% if refused.unread %}
-<div class="notice notice-error"><p>The refused sign-ins cannot be read: their key in Redis is of the wrong type.</p></div>
+<div class="notice notice-error"><p>The refused sign-ins cannot be read: their key in Redis is of the wrong type or holds something that is not text.</p></div>
 {% elif refused.rows %}
 <div class="table-wrap">
   <table class="table">

@@ -38,7 +38,8 @@ TEXT_SHOWN = 500
 WHO_MAX = 100
 _MARGIN = timedelta(days=1)
 
-_CURSOR_RE = re.compile(r"[0-9]{1,15}-[0-9]{1,10}")
+_CURSOR_RE = re.compile(r"([0-9]{1,20})-([0-9]{1,20})")
+_ID_PART_MAX = 2 ** 64 - 1
 _ACTION_RE = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 _GUILD_RE = re.compile(r"[1-9][0-9]{16,19}")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -46,7 +47,7 @@ _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # Suggestions for the Action box, which takes any action: a part before a dot
 # ("settings") matches all of its actions.
 ACTIONS = ("sign-in", "sign-out", "settings", "chat.save", "blocked", "requests",
-           "brain.cancel", "workflow.cancel")
+           "brain.cancel", "workflow.cancel", "schedule", "workspace.reset", "skills", "memories")
 
 
 def _day(text: str) -> date | None:
@@ -109,6 +110,16 @@ class _Filters:
         return True
 
 
+def _is_position(text: str) -> bool:
+    """Whether Redis takes `text` as an entry to read on from: two 64-bit
+    numbers, and not 0-0, before which there is nothing to ask for."""
+    match = _CURSOR_RE.fullmatch(text)
+    if match is None:
+        return False
+    parts = [int(part) for part in match.groups()]
+    return any(parts) and max(parts) <= _ID_PART_MAX
+
+
 def _may_see(user: User, entry: dict) -> bool:
     """An entry about one server asks `can` about that server."""
     guild = entry.get("guild")
@@ -121,7 +132,7 @@ def _ms(day: date) -> int:
 
 async def _scan(user: User, filters: _Filters, before: str) -> dict | None:
     """{"entries", "next" (the cursor to go on from, or ""), "gave_up"}, or
-    None when the log's key is of another type."""
+    None when the log cannot be read (another type of key, or not text)."""
     key = redis_store.key(admin_protocol.AUDIT)
     newest, oldest = "+", "-"
     if filters.since:
@@ -148,7 +159,7 @@ async def _scan(user: User, filters: _Filters, before: str) -> dict | None:
         newest = f"({last}"
     if not ended and last:
         rest = await redis_store.get_entries(key, f"({last}", oldest, 1)
-        ended = not rest
+        ended = rest is not None and not rest
     return {"entries": found, "next": "" if ended else last,
             "gave_up": not ended and len(found) < SHOWN}
 
@@ -198,7 +209,7 @@ async def audit_log(request: Request, user: User = Depends(require("audit.read")
     if filters.server and not auth.can(user, "audit.read", filters.server):
         raise HTTPException(403)
     before = params.get("before", "")
-    if before and not _CURSOR_RE.fullmatch(before):
+    if before and not _is_position(before):
         filters.problems.append("That position in the log was not understood, so this is the newest.")
         before = ""
     servers = await published.servers()

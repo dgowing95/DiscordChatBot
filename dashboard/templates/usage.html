@@ -14,7 +14,7 @@
 
 <h2>By server</h2>
 {% if list_unread %}
-<div class="notice notice-error"><p>The list of servers with usage cannot be read: its key in Redis is of the wrong type.</p></div>
+<div class="notice notice-error"><p>The list of servers with usage cannot be read: its key in Redis is of the wrong type or holds something that is not text.</p></div>
 {% elif rows %}
 <div class="table-wrap">
   <table class="table">

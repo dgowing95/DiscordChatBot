@@ -116,7 +116,13 @@ class UsageCounters:
         newest: dict = {}
         async with self.redis.pipeline(transaction=True) as pipe:
             await pipe.watch(self._marker)      # never re-sent by the client
-            if await pipe.get(self._marker) == batch_id:
+            try:
+                written = await pipe.get(self._marker) == batch_id
+            except Exception as exc:   # redis-py's ResponseError; no import, to stay pure
+                if not str(exc).startswith("WRONGTYPE"):
+                    raise
+                written = False   # not a marker of ours: the SET below replaces it
+            if written:
                 return                          # written, only the answer was lost
             pipe.multi()
             pipe.set(self._marker, batch_id, ex=_MARKER_SECONDS)
@@ -143,6 +149,10 @@ class UsageCounters:
                 await self.flush()
                 failing = False
             except Exception as e:
+                # A cancel that lands while a watched pipeline is cleaning up
+                # comes out as redis-py's own error: it must still end the loop.
+                if asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError from e
                 if not failing:
                     logger.warning(f"Usage: could not write the counters, trying again: {e}")
                 failing = True

@@ -392,6 +392,10 @@ class Curator:
                     total += await self.store.count_live(guild)
                 except Exception as e:
                     logger.warning(f"Skills: could not count guild {guild}'s skills: {e}")
+            # A cancel inside a watched pipeline can come out as an ordinary
+            # error, which was caught on the way: it must still end the loop.
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
         metrics.set_skills_live(total)
 
     async def run_forever(self, guild_ids) -> None:

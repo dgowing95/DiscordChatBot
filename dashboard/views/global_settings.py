@@ -126,14 +126,15 @@ async def _names(user: User, ids: set) -> dict:
     names = {user.id: user.name}
     missing = ids - set(names)
     if missing:
-        client = redis_store.redis()
-        for user_id, text in (await client.hgetall(redis_store.key(admin_protocol.USERS))).items():
+        stored = await redis_store.get_hash(redis_store.key(admin_protocol.USERS)) or {}
+        for user_id, text in stored.items():
             entry = admin_protocol.load(text)
             if user_id in missing and entry and entry.get("name"):
                 names[user_id] = str(entry["name"])
         missing -= set(names)
         if missing:
-            entries = await client.xrevrange(redis_store.key(admin_protocol.AUDIT), count=500)
+            entries = await redis_store.get_entries(redis_store.key(admin_protocol.AUDIT),
+                                                    "+", "-", 500) or []
             for _, fields in entries:
                 if fields.get("by") in missing and fields.get("name"):
                     names.setdefault(fields["by"], fields["name"])

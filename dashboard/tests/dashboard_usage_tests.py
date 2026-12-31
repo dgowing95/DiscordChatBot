@@ -208,3 +208,27 @@ def test_each_server_is_asked_about_by_its_id(client, fake_redis, clock, monkeyp
     asked.clear()
     assert client.get(f"/usage/{OTHER}").status_code == 403
     assert asked == [("usage.read", OTHER)]
+
+
+def test_a_day_that_is_not_text_is_left_out_and_the_rest_shown(client, fake_redis, clock, monkeypatch):
+    seed(fake_redis, clock, usage.ALL, messages=7)
+    seed(fake_redis, clock, GUILD, messages=7)
+    bad = usage.day_key(GUILD, day(clock, 1))
+    real = fake_redis.hgetall
+
+    async def hgetall(name):
+        if name == bad:
+            b"\xff".decode()
+        return await real(name)
+
+    monkeypatch.setattr(fake_redis, "hgetall", hgetall)
+    reply = client.get("/usage")
+    assert reply.status_code == 200 and GUILD in reply.text and "could not be read" in reply.text
+
+
+def test_a_marker_of_another_type_does_not_stop_the_counts(fake_redis):
+    counters = usage.UsageCounters(fake_redis)
+    run(fake_redis.rpush(counters._marker, "x"))
+    counters.add(GUILD, {"messages": 1})
+    run(counters.flush())
+    assert run(fake_redis.hgetall(usage.day_key(GUILD, usage.date_of(counters.clock()))))["messages"] == "1"

@@ -158,7 +158,14 @@ class Bot(discord.Client):
         for task in tasks:
             task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # Bounded: no loop may keep the workspaces from being saved.
+            done, running = await asyncio.wait(tasks, timeout=TASK_STOP_SECONDS)
+            for task in done:
+                if not task.cancelled():
+                    task.exception()   # retrieved, as gather did
+            for task in running:
+                logger.error(f"Shutdown: {task.get_coro().__qualname__} did not stop within "
+                             f"{TASK_STOP_SECONDS:g}s; going on without it")
         if getattr(self, "admin_runs", None) is not None:
             await self.admin_runs.clear()
         if getattr(self, "admin_workspaces", None) is not None:
@@ -349,6 +356,9 @@ async def cancel_workflow(args: dict, by: str) -> str:
 # "started": under the command's own limit, which would cancel the reset.
 RESET_ANSWER_SECONDS = 5.0
 RESET_SHUTDOWN_SECONDS = 10.0
+# The longest shutdown waits for its cancelled loops. It comes out of the 30 s
+# the pod's grace period has beyond the workspace saves (templates/core.yaml).
+TASK_STOP_SECONDS = 10.0
 _resets: set = set()   # the running ones, so none is garbage-collected
 
 _RESET = {
@@ -1097,6 +1107,10 @@ async def _process_messages():
         # which is gone again before the next one.
         with runtime_settings.use_guild(_item_guild_id(message)):
             await _process_item(message)
+        # A cancel inside a watched pipeline can come out as an ordinary error,
+        # which was caught on the way: the worker must still stop.
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
 
 
 def _item_guild_id(item):
@@ -1186,6 +1200,10 @@ async def schedule_forever():
             set_message_queue_size(message_queue.qsize())
         except Exception:
             logger.exception("Schedule poll failed")
+        # A cancel inside a watched pipeline can come out as an ordinary error,
+        # which was caught on the way: it must still end the loop.
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
         await asyncio.sleep(15)
 
 

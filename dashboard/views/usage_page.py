@@ -83,11 +83,15 @@ def _cells(numbers: dict) -> list:
 
 async def _read(servers: list, dates: list) -> tuple:
     """(server -> one dict of numbers per date, keys that could not be read)."""
-    async with redis_store.redis().pipeline(transaction=False) as pipe:
-        for server in servers:
-            for day in dates:
-                pipe.hgetall(usage.day_key(server, day))
-        replies = await pipe.execute(raise_on_error=False)
+    keys = [usage.day_key(server, day) for server in servers for day in dates]
+    try:
+        async with redis_store.redis().pipeline(transaction=False) as pipe:
+            for name in keys:
+                pipe.hgetall(name)
+            replies = await pipe.execute(raise_on_error=False)
+    except UnicodeDecodeError:
+        # One value that is not text fails them all: read them one by one.
+        replies = [await redis_store.get_hash(name) for name in keys]
     unread = sum(1 for reply in replies if not isinstance(reply, dict))
     size = len(dates)
     return ({server: [_numbers(reply) if isinstance(reply, dict) else {}

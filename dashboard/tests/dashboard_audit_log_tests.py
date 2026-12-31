@@ -5,8 +5,11 @@ import re
 from datetime import datetime, timezone
 from html import unescape
 
+import pytest
+
 from classes import admin_protocol
 
+from dashboard import auth
 from dashboard.views import audit_log
 
 GUILD = "111111111111111111"
@@ -45,11 +48,11 @@ def test_newest_first_with_what_the_overview_says(client, fake_redis, clock):
                         json.dumps({"name": "Test server"})))
     add(fake_redis, clock)
     add(fake_redis, clock, "settings.save", target="BRAIN_MAX_TURNS", old="100", new="60", guild=GUILD)
-    add(fake_redis, clock, "memories.read", target="user:1", detail="from a later phase")
+    add(fake_redis, clock, "made.up", target="thing:1", detail="from a later phase")
     page = client.get("/audit").text
     rows = shown(page)
     assert [what for _, what in rows] == [
-        "memories.read user:1",
+        "made.up thing:1",
         "changed Model turns per call from 100 to 60 in Test server",
         "signed in"]
     assert "203.0.113.7" in page and "Old value" in page and "from a later phase" in page
@@ -173,3 +176,68 @@ def test_no_route_changes_the_log(web, client):
 
 def test_signed_out_sees_nothing(anon):
     assert anon.get("/audit").status_code == 303
+
+
+@pytest.mark.parametrize("cursor", ["0-0", "18446744073709551616-1", "1-18446744073709551616", "x-1"])
+def test_a_position_redis_would_refuse_starts_from_the_newest(client, fake_redis, clock, cursor):
+    add(fake_redis, clock)
+    reply = client.get(f"/audit?before={cursor}")
+    assert reply.status_code == 200 and "position in the log was not understood" in reply.text
+    assert len(shown(reply.text)) == 1
+
+
+def test_any_position_redis_takes_is_read_on_from(client, fake_redis, clock):
+    add(fake_redis, clock)
+    page = client.get("/audit?before=18000000000000000000-18446744073709551615").text
+    assert "not understood" not in page and len(shown(page)) == 1
+
+
+def test_an_entry_about_a_server_one_may_not_see_is_left_out(client, fake_redis, clock, monkeypatch):
+    add(fake_redis, clock, name="everywhere")
+    add(fake_redis, clock, "chat.save", name="hidden", target="temperature", guild=GUILD)
+    add(fake_redis, clock, "chat.save", name="seen", target="temperature", guild="222222222222222222")
+    real = auth.can
+    monkeypatch.setattr(auth, "can",
+                        lambda user, action, guild_id=None: guild_id != GUILD and real(user, action, guild_id))
+    assert [who for who, _ in shown(client.get("/audit").text)] == ["seen", "everywhere"]
+
+
+@pytest.mark.parametrize("prefix,action,fields,words", [
+    ("schedule", "schedule.pause", {"target": "a1", "detail": "rule"}, "paused a rule (a1)"),
+    ("workspace.reset", "workspace.reset", {"new": "now"}, "reset the workspace"),
+    ("brain.cancel", "brain.cancel", {"new": "stopped"}, "stopped a brain call"),
+    ("workflow.cancel", "workflow.cancel", {"new": "stopped"}, "stopped a workflow"),
+    ("skills", "skills.delete", {"target": "charts"}, "deleted skill charts"),
+    ("memories", "memories.delete", {"target": "1", "detail": "1 memory"}, "deleted one memory of user 1"),
+])
+def test_each_later_action_reads_in_words_and_filters_by_its_suggestion(client, fake_redis, clock,
+                                                                        prefix, action, fields, words):
+    assert prefix in audit_log.ACTIONS
+    add(fake_redis, clock)
+    add(fake_redis, clock, action, **fields)
+    assert [what for _, what in shown(client.get(f"/audit?action={prefix}").text)] == [words]
+
+
+@pytest.mark.parametrize("path,key,method,words", [
+    ("/audit", KEY, "xrevrange", "The audit log cannot be read"),
+    ("/audit", REFUSED, "lrange", "The refused sign-ins cannot be read"),
+    ("/", KEY, "xrevrange", "The record of changes could not be read"),
+])
+def test_text_that_is_not_utf8_is_said_and_never_an_error_page(client, fake_redis, monkeypatch,
+                                                              path, key, method, words):
+    real = getattr(fake_redis, method)
+
+    async def undecodable(name, *args, **kwargs):
+        if name == key:
+            b"\xff".decode()
+        return await real(name, *args, **kwargs)
+
+    monkeypatch.setattr(fake_redis, method, undecodable)
+    reply = client.get(path)
+    assert reply.status_code == 200 and words in reply.text
+
+
+def test_the_overview_says_when_the_record_cannot_be_read(client, fake_redis):
+    run(fake_redis.set(KEY, "not a stream"))
+    page = client.get("/").text
+    assert "record of changes could not be read" in page and "Nothing has been changed yet" not in page

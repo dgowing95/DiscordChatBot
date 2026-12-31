@@ -744,3 +744,17 @@ def test_a_long_block_list_is_cut_on_the_page_and_stored_whole(client, started):
     token = re.search(r'name="confirm_unblock" value="([^"]+)"', page).group(1)
     assert confirm(client, page, confirm_unblock=token).status_code == 200
     assert values(started)[BLOCKED] == ids
+
+
+def test_a_record_of_changes_that_is_not_text_is_not_an_error_page(client, redis, monkeypatch):
+    put(redis, "global", BRAIN_TIMEOUT="60")
+    put(redis, "origin", BRAIN_TIMEOUT=json.dumps({"source": "dashboard", "by": "999999999999999999",
+                                                   "at": "2026-01-01T00:00:00+00:00"}))
+    asked = []
+
+    async def undecodable(name, *args, **kwargs):
+        asked.append(name)
+        b"\xff".decode()
+
+    monkeypatch.setattr(redis, "xrevrange", undecodable)
+    assert client.get("/settings").status_code == 200 and asked

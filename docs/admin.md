@@ -131,7 +131,7 @@ queue, and how busy the brain and the LLM server are. Below that, what needs you
 been going, with a link to Running work.
 
 **Upcoming schedules** lists the next five runs, without those that wait because schedules are
-switched off (see "Schedules" below).
+switched off (see "Schedules").
 
 The last few changes made in the dashboard are listed at the bottom, with a link to the Audit log.
 
@@ -201,8 +201,7 @@ Every server the bot is in, with its member count, how many settings it has of i
 - A feature the chart did not install (voice calls, pictures) shows as Off and cannot be changed.
 - A feature switch applies in the bot within seconds (voice: from the next call). Its slash
   commands can take about a minute to appear or go in Discord.
-- A server with schedules and rules switched off keeps them. A schedule that falls due waits, and
-  runs once they are on again.
+- A server with schedules and rules switched off keeps them (see "Schedules" for what waits).
 
 **Personality and chat** holds what the server's own slash commands change. Nothing is posted in
 Discord when you save. An empty box goes back to the bot's default.
@@ -220,14 +219,7 @@ Discord when you save. An empty box goes back to the bot's default.
 If someone else changed a field while you had the page open, your save is refused. For a server
 the bot has left, no chat values are shown and none can be saved.
 
-### Schedules
-
-**Schedules** lists the next runs in every server, the soonest first, up to 100 and then how many
-more there are. Times are in each schedule's own timezone. **Waiting** means schedules are switched
-off for that server or for the whole bot: a schedule that comes due then waits, and runs once when
-they are switched back on. A schedule also waits while the bot is in a voice call in its server,
-which this page does not show. Rules have no set time, so they are only on each server's page. The
-Overview shows the next five that are not waiting.
+### A server's Schedules and rules
 
 A server's **Schedules and rules** tab lists its schedules, follow-ups and rules: state, when they
 run, the next run, the last result, who created them and who last edited them. Threads show as
@@ -245,9 +237,45 @@ their id.
   channel, resuming from here does not help: it is suspended again at its next run.
 - A run that had already started may still finish after a pause or a delete.
 
-### Skills
+### A server's Workflows
 
-A server's **Skills** tab lists how the bot has solved recurring jobs there, with how often each was
+The server's big jobs: those **running** now, and the newest 50 **recent** ones. Each shows its
+title, state, who asked, when it started, how many of its steps have run, its turns, tokens and
+cost (when the provider reports one). Steps and cost are as of the last finished step.
+
+Only workflows from the time the dashboard was switched on are in the recent list, and one is kept
+for 30 days. **Not running** means it never said how it ended, and it is not running now.
+
+**Cancel** on a running one does the same as on Running work (above), with the same messages.
+
+### A server's Workspace
+
+The workspace is where the bot runs code and keeps files for the server. The tab shows whether it
+is running, how many calls are using it, when it was last saved, and how big the save is against
+the limit (`brain.workspace.snapshotMaxBytes`). A workspace left running from before a restart
+reads as **Stopped**, with a line saying its container is kept.
+
+**Reset the workspace** deletes every file in it, including what was kept in `shared/`. **It cannot
+be brought back.** Type the server's name exactly (its id if no name is known), then press
+**Yes, delete every file**. It does what `/workspace reset` does, but posts nothing in Discord.
+
+| Message | What it means, and what to do |
+|---|---|
+| The workspace was reset | Done. The next task starts empty |
+| The workspace is in use, so it resets as soon as it is free | Nothing to do. The tab says **Reset waiting** |
+| The reset has started and is still running | Nothing to do. It finishes by itself |
+| The bot is not in this server | Nothing was reset |
+| That is not what was asked for | The name or id was mistyped. Nothing was reset |
+| The server's name changed since the page was drawn | Check the new name and type it |
+| The bot is still starting | Nothing was reset. Press again in a moment |
+| The bot did not answer, so it may have been reset | The reset may have run, or still be running. Look at the tab and check that core is running before pressing again |
+| The bot could not reset it | Look at core's log, then press again |
+| The bot is not reporting, so nothing was sent | See "The bot is not reporting" below |
+| The answer could not be read, so it may have been reset | Look at the tab before pressing again |
+
+### A server's Skills
+
+The **Skills** tab lists how the bot has solved recurring jobs there, with how often each was
 used and worked, and how many versions it has. Deleted ones are listed too. Open one for its steps,
 its files and its history; a version number shows that version's text.
 
@@ -262,9 +290,9 @@ its files and its history; a version number shows that version's text.
   them one at a time.
 - If someone changed the skill while you had the page open, nothing is done and the page says so.
 
-### Memories
+### A server's Memories
 
-A server's **Memories** tab lists the people with saved memories there and how many each has, never
+The **Memories** tab lists the people with saved memories there and how many each has, never
 what they say. Memories are personal.
 
 - Opening a person's memories is **recorded in the audit log** every time, before they are shown.
@@ -272,7 +300,7 @@ what they say. Memories are personal.
 - **Delete** removes one memory. **Delete all** removes all of that person's, only if they are
   still what the page showed. Neither can be undone.
 
-Neither tab posts anything in Discord. For a server the bot is not in, both show nothing.
+Neither the Skills nor the Memories tab posts anything in Discord. For a server the bot is not in, both show nothing.
 
 ### Global settings
 
@@ -327,41 +355,13 @@ first, and the Overview says how many are waiting.
 Switching big jobs off for a server also stops a plan that is waiting there from being approved.
 It can still be cancelled.
 
-### A server's Workflows
+### Schedules
 
-The server's big jobs: those **running** now, and the newest 50 **recent** ones. Each shows its
-title, state, who asked, when it started, how many of its steps have run, its turns, tokens and
-cost (when the provider reports one). Steps and cost are as of the last finished step.
-
-Only workflows from the time the dashboard was switched on are in the recent list, and one is kept
-for 30 days. **Not running** means it never said how it ended, and it is not running now.
-
-**Cancel** on a running one does the same as on Running work (above), with the same messages.
-
-### A server's Workspace
-
-The workspace is where the bot runs code and keeps files for the server. The tab shows whether it
-is running, how many calls are using it, when it was last saved, and how big the save is against
-the limit (`brain.workspace.snapshotMaxBytes`). A workspace left running from before a restart
-reads as **Stopped**, with a line saying its container is kept.
-
-**Reset the workspace** deletes every file in it, including what was kept in `shared/`. **It cannot
-be brought back.** Type the server's name exactly (its id if no name is known), then press
-**Yes, delete every file**. It does what `/workspace reset` does, but posts nothing in Discord.
-
-| Message | What it means, and what to do |
-|---|---|
-| The workspace was reset | Done. The next task starts empty |
-| The workspace is in use, so it resets as soon as it is free | Nothing to do. The tab says **Reset waiting** |
-| The reset has started and is still running | Nothing to do. It finishes by itself |
-| The bot is not in this server | Nothing was reset |
-| That is not what was asked for | The name or id was mistyped. Nothing was reset |
-| The server's name changed since the page was drawn | Check the new name and type it |
-| The bot is still starting | Nothing was reset. Press again in a moment |
-| The bot did not answer, so it may have been reset | The reset may have run, or still be running. Look at the tab and check that core is running before pressing again |
-| The bot could not reset it | Look at core's log, then press again |
-| The bot is not reporting, so nothing was sent | See "The bot is not reporting" below |
-| The answer could not be read, so it may have been reset | Look at the tab before pressing again |
+**Schedules** lists the next runs in every server, the soonest first, up to 100 and then how many
+more there are. Times are in each schedule's own timezone. **Waiting** means schedules are switched
+off for that server or for the whole bot: a schedule that comes due then waits, and runs once when
+they are switched back on. A schedule also waits while the bot is in a voice call in its server,
+which this page does not show. Rules have no set time, so they are only on each server's page.
 
 ### Audit log
 

@@ -150,6 +150,8 @@ def test_delete_then_restore(client, store, redis, clock):
     assert [(e["action"], e["target"], e["guild"], e["old"], e["new"]) for e in audit_log(redis)] == [
         ("skills.delete", NAME, GUILD, "version 1", ""), ("skills.restore", NAME, GUILD, "", "version 1")]
     assert "first steps" not in json.dumps(audit_log(redis))
+    page = client.get("/audit?action=skills").text
+    assert f"deleted skill {NAME}" in page and "first steps" not in page
 
 
 def test_revert(client, store, redis, clock):

@@ -320,9 +320,12 @@ def _what(entry: dict) -> str:
     return f"{_cut(action)} {_cut(target)}".strip()
 
 
-async def _changes(servers: dict) -> list:
+async def _changes(servers: dict) -> list | None:
+    """The newest changes in plain words, or None when the record cannot be read."""
     entries = await redis_store.get_entries(redis_store.key(admin_protocol.AUDIT), "+", "-",
-                                            CHANGES_SHOWN) or []
+                                            CHANGES_SHOWN)
+    if entries is None:
+        return None
     changes = []
     for _, entry in entries:
         what = _what(entry)
