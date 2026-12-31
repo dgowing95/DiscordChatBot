@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: a person's memories{% endblock %}
+{% block content %}
+{% set tab = "memories" %}
+{% set lead = "Looking at this page is recorded in the audit log, with your name." %}
+{% include "partials/server_header.html" %}
+<p><a href="/servers/{{ server.id }}/memories">Everyone with memories</a></p>
+{% if notice %}<div class="notice notice-{{ notice[1] }}" role="status">{{ notice[0] }}</div>{% endif %}
+{% set base = "/servers/" ~ server.id ~ "/memories/" ~ person_id %}
+<h2>{{ name or person_id }} {% if name %}<span class="muted mono">{{ person_id }}</span>{% endif %}</h2>
+{% if not_shown %}
+<p class="empty">{{ not_shown }}</p>
+{% elif rows %}
+<p class="muted">Newest first.</p>
+<ul class="items card">
+  {% for digest, text in rows %}
+  <li>
+    <span class="memory-text">{{ text }}</span>
+    <details class="confirm">
+      <summary class="button button-danger">Delete</summary>
+      <div class="confirm-body">
+        <p>Delete this memory? It cannot be undone.</p>
+        <form method="post" action="{{ base }}/delete">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="memory" value="{{ digest }}">
+          <button type="submit" class="button button-danger">Yes, delete</button>
+        </form>
+      </div>
+    </details>
+  </li>
+  {% endfor %}
+</ul>
+{% if more %}<p class="muted">Not shown: {{ more }} more.</p>{% endif %}
+<details class="confirm">
+  <summary class="button button-danger">Delete all</summary>
+  <div class="confirm-body">
+    <p>Delete all {{ count }} memor{{ "y" if count == 1 else "ies" }} of this person in this server? It cannot be undone.</p>
+    <form method="post" action="{{ base }}/delete-all">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="drawn" value="{{ drawn }}">
+      <button type="submit" class="button button-danger">Yes, delete all</button>
+    </form>
+  </div>
+</details>
+{% else %}
+<p class="empty">Nothing is saved for this person.</p>
+{% endif %}
+{% endblock %}

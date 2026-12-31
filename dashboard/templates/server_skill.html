@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: skill {{ name }}{% endblock %}
+{% block content %}
+{% set tab = "skills" %}
+{% set lead = "One saved skill. Nothing is posted in the server when you change it." %}
+{% include "partials/server_header.html" %}
+<p><a href="/servers/{{ server.id }}/skills">All skills</a></p>
+{% if notice %}<div class="notice notice-{{ notice[1] }}" role="status">{{ notice[0] }}</div>{% endif %}
+{% if not_shown %}
+<p class="empty">{{ not_shown }}</p>
+{% else %}
+{% set base = "/servers/" ~ server.id ~ "/skills/" ~ skill.name %}
+<section class="card">
+  <h2 class="card-title">{{ skill.name }}</h2>
+  <p class="server-counts">
+    {% if skill.deleted %}<span class="badge state-over">deleted</span>{% else %}<span class="badge state-done">saved</span>{% endif %}
+    <span>version {{ skill.version }}</span>
+    <span>used {{ skill.uses }} time{{ "" if skill.uses == 1 else "s" }}</span>
+    <span>worked {{ skill.successes }} time{{ "" if skill.successes == 1 else "s" }}</span>
+    <span>last used {{ skill.last_used.ago or "never" }}</span>
+  </p>
+  {% if skill.shown != skill.version %}<div class="notice notice-info">This is version {{ skill.shown }}. <a href="{{ base }}">Show the current one</a></div>{% endif %}
+  <p>{{ skill.description }}</p>
+  <pre class="skill-text">{{ skill.body }}</pre>
+  {% for path, text in skill.files %}
+  <h3 class="mono">{{ path }}</h3>
+  <pre class="skill-text">{{ text }}</pre>
+  {% endfor %}
+  {% if skill.more_files %}<p class="muted">Not shown: {{ skill.more_files }} more files.</p>{% endif %}
+  <p><a class="button" href="{{ base }}/export" download>Export</a></p>
+  {% if skill.deleted %}
+  <form method="post" action="{{ base }}/restore">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="version" value="{{ skill.version }}">
+    <button type="submit" class="button button-primary">Restore</button>
+  </form>
+  {% else %}
+  <details class="confirm">
+    <summary class="button button-danger">Delete</summary>
+    <div class="confirm-body">
+      <p>Delete {{ skill.name }}? The bot stops using it. It can be restored.</p>
+      <form method="post" action="{{ base }}/delete">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="version" value="{{ skill.version }}">
+        <button type="submit" class="button button-danger">Yes, delete</button>
+      </form>
+    </div>
+  </details>
+  {% endif %}
+</section>
+
+<h2>History</h2>
+<ul class="items card">
+  {% for row in skill.history %}
+  <li>
+    <span class="server-who">
+      <a href="{{ base }}?version={{ row.v }}">Version {{ row.v }}</a>
+      {% if row.current %}<span class="badge state-active">current</span>{% endif %}
+      {% if row.note %}<span>{{ row.note }}</span>{% endif %}
+    </span>
+    <span class="server-counts muted">
+      <span title="{{ row.at.full }}">{{ row.at.ago }}</span>
+      {% if row.who %}<span>{{ row.who }}</span>{% endif %}
+      <span>{{ row.source }}</span>
+    </span>
+    {% if not row.current and not skill.deleted %}
+    <details class="confirm">
+      <summary class="button button-danger">Revert to this</summary>
+      <div class="confirm-body">
+        <p>Go back to version {{ row.v }}? It is saved as a new version, so nothing is lost until the oldest versions are dropped.</p>
+        <form method="post" action="{{ base }}/revert">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="version" value="{{ skill.version }}">
+          <input type="hidden" name="to" value="{{ row.v }}">
+          <button type="submit" class="button button-danger">Yes, revert</button>
+        </form>
+      </div>
+    </details>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% if skill.more_versions %}<p class="muted">Not shown: {{ skill.more_versions }} more.</p>{% endif %}
+{% endif %}
+{% endblock %}

@@ -117,6 +117,9 @@ class FakeRedis:
     async def get(self, name):
         return self._get(name, str)
 
+    async def strlen(self, name):
+        return len((self._get(name, str) or "").encode("utf-8", "surrogatepass"))
+
     async def mget(self, keys, *args):
         names = ([keys] if isinstance(keys, str) else list(keys)) + list(args)
         return [value if isinstance(value := self._get(name), str) else None for name in names]
@@ -251,6 +254,13 @@ class FakeRedis:
 
     async def smembers(self, name):
         return set(self._get(name, set) or ())
+
+    async def scard(self, name):
+        return len(self._get(name, set) or ())
+
+    async def sscan_iter(self, name, match=None, count=None):
+        for member in list(self._get(name, set) or ()):
+            yield member
 
     async def sismember(self, name, value):
         return int(_text(value) in (self._get(name, set) or ()))

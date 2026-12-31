@@ -231,6 +231,7 @@ _CANCEL_WORDS = {
 
 
 _SCHEDULE_WORDS = {"schedule.pause": "paused", "schedule.resume": "resumed", "schedule.delete": "deleted"}
+_SKILL_WORDS = {"skills.delete": "deleted", "skills.restore": "restored", "skills.revert": "reverted"}
 
 
 def _what(entry: dict) -> str:
@@ -270,6 +271,17 @@ def _what(entry: dict) -> str:
         return f"imported {label}: {change}"
     if action == "settings.note":
         return f"{'changed' if new else 'removed'} the note on {label}"
+    if action in _SKILL_WORDS:
+        how = f" ({_cut(entry['detail'])})" if entry.get("detail") else ""
+        unsure = "; it is not known whether it was done" if new == "unknown" else ""
+        return f"{_SKILL_WORDS[action]} skill {_cut(target)}{how}{unsure}"
+    if action == "memories.read":
+        return f"looked at the memories of user {user}"
+    if action in ("memories.delete", "memories.delete_all"):
+        what = "one memory" if action == "memories.delete" else "all memories"
+        unsure = "; it is not known whether it was done" if new == "unknown" else ""
+        count = f" ({_cut(entry['detail'])})" if action == "memories.delete_all" and entry.get("detail") else ""
+        return f"deleted {what} of user {user}{count}{unsure}"
     if action == "settings.override":
         return f"gave a server its own {label}: {change}"
     if action == "settings.use_global":

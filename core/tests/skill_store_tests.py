@@ -7,6 +7,7 @@ import zipfile
 import pytest
 from redis.exceptions import WatchError
 
+from classes import skill_curator, skill_format
 from classes import skill_store as ss
 from classes.skill_store import SkillError, SkillStore
 
@@ -276,4 +277,77 @@ def test_export_zip(store):
         assert "name: weekly-chart" in archive.read("weekly-chart/SKILL.md").decode()
         history = json.loads(archive.read("history.json"))
         assert history["gone-one"]["deleted"] and len(history["weekly-chart"]["versions"]) == 1
+    run(go())
+
+
+# --- what the admin dashboard passes in --------------------------------------
+def _limits(**changes):
+    return {**skill_format.settings({}), **changes}
+
+
+def test_restore_and_revert_act_only_on_the_version_the_caller_saw(store):
+    async def go():
+        await save(store, body="first")
+        await save(store, body="second")
+        with pytest.raises(ss.VersionError):
+            await store.revert(1, "weekly-chart", 1, ss.ADMIN_ACTOR, expect_version=1)
+        await store.delete(1, "weekly-chart", 7)
+        with pytest.raises(ss.VersionError):
+            await store.restore(1, "weekly-chart", ss.ADMIN_ACTOR, expect_version=1)
+        await store.restore(1, "weekly-chart", ss.ADMIN_ACTOR, expect_version=2)
+        assert await store.revert(1, "weekly-chart", 1, ss.ADMIN_ACTOR, expect_version=2,
+                                  by="by an admin") == 3
+        newest = (await store.history(1, "weekly-chart"))[0]
+        assert newest["author_id"] == 0 and newest["note"] == "back to v1, by an admin"
+    run(go())
+
+
+def test_restore_and_revert_take_the_limits_they_are_given(store, monkeypatch):
+    monkeypatch.setenv("SKILLS_MAX_PER_GUILD", "100")
+    monkeypatch.setenv("SKILLS_MAX_VERSIONS", "2")
+
+    async def go():
+        await save(store, body="first")
+        await save(store, body="second")
+        await store.revert(1, "weekly-chart", 1, 0, settings=_limits(max_versions=10))
+        assert (await store.get(1, "weekly-chart"))["versions"] == 3
+        await store.delete(1, "weekly-chart", 0)
+        await save(store, name="other-skill")
+        with pytest.raises(ss.QuotaError):
+            await store.restore(1, "weekly-chart", 0, settings=_limits(max_per_guild=1))
+        assert await store.get(1, "weekly-chart") is None
+    run(go())
+
+
+@pytest.mark.parametrize("change", ["restore", "revert"])
+def test_a_change_by_an_admin_keeps_the_tidy_up_away(store, change):
+    async def go():
+        await save(store, body="first")
+        await save(store, body="second")
+        now = store.clock()
+        assert not skill_curator.protected(await store.list(1), now, 60)
+        if change == "restore":
+            await store.delete(1, "weekly-chart", ss.ADMIN_ACTOR)
+            await store.restore(1, "weekly-chart", ss.ADMIN_ACTOR)
+        else:
+            await store.revert(1, "weekly-chart", 1, ss.ADMIN_ACTOR, by="by an admin")
+        assert skill_curator.protected(await store.list(1), store.clock(), 60) == {"weekly-chart"}
+    run(go())
+
+
+def test_export_of_one_skill_and_nothing_the_store_would_not_write(store):
+    async def go():
+        await save(store)
+        await save(store, name="other-skill")
+        doc = json.loads(store.redis.data["dcb:skills:v1:1:skill:other-skill"])
+        doc["versions"][-1]["files"] = {"../../evil.py": "x", "scripts/ok.py": "y"}
+        store.redis.data["dcb:skills:v1:1:skill:other-skill"] = json.dumps(doc)
+        store.redis.data["dcb:skills:v1:1:skill:broken-one"] = '{"name": "broken-one"}'
+        store.redis.data["dcb:skills:v1:1:names"] |= {"broken-one", "../escape"}
+        with zipfile.ZipFile(io.BytesIO(await store.export(1))) as archive:
+            assert set(archive.namelist()) == {"weekly-chart/SKILL.md", "other-skill/SKILL.md",
+                                               "other-skill/scripts/ok.py", "history.json"}
+        with zipfile.ZipFile(io.BytesIO(await store.export(1, only="weekly-chart"))) as archive:
+            assert set(archive.namelist()) == {"weekly-chart/SKILL.md", "history.json"}
+            assert list(json.loads(archive.read("history.json"))) == ["weekly-chart"]
     run(go())

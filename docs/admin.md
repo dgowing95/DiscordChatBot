@@ -190,7 +190,7 @@ After a press the page says what happened, and for which server:
 
 Every server the bot is in, with its member count, how many settings it has of its own
 (overrides) and how much work is running there now (a link to Running work). A server marked
-**left** still has something stored, but the bot no longer reports it. Open a server for its two tabs.
+**left** still has something stored, but the bot no longer reports it. Open a server for its tabs.
 
 **Settings** lists the settings a server can have its own value of.
 
@@ -244,6 +244,33 @@ their id.
 - A **suspended** entry says why. If the member who last edited it left, or lost access to the
   channel, resuming from here does not help: it is suspended again at its next run.
 - A run that had already started may still finish after a pause or a delete.
+
+### Skills
+
+A server's **Skills** tab lists how the bot has solved recurring jobs there, with how often each was
+used and worked, and how many versions it has. Deleted ones are listed too. Open one for its steps,
+its files and its history; a version number shows that version's text.
+
+- **Delete** stops the bot using a skill. It can be **restored**. A restore is refused when the
+  server is at its limit of skills.
+- **Revert to this** saves an old version again as the newest.
+- The daily tidy-up leaves a skill you restored or reverted alone for a while, as it does after
+  someone uses `/skills`.
+- In Discord, `/skills history` shows a revert as made "by an admin", never by whom.
+- **Export** downloads one skill, or all of the server's, as the zip `/skills export` gives.
+- If someone changed the skill while you had the page open, nothing is done and the page says so.
+
+### Memories
+
+A server's **Memories** tab lists the people with saved memories there and how many each has, never
+what they say. Memories are personal.
+
+- Opening a person's memories is **recorded in the audit log** every time, before they are shown.
+  If it cannot be recorded, they are not shown.
+- **Delete** removes one memory. **Delete all** removes all of that person's, only if they are
+  still what the page showed. Neither can be undone.
+
+Neither tab posts anything in Discord. For a server the bot is not in, both show nothing.
 
 ### Global settings
 
@@ -315,6 +342,10 @@ Every press of **Cancel** on Running work is in the record, as `brain.cancel` or
 `workflow.cancel`: who pressed it, when, the run's id, server, kind, channel and user, and what it
 came to (`stopped`, `posting`, `finished`, `workflow`, `no answer`, `failed`, `not sent` or
 `unknown`). The request's text is not recorded.
+
+Every look at a person's memories (`memories.read`), every memory deleted (`memories.delete`,
+`memories.delete_all`) and every skill deleted, restored or reverted (`skills.delete`,
+`skills.restore`, `skills.revert`) is in the record too, without any of the text.
 
 A server's own settings, its personality and chat values and the answers to feature requests are
 in the record too. Of a long personality only the first 200 characters of the old and new text

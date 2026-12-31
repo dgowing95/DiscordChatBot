@@ -15,6 +15,8 @@ idna
 Jinja2==3.1.6
 MarkupSafe==3.0.4
 opentelemetry-api
+# core's skill_store counts saves (classes/metrics.py). Core leaves it unpinned.
+prometheus_client==0.26.0
 # pydantic pins pydantic-core exactly, so pydantic_core is deliberately not
 # listed (see core/requirements.txt).
 pydantic

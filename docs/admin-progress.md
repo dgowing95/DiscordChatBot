@@ -16,7 +16,7 @@ Status is one of: not started, in progress, in review, done.
 | 4. Running work and cancel | done | #283 | 2026-12-31 |
 | 5. Schedules and rules | in review | #284 | |
 | 6. Workflows and workspaces | not started | | |
-| 7. Skills and memories | not started | | |
+| 7. Skills and memories | in progress | | |
 | 8. Audit log page and usage | not started | | |
 
 Order: 2 needs 1. 3 needs 2. 4 needs 2. 5 to 8 need 3, in any order.
@@ -448,16 +448,50 @@ Notes for later phases: none yet.
 
 ## Phase 7: Skills and memories
 
-- [ ] A server's Skills tab: list, show, history, delete, restore, revert, export (section 11)
-- [ ] A server's Memories tab: read (written to the audit log), delete one, delete all for a
+- [x] A server's Skills tab: list, show, history, delete, restore, revert, export (section 11)
+- [x] A server's Memories tab: read (written to the audit log), delete one, delete all for a
       person (section 11)
-- [ ] `UserMemory` changes made atomic (section 11)
-- [ ] Nothing is posted in Discord for any of these (section 9)
-- [ ] Tests, `AGENTS.md` and `docs/admin.md` updated
+- [x] `UserMemory` changes made atomic (section 11)
+- [x] Nothing is posted in Discord for any of these (section 9)
+- [x] Tests, `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **`UserMemory` is atomic with the dashboard off too**: it fixes a race between two memory tools
+  of one reply. What is stored is unchanged.
+- **A stored memory value that is not a list** is treated as before by the bot: not JSON, a
+  number, `true`, `null` or a list holding an object makes a change fail and is left as it is; an
+  object or a string reads as its keys or characters, and a new memory writes those back as a
+  list. The dashboard shows none of these and changes none.
+- **`/skills export` leaves out** a record, a name or a file path the store would not have
+  written, where it used to fail or put it in the zip.
+- **Skills cannot be edited**, only deleted, restored and reverted, as the plan lists.
+- **An operator is author `0`** on a reverted version, with "by an admin" in its note, so
+  `/skills history` and the export never name them. A restore and a delete add no version; their
+  `restored_by` / `deleted_by` is `"admin"`.
+- **Restore and revert take the server's limits** from the dashboard's own resolution
+  (`SKILLS_MAX_PER_GUILD`, `SKILLS_MAX_VERSIONS`). With the server's stored settings unreadable
+  they are refused.
+- **A server the bot has not reported being in shows neither tab**, as on "Personality and chat":
+  the keys are not per instance.
+- **Export** is all of a server's skills (as `/skills export` gives) or one skill in the same
+  layout. It is not audited: it changes nothing.
+- **The permission names** `skills.read` / `skills.write` / `skills.export` and `memories.read` /
+  `memories.write` were chosen here.
+- **Caps:** 500 skills and 500 people listed, 500 memories of one person shown, a skill's texts
+  cut at 20 000 characters and a memory at 2000.
+- **`prometheus_client` is in the dashboard's requirements**, with its own version since core does
+  not pin it: `skill_store` imports `metrics` to count saves.
+
+Notes for later phases:
+
+- **New audit actions:** `skills.delete`, `skills.restore`, `skills.revert`, `memories.read`,
+  `memories.delete`, `memories.delete_all`. The target is the skill's name or the person's id; no
+  entry holds any text. Their wording is in `views/overview.py` `_what`.
+- **`views/skills.py` has `redirect` and `names_of`** (a 303 or `HX-Redirect`, and the names core
+  has looked up), which other pages can use.
+- **The export and the store's reads of one record are not tolerant of everything:** the bot's own
+  `/skills list` still fails on a broken record. The dashboard leaves it out.
 
 ## Phase 8: Audit log page and usage
 

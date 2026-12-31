@@ -111,7 +111,7 @@ def render_skill_md(name: str, description: str, body: str) -> str:
     return f"---\nname: {name}\ndescription: {one_line(description, DESCRIPTION_CHARS)}\n---\n\n{str(body).strip()}\n"
 
 
-def _safe_path(path) -> str:
+def safe_path_problem(path) -> str:
     """The problem with a file path inside a skill, or ''."""
     path = str(path or "")
     if not path or path != path.strip():
@@ -150,7 +150,7 @@ def validate(name, description, body, files=None, *, env=None) -> list[str]:
         problems.append(f"files: at most {cfg['max_files']}")
     total = len(body.encode("utf-8")) + len(str(description).encode("utf-8"))
     for path, text in files.items():
-        bad = _safe_path(path)
+        bad = safe_path_problem(path)
         if bad:
             problems.append(f"file {path!r}: {bad}")
         if not isinstance(text, str):

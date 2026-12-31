@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: skills{% endblock %}
+{% block content %}
+{% set tab = "skills" %}
+{% set lead = "How the bot has solved recurring jobs here. Nothing is posted in the server when you change one." %}
+{% include "partials/server_header.html" %}
+{% if not_shown %}
+<p class="empty">{{ not_shown }}</p>
+{% elif skills %}
+<p><a class="button" href="/servers/{{ server.id }}/skills-export" download>Export all</a></p>
+<div class="table-wrap">
+  <table class="table">
+    <thead><tr><th scope="col">Skill</th><th scope="col">State</th><th scope="col" class="num">Used</th><th scope="col" class="num">Worked</th><th scope="col" class="num">Versions</th><th scope="col">Last used</th></tr></thead>
+    <tbody>
+    {% for skill in skills %}
+      <tr>
+        <td><a href="/servers/{{ server.id }}/skills/{{ skill.name }}">{{ skill.name }}</a> <div class="muted">{{ skill.description }}</div></td>
+        <td>{% if skill.deleted %}<span class="badge state-over">deleted</span>{% else %}<span class="badge state-done">saved</span>{% endif %}</td>
+        <td class="num">{{ skill.uses }}</td>
+        <td class="num">{{ skill.successes }}</td>
+        <td class="num">{{ skill.versions }}</td>
+        <td>{% if skill.last_used.ago %}<span title="{{ skill.last_used.full }}">{{ skill.last_used.ago }}</span>{% else %}never{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty">No skill saved yet. The bot saves one when a job is worth repeating.</p>
+{% endif %}
+{% if more %}<p class="muted">Not shown: {{ more }} more.</p>{% endif %}
+{% if broken %}<p class="muted">{{ broken }} stored skill{{ "" if broken == 1 else "s" }} cannot be read and {{ "is" if broken == 1 else "are" }} left out.</p>{% endif %}
+{% endblock %}
