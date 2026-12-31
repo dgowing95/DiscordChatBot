@@ -34,6 +34,8 @@ OUTCOMES = {
     "full": ("Not restored: the server is at its limit of skills. Delete one first.", "warn"),
     "busy": ("Skills are busy right now. Try again.", "warn"),
     "broken": ("Redis refused the change: what is stored for this server's skills is damaged.", "error"),
+    "unsure": ("The connection to Redis may have dropped, so it may have been done. Look at the list.",
+               "warn"),
     "gone": ("There is no such skill that can be changed.", "warn"),
     "unreadable": ("The server's stored settings cannot be read, so its limits are not known. "
                    "Nothing was done.", "error"),
@@ -76,7 +78,7 @@ async def skills(guild_id: str, request: Request,
     not_shown = closed(server)
     listing = None if not_shown else await skills_store.listing(guild)
     if listing is None and not not_shown:
-        not_shown = "The list of skills in Redis holds something else, so it cannot be read."
+        not_shown = "The list of skills in Redis cannot be read."
     rows, more, broken = listing or ([], 0, 0)
     rows = [{**row, "last_used": _when(row["last_used"])} for row in rows]
     return render(request, "server_skills.html", title="Skills", server=server, not_shown=not_shown,

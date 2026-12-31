@@ -54,6 +54,10 @@ class QuotaError(SkillError):
     pass
 
 
+class BusyError(SkillError):
+    """Something else kept writing."""
+
+
 class VersionError(SkillError):
     """The skill is no longer at the version the caller expected."""
 
@@ -83,11 +87,17 @@ def sound(doc, name: str) -> bool:
     def text(value):
         return isinstance(value, str)
 
+    def finite(number):
+        try:
+            return math.isfinite(number)
+        except OverflowError:  # a whole number of hundreds of digits
+            return False
+
     def version(v):
         files = v.get("files") if isinstance(v, dict) else None
         return (isinstance(v, dict) and type(v.get("v")) is int and text(v.get("description"))
                 and text(v.get("body")) and type(v.get("created_at")) in (int, float)
-                and math.isfinite(v["created_at"])
+                and finite(v["created_at"])
                 and (files is None or isinstance(files, dict) and all(map(text, files.values()))))
 
     versions = doc.get("versions") if isinstance(doc, dict) else None
@@ -129,6 +139,9 @@ class SkillStore:
     def __init__(self, redis=None, clock=time.time):
         self.redis = redis or text_client()
         self.clock = clock
+        # A write that failed was tried again. A connection dropped after the
+        # write applied looks the same, so a refusal may then mean "done".
+        self.retried = False
 
     # -- reading ---------------------------------------------------------
 
@@ -211,12 +224,16 @@ class SkillStore:
                         pipe.srem(_live(guild), name)
                     else:
                         pipe.sadd(_live(guild), name)
-                    await pipe.execute()
+                    try:
+                        await pipe.execute()
+                    except WatchError:
+                        self.retried = True
+                        raise
                     return result
                 except WatchError:
                     pass
             await asyncio.sleep(random.random() * 0.01)
-        raise SkillError("Skills are busy right now, please try again")
+        raise BusyError("Skills are busy right now, please try again")
 
     def _append(self, doc, name, version: dict, settings: dict | None = None) -> dict:
         cfg = settings or skill_format.settings()

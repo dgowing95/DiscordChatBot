@@ -33,7 +33,9 @@ BY_ADMIN = "admin"           # deleted_by / restored_by: no operator's id
 NAMES_MAX = 5000            # names looked at
 SKILLS_MAX = 500            # rows listed
 RECORD_MAX = 32_000_000     # bytes of one record; a larger one is not read
-EXPORT_MAX = 64_000_000     # bytes of the records in one export
+# Bytes of the records in one export. The zip and its history are built in
+# memory, several times this at the peak, and the pod has 256Mi.
+EXPORT_MAX = 20_000_000
 TEXT_SHOWN = 20_000
 FILES_SHOWN = 20
 VERSIONS_SHOWN = 100
@@ -91,7 +93,7 @@ async def _names(guild: int) -> tuple[list, int, int] | None:
             found.add(name)
             if len(found) >= NAMES_MAX:
                 break
-    except ResponseError:
+    except (ResponseError, UnicodeDecodeError):
         return None
     valid = sorted(name for name in found if valid_name(name))
     shown, bad = valid[:SKILLS_MAX], len(found) - len(valid)
@@ -161,14 +163,16 @@ async def _change(request: Request, guild: int, name: str, action: str, run, don
     and detail. Returns the outcome's code."""
     if await record(guild, name) is None:
         return "gone"
+    store = _store()
     try:
-        values = await run()
-    except ss.QuotaError:
-        return "full"
-    except ss.VersionError:
-        return "conflict"
+        values = await run(store)
+    except ss.BusyError:
+        return "busy"
     except ss.SkillError as exc:
-        return "busy" if "busy" in str(exc) else "conflict"
+        if store.retried:     # it may be our own write that the retry found
+            await audit.record(request, action, target=name, new="unknown", guild=guild)
+            return "unsure"
+        return "full" if isinstance(exc, ss.QuotaError) else "conflict"
     except Exception as exc:
         # It may have been written before the failure: say so in the log.
         await audit.record(request, action, target=name, new="unknown", guild=guild)
@@ -180,8 +184,8 @@ async def _change(request: Request, guild: int, name: str, action: str, run, don
 
 
 async def delete(request: Request, guild: int, name: str, version: int) -> str:
-    async def run():
-        await _store().delete(guild, name, BY_ADMIN, expect_version=version)
+    async def run(store):
+        await store.delete(guild, name, BY_ADMIN, expect_version=version)
         return {"old": f"version {version}"}
     return await _change(request, guild, name, "skills.delete", run, "deleted")
 
@@ -191,8 +195,8 @@ async def restore(request: Request, guild: int, name: str, version: int) -> str:
     if limits is None:
         return "unreadable"
 
-    async def run():
-        await _store().restore(guild, name, BY_ADMIN, expect_version=version, settings=limits)
+    async def run(store):
+        await store.restore(guild, name, BY_ADMIN, expect_version=version, settings=limits)
         return {"new": f"version {version}"}
     return await _change(request, guild, name, "skills.restore", run, "restored")
 
@@ -203,8 +207,8 @@ async def revert(request: Request, guild: int, name: str, version: int, to: int)
     if limits is None:
         return "unreadable"
 
-    async def run():
-        new = await _store().revert(guild, name, to, ss.ADMIN_ACTOR, expect_version=version,
+    async def run(store):
+        new = await store.revert(guild, name, to, ss.ADMIN_ACTOR, expect_version=version,
                                     settings=limits, by="by an admin")
         return {"old": f"version {version}", "new": f"version {new}", "detail": f"back to version {to}"}
     return await _change(request, guild, name, "skills.revert", run, "reverted")
@@ -226,7 +230,8 @@ async def export(guild: int, name: str | None = None) -> bytes | str:
     for each in wanted:
         size += await _size(ss._key(guild, each)) or 0
     if size > EXPORT_MAX:
-        return "These skills are too large for one download. Export them one at a time."
+        return ("This skill is too large to download here." if name else
+                "These skills are too large for one download. Export them one at a time.")
     try:
         return await _store().export(guild, only=name)
     except (ResponseError, ValueError, RecursionError) as exc:

@@ -9,6 +9,7 @@ import json
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import WatchError
 
 from classes import admin_protocol
 from classes.user_memory import UserMemory
@@ -185,3 +186,43 @@ def test_a_server_the_bot_is_not_in_is_closed(client, redis):
 def test_a_person_id_that_is_not_one(client, redis):
     assert client.get(BASE + "/abc").status_code == 404
     assert client.get(BASE + "/12%3A34567").status_code == 404
+
+
+def drop_after_apply(redis, monkeypatch):
+    """A connection that drops once EXEC has applied: redis-py's WatchError."""
+    real = redis.pipeline
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        execute = pipe.execute
+
+        async def lost(*args, **kwargs):
+            await execute(*args, **kwargs)
+            monkeypatch.setattr(redis, "pipeline", real)
+            raise WatchError("connection lost")
+
+        pipe.execute = lost
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+
+
+@pytest.mark.parametrize("path, action", [("delete", "memories.delete"), ("delete-all", "memories.delete_all")])
+def test_a_delete_whose_answer_was_lost_is_recorded_as_unknown(client, redis, monkeypatch, path, action):
+    remember(redis, SECRET)
+    data = {"memory": sha(SECRET), "drawn": sha(stored(redis))}
+    drop_after_apply(redis, monkeypatch)
+    reply = client.post(f"{PERSON}/{path}", data=data)
+    assert reply.headers["location"] == PERSON + "?notice=unsure"
+    assert [(e["action"], e["new"]) for e in audit_log(redis)] == [(action, "unknown")]
+    assert "may have been deleted" in client.get(reply.headers["location"]).text
+
+
+def test_a_key_that_is_not_text_is_not_an_error_page(client, redis, monkeypatch):
+    async def scan(*args, **kwargs):
+        b"\xff".decode()
+        yield ""
+
+    monkeypatch.setattr(redis, "scan_iter", scan)
+    reply = client.get(BASE)
+    assert reply.status_code == 200 and "cannot be read" in reply.text

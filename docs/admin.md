@@ -257,7 +257,9 @@ its files and its history; a version number shows that version's text.
 - The daily tidy-up leaves a skill you restored or reverted alone for a while, as it does after
   someone uses `/skills`.
 - In Discord, `/skills history` shows a revert as made "by an admin", never by whom.
-- **Export** downloads one skill, or all of the server's, as the zip `/skills export` gives.
+- **Export** downloads one skill, or all of the server's, as the zip `/skills export` gives. One
+  download holds at most about 20 MB of stored skills (history included); above that, export
+  them one at a time.
 - If someone changed the skill while you had the page open, nothing is done and the page says so.
 
 ### Memories

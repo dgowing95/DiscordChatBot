@@ -351,3 +351,14 @@ def test_export_of_one_skill_and_nothing_the_store_would_not_write(store):
             assert set(archive.namelist()) == {"weekly-chart/SKILL.md", "history.json"}
             assert list(json.loads(archive.read("history.json"))) == ["weekly-chart"]
     run(go())
+
+
+def test_a_record_with_a_number_of_hundreds_of_digits_is_not_exported(store):
+    async def go():
+        await save(store)
+        doc = json.loads(store.redis.data["dcb:skills:v1:1:skill:weekly-chart"])
+        doc["versions"][0]["created_at"] = 10 ** 400
+        store.redis.data["dcb:skills:v1:1:skill:weekly-chart"] = json.dumps(doc)
+        with zipfile.ZipFile(io.BytesIO(await store.export(1))) as archive:
+            assert archive.namelist() == ["history.json"]
+    run(go())

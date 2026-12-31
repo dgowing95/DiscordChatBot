@@ -46,6 +46,9 @@ class UserMemory:
         self.guild_id = guild_id
         self.key = f"guild:{self.guild_id}:user:{self.user_id}"
         self._redis = redis
+        # A write that failed was tried again. A connection dropped after the
+        # write applied looks the same, so "nothing to do" may mean "done".
+        self.retried = False
 
     @property
     def redis(self):
@@ -69,7 +72,11 @@ class UserMemory:
                         pipe.delete(self.key)
                     else:
                         pipe.set(self.key, new)
-                    await pipe.execute()
+                    try:
+                        await pipe.execute()
+                    except WatchError:
+                        self.retried = True
+                        raise
                     return result
                 except WatchError:
                     pass

@@ -65,18 +65,22 @@ async def read(guild: int, user_id: str) -> Person:
         return Person()
 
 
-async def people(guild: int) -> tuple[list, int, bool]:
+async def people(guild: int) -> tuple[list, int, bool] | None:
     """([(user id, how many memories or None when unreadable)], how many more
-    there are, whether the search stopped early). No text."""
+    there are, whether the search stopped early). No text. None when the keys
+    cannot be read."""
     prefix = f"guild:{guild}:user:"
     found, cut = set(), False
-    async for key in redis_store.redis().scan_iter(match=prefix + "*", count=1000):
-        user_id = key.removeprefix(prefix)
-        if valid_user(user_id):
-            found.add(user_id)
-            if len(found) >= SCAN_MAX:
-                cut = True
-                break
+    try:
+        async for key in redis_store.redis().scan_iter(match=prefix + "*", count=1000):
+            user_id = key.removeprefix(prefix)
+            if valid_user(user_id):
+                found.add(user_id)
+                if len(found) >= SCAN_MAX:
+                    cut = True
+                    break
+    except UnicodeDecodeError:     # a key that is not text
+        return None
     ordered = sorted(found, key=int)
     listed = []
     for user_id in ordered[:PEOPLE_MAX]:
@@ -100,6 +104,11 @@ def drawn(person: Person) -> str:
     return digest(person.raw) if person.raw is not None else ""
 
 
+async def _unsure(request: Request, guild: int, user_id: str, action: str) -> str:
+    await audit.record(request, action, target=user_id, new="unknown", guild=guild)
+    return "unsure"
+
+
 async def _change(request: Request, guild: int, user_id: str, action: str, run):
     try:
         return await run()
@@ -112,9 +121,11 @@ async def _change(request: Request, guild: int, user_id: str, action: str, run):
 async def delete_one(request: Request, guild: int, user_id: str, wanted: str) -> str:
     person = await read(guild, user_id)
     text = next((m for m in person.memories or [] if digest(m) == wanted), None)
-    if text is None or not await _change(request, guild, user_id, "memories.delete",
-                                         lambda: _memory(guild, user_id).remove(text)):
+    if text is None:
         return "gone"
+    memory = _memory(guild, user_id)
+    if not await _change(request, guild, user_id, "memories.delete", lambda: memory.remove(text)):
+        return await _unsure(request, guild, user_id, "memories.delete") if memory.retried else "gone"
     await audit.record(request, "memories.delete", target=user_id, guild=guild, detail="1 memory")
     return "deleted"
 
@@ -122,10 +133,11 @@ async def delete_one(request: Request, guild: int, user_id: str, wanted: str) ->
 async def delete_all(request: Request, guild: int, user_id: str, shown: str) -> str:
     if not (await read(guild, user_id)).readable:
         return "conflict"
-    count = await _change(request, guild, user_id, "memories.delete_all",
-                          lambda: _memory(guild, user_id).clear_if(shown))
+    memory = _memory(guild, user_id)
+    count = await _change(request, guild, user_id, "memories.delete_all", lambda: memory.clear_if(shown))
     if count is None:
-        return "conflict"
+        return (await _unsure(request, guild, user_id, "memories.delete_all") if memory.retried
+                else "conflict")
     await audit.record(request, "memories.delete_all", target=user_id, guild=guild,
                        detail=f"{count} {'memory' if count == 1 else 'memories'}")
     return "cleared"

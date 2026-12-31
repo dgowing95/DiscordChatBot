@@ -35,6 +35,8 @@ OUTCOMES = {
     "deleted": ("One memory deleted.", "info"),
     "cleared": ("All their memories are deleted.", "info"),
     "gone": ("That memory was already gone or had changed, so nothing was deleted.", "warn"),
+    "unsure": ("The connection to Redis may have dropped, so it may have been deleted. Look at the list.",
+               "warn"),
     "conflict": ("Their memories changed since the page was drawn, so nothing was deleted. Look again.",
                  "warn"),
 }
@@ -53,7 +55,10 @@ async def memories(guild_id: str, request: Request, notice: str = "",
     guild = _guild_id(guild_id)
     server = await _server(guild_id)
     not_shown = CLOSED if _chat_closed(server) else ""
-    listed, more, cut = ([], 0, False) if not_shown else await memory_store.people(guild)
+    found = ([], 0, False) if not_shown else await memory_store.people(guild)
+    if found is None:
+        not_shown = "The list of people with memories in Redis cannot be read."
+    listed, more, cut = found or ([], 0, False)
     names = await names_of({user_id for user_id, _ in listed})
     people = [{"id": user_id, "name": names.get(user_id, ""), "count": count} for user_id, count in listed]
     return render(request, "server_memories.html", title="Memories", server=server, not_shown=not_shown,

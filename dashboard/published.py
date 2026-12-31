@@ -17,7 +17,10 @@ NAME_MAX = 100  # Discord's own limit on a server's name
 def number(value) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return int(value) if math.isfinite(value) else None
+    try:
+        return int(value) if math.isfinite(value) else None
+    except OverflowError:  # a whole number of hundreds of digits
+        return None
 
 
 async def channel_names(pairs) -> dict:

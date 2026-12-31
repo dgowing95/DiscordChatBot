@@ -9,11 +9,12 @@ import json
 import zipfile
 
 import pytest
+from redis.exceptions import WatchError
 
 from classes import skill_curator
 from classes.skill_store import SkillStore
 
-from dashboard import skills_store
+from dashboard import published, skills_store
 
 GUILD = "222222222222222222"
 NAME = "weekly-chart"
@@ -255,3 +256,72 @@ def test_htmx_is_sent_to_the_page(client, store):
     save(store)
     reply = client.post(SKILL + "/delete", data={"version": "1"}, headers={"HX-Request": "true"})
     assert reply.status_code == 204 and reply.headers["hx-redirect"] == f"{SKILL}?notice=deleted"
+
+
+@pytest.mark.parametrize("action, data", [("delete", {"version": "2"}), ("restore", {"version": "2"}),
+                                          ("revert", {"version": "2", "to": "1"})])
+def test_a_change_whose_answer_was_lost_is_recorded_as_unknown(client, store, redis, monkeypatch,
+                                                               action, data):
+    save(store)
+    save(store, "second steps")
+    if action == "restore":
+        run(store.delete(int(GUILD), NAME, 7))
+    real = redis.pipeline
+
+    def pipeline(transaction=True):
+        pipe = real(transaction)
+        execute = pipe.execute
+
+        async def lost(*args, **kwargs):
+            await execute(*args, **kwargs)
+            monkeypatch.setattr(redis, "pipeline", real)
+            raise WatchError("connection lost")
+
+        pipe.execute = lost
+        return pipe
+
+    monkeypatch.setattr(redis, "pipeline", pipeline)
+    assert "may have been done" in post(client, action, "unsure", **data)
+    assert [(e["action"], e["new"]) for e in audit_log(redis)] == [(f"skills.{action}", "unknown")]
+
+
+def test_a_skill_called_busy_is_not_the_store_being_busy(client, store, redis):
+    save(store, name="busy-hours")
+    run(store.delete(int(GUILD), "busy-hours", 7))
+    reply = client.post(f"{BASE}/busy-hours/delete", data={"version": "1"})
+    assert reply.headers["location"].endswith("notice=conflict")
+
+
+def test_a_number_of_hundreds_of_digits_is_not_an_error(client, store, redis):
+    save(store)
+    key = f"dcb:skills:v1:{GUILD}:skill:{NAME}"
+    doc = json.loads(run(redis.get(key)))
+    doc["uses"] = 10 ** 400
+    run(redis.set(key, json.dumps(doc)))
+    assert client.get(BASE).status_code == 200
+    doc["versions"][0]["created_at"] = 10 ** 400
+    run(redis.set(key, json.dumps(doc)))
+    assert "1 stored skill cannot be read" in client.get(BASE).text
+    assert client.get(BASE + "-export").status_code == 200
+
+
+def test_a_name_that_is_not_text_is_not_an_error_page(client, redis, monkeypatch):
+    async def scan(*args, **kwargs):
+        b"\xff".decode()
+        yield ""
+
+    monkeypatch.setattr(redis, "sscan_iter", scan)
+    reply = client.get(BASE)
+    assert reply.status_code == 200 and "cannot be read" in reply.text
+
+
+def test_an_export_past_the_limit_is_refused(client, store, monkeypatch):
+    save(store)
+    monkeypatch.setattr(skills_store, "EXPORT_MAX", 10)
+    for url in (BASE + "-export", SKILL + "/export"):
+        reply = client.get(url)
+        assert reply.status_code == 422 and "too large" in reply.text
+
+
+def test_published_numbers_of_hundreds_of_digits_read_as_none():
+    assert published.number(10 ** 400) is None and published.number(3.5) == 3

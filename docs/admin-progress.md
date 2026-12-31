@@ -480,8 +480,8 @@ Differences from the plan:
   `memories.write` were chosen here.
 - **Caps:** 500 skills and 500 people listed, 500 memories of one person shown, a skill's texts
   cut at 20 000 characters and a memory at 2000.
-- **`prometheus_client` is in the dashboard's requirements**, with its own version since core does
-  not pin it: `skill_store` imports `metrics` to count saves.
+- **`prometheus_client` is in the dashboard's requirements** (`skill_store` imports `metrics` to
+  count saves), and core now pins its version.
 
 Notes for later phases:
 

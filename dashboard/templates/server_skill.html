@@ -27,7 +27,8 @@
   <pre class="skill-text">{{ text }}</pre>
   {% endfor %}
   {% if skill.more_files %}<p class="muted">Not shown: {{ skill.more_files }} more files.</p>{% endif %}
-  <p><a class="button" href="{{ base }}/export" download>Export</a></p>
+  <div class="skill-actions">
+  <a class="button" href="{{ base }}/export">Export</a>
   {% if skill.deleted %}
   <form method="post" action="{{ base }}/restore">
     <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -47,12 +48,14 @@
     </div>
   </details>
   {% endif %}
+  </div>
 </section>
 
 <h2>History</h2>
 <ul class="items card">
   {% for row in skill.history %}
   <li>
+    <span class="history-facts">
     <span class="server-who">
       <a href="{{ base }}?version={{ row.v }}">Version {{ row.v }}</a>
       {% if row.current %}<span class="badge state-active">current</span>{% endif %}
@@ -62,6 +65,7 @@
       <span title="{{ row.at.full }}">{{ row.at.ago }}</span>
       {% if row.who %}<span>{{ row.who }}</span>{% endif %}
       <span>{{ row.source }}</span>
+    </span>
     </span>
     {% if not row.current and not skill.deleted %}
     <details class="confirm">

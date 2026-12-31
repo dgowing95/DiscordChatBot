@@ -7,7 +7,7 @@
 {% if not_shown %}
 <p class="empty">{{ not_shown }}</p>
 {% elif skills %}
-<p><a class="button" href="/servers/{{ server.id }}/skills-export" download>Export all</a></p>
+<p><a class="button" href="/servers/{{ server.id }}/skills-export">Export all</a></p>
 <div class="table-wrap">
   <table class="table">
     <thead><tr><th scope="col">Skill</th><th scope="col">State</th><th scope="col" class="num">Used</th><th scope="col" class="num">Worked</th><th scope="col" class="num">Versions</th><th scope="col">Last used</th></tr></thead>
