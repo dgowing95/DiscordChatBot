@@ -224,7 +224,6 @@ They are not part of the registry and have no global value.
 | Voice | `voice_name` | `/voice voice` |
 | Voice speed | `voice_speed` | `/voice speed` |
 | Wake phrase | `voice_wake_word` | `/voice wake_word` |
-| Live progress in the workspace card | `workspace_progress` | `/workspace progress` |
 
 The dashboard checks these at least as strictly as the commands do: reply chance 0 to 50, speed
 0.5 to 2, and temperature 0 to 2 (a range `/temperature` describes but does not check today).

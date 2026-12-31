@@ -185,7 +185,8 @@ async def use_skill(wrapper: RunContextWrapper[dict], name: str) -> str:
         if wanted not in ctx["skills_used"]:
             ctx["skills_used"].append(wanted)
         metrics.inc_skill_used()
-        await announce(channel, tool_cards.SKILL_USED, wanted, skill["description"])
+        await card.step_notice(ctx, tool_cards.skill_card(tool_cards.SKILL_USED, wanted,
+                                                          skill["description"]))
         out = [f"Skill {wanted} (v{skill['version']}): {skill['description']}", "", skill["body"]]
         if problem:
             out += ["", f"Its files could not be copied ({problem}); follow the steps above."]

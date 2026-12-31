@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
+from classes import card_kit as K
+
 
 def view_text(view) -> str:
     """Every text of a sent view, in order."""
@@ -18,6 +20,13 @@ def label_of(view) -> str:
         if isinstance(item, discord.ui.TextDisplay):
             return item.content.removeprefix("-# ").split(" · ")[0]
     return ""
+
+
+def rows_of(view) -> list:
+    """(label, description, text) of each row of a card that opens."""
+    return [(row.label, row.description,
+             "\n".join(b.content for b in row.blocks if isinstance(b, K.Text)))
+            for block in view.blocks if isinstance(block, K.Rows) for row in block.rows]
 
 
 def sent_views(mock) -> list:

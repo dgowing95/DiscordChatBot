@@ -17,12 +17,12 @@ You never pick one: ask in plain words and the bot decides. `/task` starts a wor
 
 ## What a task looks like
 
-- **Each tool says what it did.** A search, a page it read, a poll or an event each post a small
-  card in the channel, so you can see where an answer came from.
-- **"🧠 Working on it"** appears when the bot runs code or works with files. One line on it says what
-  the bot is doing right now, in plain words ("⏳ Installing python libraries", "⏳ Creating the
-  script"), updated about every 30 seconds. With `/workspace progress on` it shows the commands and
-  their output live instead.
+- **One line shows it is working**: "🧠 Working on it · Creating the script", with how many steps it has
+  taken so far. **Click it to open it**: every search, page, command and its output is inside. It ends as
+  "🧠 Done in 2 min", with what came of it.
+- **A very long job** shows its newest steps, with the full log attached inside as a file.
+- **What you asked for always shows**: pictures, files, polls, events, saved memories and questions
+  have cards of their own.
 - **Files arrive in the channel** before the answer: a chart, a CSV, a script.
 - **Then the answer**, in the bot's own voice, with the facts it found.
 
@@ -62,7 +62,6 @@ needs Docker on the machine that runs the bot.
 |---|---|---|
 | `/workspace status` | Whether it is running, how many task folders it has, and when it was last saved (and how big that save was) | Manage Server |
 | `/workspace reset` | Deletes every file in the server's workspace, after a confirm button (skills are kept) | Manage Server |
-| `/workspace progress on\|off` | Show each task's commands and output live | Anyone |
 
 ## Memories
 

@@ -14,7 +14,7 @@ from agents.testing import ModelStep, function_call
 from classes import brain, brain_inbox, brain_question, thread_inbox, workflow_planning, workflows
 from classes import workflow_policy as wp
 from classes import card, card_kit as K
-from card_checks import label_of, view_text
+from card_checks import rows_of, label_of, view_text
 from workflows_tests import (  # noqa: F401 (env is a fixture)
     LaneModel,
     _blocks,
@@ -328,11 +328,15 @@ def _titles(env):
     return [label_of(m.kwargs["view"]) for m in env.thread.sent if m.kwargs.get("view") is not None]
 
 
-def _scout_card(env, subject):
-    """The scout's card for `subject`, or None."""
+def _scout_card(env):
+    """The scouts' card, or None."""
     return next((m for m in env.thread.sent if m.kwargs.get("view") is not None
-                 and label_of(m.kwargs["view"]) == workflow_planning.SCOUT_LABEL
-                 and f"### {subject}" in view_text(m.kwargs["view"])), None)
+                 and label_of(m.kwargs["view"]) == workflow_planning.SCOUT_LABEL), None)
+
+
+def _scout_row(env, subject):
+    """(line, description, text) of a scout's row on their card, once over."""
+    return next(r for r in rows_of(_scout_card(env).edits[-1]["view"]) if subject in r[0])
 
 
 @pytest.mark.asyncio
@@ -347,13 +351,13 @@ async def test_a_scout_posts_one_card_and_its_tools_post_none(env):
     await _finish(wf)
     titles = _titles(env)
     assert titles.count(workflow_planning.SCOUT_LABEL) == 1 and "NOISE" not in titles
-    ending = view_text(_scout_card(env, "Nordic cities").edits[-1]["view"])
-    assert "found 2 facts" in ending and "Last: 🔧 noisy" in ending
-    assert ending.endswith("2 turns")
+    line, description, text = _scout_row(env, "Nordic cities")
+    assert line == "✅ Nordic cities" and description == "A quick look · Found 2 facts · 2 turns"
+    assert "- A table" in text and "🔧 Noisy" in text
 
 
 @pytest.mark.asyncio
-async def test_a_researcher_posts_one_card_and_an_implementer_keeps_its_own(env):
+async def test_every_step_is_a_row_of_one_card_and_only_an_implementers_tools_post(env):
     env.subagent_tools = [_noisy_tool()]
     env.model = LaneModel([_plan_call(("s1", "researcher", []), ("s2", "implementer", ["s1"])),
                            ModelStep(output=[function_call("noisy", {}, call_id="n1")]),
@@ -364,7 +368,11 @@ async def test_a_researcher_posts_one_card_and_an_implementer_keeps_its_own(env)
     await _finish(wf)
     titles = _titles(env)
     assert titles.count("NOISE") == 1  # the implementer's
-    assert titles.count("🔬 Research") == 1
+    assert len(env.thread.plans()) == 1
+    lines = [(line, description) for line, description, _ in
+             rows_of(env.thread.plans()[0].edits[-1]["view"])]
+    assert lines[1:3] == [("✅ 1. Research", "Research · Found 1 fact · 2 turns"),
+                          ("✅ 2. Build", "Build · Found 1 fact · 2 turns")]
 
 
 @pytest.mark.asyncio
@@ -406,8 +414,8 @@ async def test_a_scout_out_of_turns_still_reports_what_it_saw(env, monkeypatch):
     assert _tools_of(last) == ["report"] and last.model_settings.tool_choice == "required"
     assert workflows.FINISH_UP in _text_of(last)
     assert wf.findings == ["Rail delays: ORR portal"]
-    ending = view_text(_scout_card(env, "Rail delays").edits[-1]["view"])
-    assert "ran out of steps" in ending and "found 1 fact" in ending
+    line, description, text = _scout_row(env, "Rail delays")
+    assert line.startswith("🟡") and "ran out of steps" in description and "ORR portal" in text
 
 
 @pytest.mark.asyncio
@@ -493,11 +501,11 @@ async def test_a_cancel_while_waiting_for_the_workspace_starts_no_scouts(env, mo
     wf, _ = await _start(env, approved=False)
     await _finish(wf)
     assert wf.record["state"] == wp.CANCELLED
-    assert _scout_card(env, "Rail delays") is None
+    assert _scout_card(env) is None
 
 
 @pytest.mark.asyncio
-async def test_a_scout_that_crashes_closes_its_embed_and_keeps_the_others_findings(env, monkeypatch):
+async def test_a_scout_that_crashes_is_not_left_running_and_keeps_the_others_findings(env, monkeypatch):
     work = workflow_planning._scout_work
 
     async def _second_one_crashes(wf, subject, *args):
@@ -512,7 +520,8 @@ async def test_a_scout_that_crashes_closes_its_embed_and_keeps_the_others_findin
     wf, _ = await _start(env)
     await _finish(wf)
     assert wf.findings == ["One: x"]
-    assert workflows.HELPER_FAILED in view_text(_scout_card(env, "Two").edits[-1]["view"])
+    line, description, _text = _scout_row(env, "Two")
+    assert line == "❌ Two" and workflows.HELPER_FAILED.rstrip(".") in description
 
 
 @pytest.mark.asyncio

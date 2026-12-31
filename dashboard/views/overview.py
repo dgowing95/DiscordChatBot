@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Request
 from redis.exceptions import ResponseError
 
-from classes import admin_protocol, config_manager, feature_requests, settings_registry as registry
+from classes import admin_protocol, feature_requests, settings_registry as registry
 
 from dashboard import auth, chat_store, config, published, redis_store, settings_store
 from dashboard.app import render
@@ -303,8 +303,6 @@ def _what(entry: dict) -> str:
     if action == "chat.save":
         field = chat_store.BY_NAME.get(target)
         what = field.label.lower() if field else _cut(target)
-        if new and field and field.kind == "switch":     # stored as "True" or "False"
-            new = "on" if config_manager.switch_is_on(new) else "off"
         return f"changed the {what}: " + (f"to {_cut(new)}" if new else "back to the default")
     if action in ("requests.approve", "requests.refuse"):
         feature = feature_requests.FEATURES.get(target)

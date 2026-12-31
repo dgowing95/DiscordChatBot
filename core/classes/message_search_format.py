@@ -35,7 +35,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from classes import blocklist
+from classes import blocklist, card_kit
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 25
@@ -186,18 +186,9 @@ def _embed(embed: dict) -> str:
 
 def _card_text(message: dict) -> str:
     """The text of a card (classes/card.py), which has no content or embeds.
-    The raw API's form of card.text_of."""
-    lines = []
-
-    def walk(items) -> None:
-        for item in items or []:
-            if isinstance(item, dict):
-                if item.get("content"):
-                    lines.append(str(item["content"]))
-                walk(item.get("components"))
-
-    walk(message.get("components"))
-    return "\n".join(lines)
+    The raw API's form of card.text_of: of a row, its label and what it keeps
+    for reading back, not a job's every step."""
+    return "\n".join(card_kit.raw_texts(message.get("components")))
 
 
 def _url_name(url) -> str:
@@ -224,6 +215,8 @@ def _file_names(message: dict) -> list[str]:
                 media = (entry.get("media") or {}) if isinstance(entry, dict) else {}
                 if media.get("attachment_id"):
                     names.append(_url_name(media.get("url")))
+                if isinstance(entry, dict):  # a card's row
+                    walk(entry.get("components"))
             walk(item.get("components"))
 
     walk(message.get("components"))

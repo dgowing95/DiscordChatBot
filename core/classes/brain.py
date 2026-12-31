@@ -43,6 +43,7 @@ import logging
 import posixpath
 import time
 import uuid
+from pathlib import PurePosixPath
 
 import discord
 # httpx2, not httpx: openai>=3 speaks HTTPX2 (see v2's code-tool note).
@@ -63,9 +64,10 @@ from agents import (
 )
 
 from classes import (blocklist, brain_policy, brain_result, brain_runs, context_trim, llm_lanes,
-                     token_usage, usage_counters)
+                     token_usage, usage_counters, work_log)
 from classes.brain_result import BrainReport
 from classes.brain_slots import SlotLimiter
+from classes.card import STEPS
 from classes.laned_model import LanedModel
 from classes.llm_roles import BRAIN, SUBAGENT, role_config
 from classes.loop_guard import LoopGuard
@@ -77,6 +79,7 @@ logger = logging.getLogger(__name__)
 
 BRAIN_CLIENT_MAX_RETRIES = 2  # the OpenAI client's own default, stated explicitly
 CONNECT_TIMEOUT_SECONDS = 10.0  # separate, short: a dead host must not eat the whole budget
+LOG_SAVE_SECONDS = 10  # bound on keeping the run's log in its folder
 RECOVERY_TIMEOUT_SECONDS = 30  # bound on reading back files after a stopped run
 # How long a call waits for its server's workspace when every warm one is busy
 # (WORKSPACE_MAX_WARM) before it is told the workspace is unavailable.
@@ -89,6 +92,10 @@ RECENT_JOBS = 3
 HISTORY_MESSAGES = 12
 HISTORY_LINE_CHARS = 600
 HISTORY_CHARS = 6000
+# The newest long status cards are a job's request and its result: cut to a
+# line's length only the request was left, and "change that" is about the result.
+HISTORY_CARD_CHARS = 1800
+HISTORY_CARDS = 2
 # Saved memories about the requester, in the task (so "forget the one about
 # my cat" can name it). The persona's trailing block uses these too, through
 # memory_lines (text_llm_handler.trailing_block).
@@ -101,7 +108,7 @@ MEMORY_CHARS = 1500
 _BRAIN_KEYS = ("session", "out_dir", "job_dir", "workspace_root", "deliverables",
                "delivery_chosen", "brain_request", "brain_report_args", "requester",
                "brain_deadline", "brain_questions", "skills_used", "skill_saved",
-               "brain_workflow", "brain_inputs", "brain_run")
+               "brain_workflow", "brain_inputs", "brain_run", STEPS)
 
 # The brain's instructions. ONE home per concept (AGENTS.md "Prompt
 # surface"): if something here needs saying again, edit the existing bullet.
@@ -485,7 +492,7 @@ def response_tokens(response) -> int:
 class BrainHooks(RunHooks):
     """The brain run's hooks, in one object (Runner.run takes one): per-tool
     metrics (ToolMetricsHooks, so the moved tools are still counted), the
-    status card (BrainProgressHooks) and the loop guard. Each part is
+    card (BrainProgress) and the loop guard. Each part is
     exception-safe on its own, except the loop guard's stop, which is the
     point."""
 
@@ -583,7 +590,8 @@ def history_text(messages) -> str:
     """The persona's history window as plain text, one line per entry
     (D20). Images are not resent: a message with one says [image]; the
     persona's `files` brings a file into the workspace instead."""
-    lines = []
+    from classes.card_kit import STATUS_CARD
+    contents = []
     for entry in list(messages or [])[-HISTORY_MESSAGES:]:
         content = entry.get("content") if isinstance(entry, dict) else None
         if isinstance(content, list):
@@ -594,7 +602,13 @@ def history_text(messages) -> str:
             content = " ".join(texts) + (" [image]" * images)
         if not isinstance(content, str) or not content.strip():
             continue
-        lines.append(_clip(content, HISTORY_LINE_CHARS))
+        contents.append(content)
+    lines, cards = [], HISTORY_CARDS
+    for content in reversed(contents):
+        limit = HISTORY_LINE_CHARS
+        if cards and len(content) > limit and content.startswith(STATUS_CARD):
+            cards, limit = cards - 1, HISTORY_CARD_CHARS
+        lines.insert(0, _clip(content, limit))
     text = "\n".join(lines)
     while len(text) > HISTORY_CHARS and len(lines) > 1:
         lines.pop(0)
@@ -641,7 +655,8 @@ def build_task(ctx: dict, request: str, *, job_dir: str, earlier_jobs=(), inputs
     folder = f"Your folder (the working directory, already open): {job_dir}/"
     if earlier_jobs:
         folder += ("\nEarlier jobs in this channel, newest first (their files are still "
-                   "there): " + ", ".join(f"../{posixpath.basename(j)}/" for j in earlier_jobs))
+                   "there; full-log.txt in each says what was asked and done): "
+                   + ", ".join(f"../{posixpath.basename(j)}/" for j in earlier_jobs))
     parts.append(folder)
     if inputs_preamble:
         parts.append(inputs_preamble.strip())
@@ -883,11 +898,10 @@ def _run_config(lease, guard: LoopGuard, watch=None) -> RunConfig:
 
 
 async def _run_in_workspace(ctx, lease, request, inputs, problems, hooks_box) -> BrainReport:
-    from classes.brain_progress import BrainProgressHooks
+    from classes.brain_progress import BrainProgress
     from classes.event_format import events_enabled
     from classes.text_llm_handler import ToolMetricsHooks
     from classes.tool_functions import get_current_datetime
-    from classes.workspace_commands import progress_enabled
     from classes.workspace_tools import (
         _resolve_requester,
         _write_inputs,
@@ -931,13 +945,12 @@ async def _run_in_workspace(ctx, lease, request, inputs, problems, hooks_box) ->
     })
     before = _counters(ctx)
     guild_id = ctx.get("guild_id")
-    progress = BrainProgressHooks(channel, request, stream=await progress_enabled(guild_id),
-                                  files=given)
+    progress = ctx[STEPS] = BrainProgress(channel, request, files=given)
     guard = LoopGuard(brain_policy.repeat_limit())
     hooks = BrainHooks(ToolMetricsHooks(guild_id, caller="brain"), progress, guard)
     hooks.context_watch = context_watch(BRAIN)
     hooks_box["hooks"] = hooks
-    _run_of(ctx).progress = lambda: (progress.transcript.status, hooks.turns, hooks.usage.total)
+    _run_of(ctx).progress = lambda: (progress.status, hooks.turns, hooks.usage.total)
     agent = build_brain_agent(automatic=bool(ctx.get("automatic")), voice=bool(ctx.get("voice")),
                               workflows=tier >= brain_policy.TIER_WORKFLOW)
     run_config = _run_config(lease, guard, hooks.context_watch)
@@ -945,6 +958,10 @@ async def _run_in_workspace(ctx, lease, request, inputs, problems, hooks_box) ->
     try:
         return await _run_and_deliver(ctx, lease, agent, task, run_config, hooks, progress,
                                       out_dir, marker, before, given, problems)
+    except Exception:  # not a cancel: a shutdown or a stop must not wait on the log
+        await progress.finalize(ok=False, note="⚠️ Something went wrong.",
+                                keep_log=lambda text: save_log(session, out_dir, text))
+        raise
     finally:
         # Idempotent: the normal path already closed it. This covers an
         # error nothing below maps (a model timeout, a dropped connection,
@@ -1066,9 +1083,25 @@ async def _run_and_deliver(ctx, lease, agent, task, run_config, hooks, progress,
         await _record_skill_successes(ctx)
     if stopped is None:
         await _queue_skill_review(ctx, out, hooks, result)
-    await progress.finalize(ok=out.status in (brain_result.DONE, brain_result.STARTED_WORKFLOW),
-                            note=None if stopped is None else f"⚠️ {stopped}")
+    # Last, so the card can say what came of it: that is what the bot reads
+    # back when someone asks to change it.
+    await progress.finalize(
+        ok=out.status in (brain_result.DONE, brain_result.STARTED_WORKFLOW),
+        note=None if stopped is None else f"⚠️ {stopped}", stopped=stopped is not None,
+        result=work_log.result_text(out.facts, out.files_posted, out.posted),
+        keep_log=lambda text: save_log(session, out_dir, text))
     return out
+
+
+async def save_log(session, out_dir, text: str) -> None:
+    """The run's full log in its job folder, beside out/ (in it, it would be
+    posted as a file it made), so a later call can read what was done here.
+    Raises when it cannot; both callers carry on."""
+    if not out_dir:
+        return
+    path = PurePosixPath(posixpath.dirname(str(out_dir).rstrip("/")), work_log.LOG_NAME)
+    await asyncio.wait_for(session.write(path, io.BytesIO(work_log.log_bytes(text))),
+                           LOG_SAVE_SECONDS)
 
 
 async def _skills_index(guild_id, header: str | None = None) -> str:

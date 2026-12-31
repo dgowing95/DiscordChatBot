@@ -92,7 +92,7 @@ COMMAND_ENTRIES = (
     HelpEntry("/generate_image", "Make an image straight from a prompt.",
               command="generate_image", requires=IMAGE),
     HelpEntry("/workspace", "The server's workspace for code tasks: status and reset (both "
-              "need Manage Server), and live progress on or off.", command="workspace"),
+              "need Manage Server).", command="workspace"),
     HelpEntry("/task", "Start a big job in its own thread: I post a plan, you approve, edit "
               "or cancel it, then I do the work.", command="task", requires=WORKFLOWS),
     HelpEntry("/skills", "List, read, edit, delete, restore, revert or export the skills I "

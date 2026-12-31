@@ -332,7 +332,7 @@ Notes for later phases:
 - **`can()` already gets the server id** on every route about one server (a test pins it).
 - **Phase 4** adds the running-work column to the Servers list.
 - **`config_manager` now has the chat values' names and bounds.** Core's `/temperature`, `/chance`,
-  voice speed and workspace progress commands could switch to them.
+  and voice speed commands could switch to them.
 
 ## Phase 4: Running work and cancel
 

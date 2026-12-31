@@ -48,6 +48,8 @@ from classes.brain_result import BrainReport
 from classes.tool_cards import trim
 
 SCOUT_LABEL = "🧭 Looking around before planning"
+SCOUTED_LABEL = "🧭 Looked around before planning"
+SCOUT_ROLE = "A quick look"
 logger = logging.getLogger(__name__)
 
 DISCOVER = "discover"
@@ -184,17 +186,22 @@ async def _discover(wf, raw) -> None:
     await workflows._post(wf.thread, content=DISCOVERY_NOTE + PLAN_PING_NOTE)
     try:
         async with brain._acquire_workspace(wf.guild_id) as lease:
+            if wf.cancel_reason:  # while it waited for the workspace
+                return
             wf.lease = lease
+            board = _scout_board(wf, subjects)
             try:
+                await board.now()
                 limit = workflows._helpers_at_once()
                 for start in range(0, len(subjects), limit):
-                    if wf.cancel_reason:  # waiting for the workspace is not a run to stop
+                    if wf.cancel_reason:
                         break
                     await workflows._together(wf, [
-                        _scout(wf, number, subject) for number, subject
+                        _scout(wf, board.rows[subject], number, subject) for number, subject
                         in enumerate(subjects[start:start + limit], start + 1)])
             finally:
                 wf.lease = None
+                await _close_scout_board(wf, board)
     except Exception as e:
         logger.warning(f"Workflow {wf.id}: discovery could not run: {e}")
         if not wf.findings:
@@ -202,32 +209,55 @@ async def _discover(wf, raw) -> None:
     wf.record["findings"] = list(wf.findings)
 
 
-async def _scout(wf, number: int, subject: str) -> None:
+def _scout_board(wf, subjects: list):
+    """The scouts' own small board: there is no plan yet to put them on."""
+    from classes import card, card_kit as K, workflow_board
+
+    def _head():
+        return workflow_board.Head(label=SCOUTED_LABEL if board.over else SCOUT_LABEL,
+                                   colour=K.OK if board.over else K.WORKING)
+
+    board = workflow_board.Board(card.LiveCard(wf.thread), _head)
+    for subject in subjects:
+        board.row(subject, subject, SCOUT_ROLE)
+    return board
+
+
+async def _close_scout_board(wf, board) -> None:
+    """Its last edit, whatever ended it. Capped, so a shutdown never waits on
+    Discord."""
+    board.settle()
+    try:
+        await asyncio.wait_for(board.close(board.log_text(
+            wf.record["request"], "\n".join(wf.findings), SCOUT_LABEL)), 10)
+    except Exception as e:
+        logger.info(f"Workflow {wf.id}: could not finish the scouts' card: {e!r}")
+
+
+async def _scout(wf, row, number: int, subject: str) -> None:
     """One scout: its own folder and context, a quick look, a few facts."""
     from classes.brain import prepare_job
-    from classes.brain_progress import HelperProgress
     from classes.common import QuietChannel
 
     job_id = f"c{wf.thread.id}-w{wf.id}-d{number}"
     job_dir, out_dir, _marker = await prepare_job(wf.lease, job_id)
     wf.scout_jobs.append(job_id)
-    ctx = workflows._helper_ctx(wf, session=wf.lease.session, workspace_root=wf.lease.root,
+    ctx = workflows._helper_ctx(wf, row, session=wf.lease.session, workspace_root=wf.lease.root,
                                 job_dir=job_dir, out_dir=out_dir,
                                 channel=QuietChannel(wf.thread))
-    progress = HelperProgress(wf.thread, SCOUT_LABEL, title=subject, max_turns=wp.SCOUT_MAX_TURNS)
-    await progress.start()
+    row.start()
     try:
-        await _scout_work(wf, subject, ctx, job_dir, progress)
+        await _scout_work(wf, subject, ctx, job_dir, row)
     except asyncio.CancelledError:
-        await workflows.close_progress(progress)
+        row.stop("Stopped")
         raise
     except Exception:
-        await progress.finalize(ok=False, note=f"⚠️ {workflows.HELPER_FAILED}")
+        row.stop(workflows.HELPER_FAILED)
         raise
 
 
-async def _scout_work(wf, subject: str, ctx: dict, job_dir: str, progress) -> None:
-    from classes import metrics
+async def _scout_work(wf, subject: str, ctx: dict, job_dir: str, row) -> None:
+    from classes import metrics, work_log, workflow_board
     from classes.tool_functions import get_current_datetime
 
     parts = [f"The job being planned (a helper does it later): {wf.record['request']}",
@@ -241,7 +271,7 @@ async def _scout_work(wf, subject: str, ctx: dict, job_dir: str, progress) -> No
     agent = workflows._subagent(wp.SCOUT)
     outcome = await workflows._agent_run(
         wf, agent, "\n\n".join(parts), max_turns=wp.SCOUT_MAX_TURNS,
-        lane=llm_lanes.SUBAGENT, workspace=True, progress=progress, caller="workflow_scout",
+        lane=llm_lanes.SUBAGENT, workspace=True, progress=row, caller="workflow_scout",
         ctx=ctx, seconds=wp.SCOUT_SECONDS,
         finish_up_at=wp.SCOUT_MAX_TURNS - wp.SCOUT_FINISH_UP_TURNS)
     workflows._keep_shared(wf, ctx)
@@ -260,9 +290,8 @@ async def _scout_work(wf, subject: str, ctx: dict, job_dir: str, progress) -> No
         wf.findings.append(f"{subject}: {' '.join(facts)}")
     elif outcome.stopped is None:
         wf.findings.append(f"{subject}: nothing found.")
-    await progress.finalize(ok=outcome.stopped is None,
-                            note=None if outcome.stopped is None else f"⚠️ {outcome.stopped}",
-                            found=len(facts))
+    row.end(workflow_board.DONE if outcome.stopped is None else workflow_board.PARTIAL,
+            outcome.stopped or workflow_board.found(len(facts)), work_log.result_text(facts))
     metrics.inc_workflow_scout("done" if outcome.stopped is None
                                else "reported_at_limit" if facts else "stopped")
 

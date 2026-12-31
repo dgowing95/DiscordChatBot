@@ -7,7 +7,7 @@ recipe the bot saves for your server: what to do, in order, and any script that 
 
 - When a job takes several steps worth repeating (say, "turn the tracker bot's embeds into a weekly
   chart"), the bot saves how it did it. A **📘 Skill saved** message appears in the channel.
-- Next time you ask something like it, the bot opens the skill first (**📖 Using a skill**) and
+- Next time you ask something like it, the bot opens the skill first (a "📖 Used the skill" step in its card) and
   follows it, so it is faster and more steady.
 - After a long job the bot may also look back over it and decide whether it is worth keeping. That
   happens after its reply, and shows as the same 📘 / 📗 message with "after reviewing the last job".

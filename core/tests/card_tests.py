@@ -207,25 +207,25 @@ async def test_send_card_answers_an_interaction_then_follows_up_and_keeps_files_
     assert "files" not in first and [f.filename for f in second["files"]] == ["a.md"]
 
 
-def _progress_views():
-    from classes.brain_progress import PROGRESS_HINT, WorkTranscript
-    t = WorkTranscript("chart the messages", files=["a.csv"], started=1000, hint=PROGRESS_HINT)
+def _job(channel=None, **kwargs):
+    from classes.brain_progress import BrainProgress
+    job = BrainProgress(channel, "chart the messages", files=["a.csv"], **kwargs)
     for i in range(12):
-        block = t.add_command(f"python step_{i}.py")
-        t.add_output("OUTPUT_LINE\n" * 60, 0, block=block)
-    t.add_note("⚠️ It kept repeating itself.")
-    return views(t.render())
+        step = job.log.add("command", f"💻 Ran step {i}", cmd=f"python step_{i}.py")
+        step.add_output("OUTPUT_LINE\n" * 60)
+    return job
 
 
-def test_a_live_runs_commands_and_output_stay_out_of_the_prompt():
-    built = _progress_views()
-    assert len(built) > 2
-    entries = [e for v in built for e in _handler()._format_group(_from_bot(v), [])]
-    text = "\n".join(e["content"] for e in entries)
-    assert "OUTPUT_LINE" not in text and "step_3.py" not in text and "Finished" not in text
-    assert "chart the messages" in text and "It kept repeating itself." in text
-    # a message that only went on with the commands adds nothing at all
-    assert len(entries) < len(built)
+def test_a_jobs_commands_stay_out_of_the_prompt_and_its_request_and_result_are_in_it():
+    job = _job()
+    job._final = ("🧠 Done", K.OK, 90)
+    job.result = "Made chart.png."
+    [view] = views(job.spec())
+    message = _from_bot(view)
+    [entry] = _handler()._format_group(message, [])
+    text = entry["content"]
+    assert "OUTPUT_LINE" not in text and "step_3.py" not in text and "Ran step" not in text
+    assert "chart the messages" in text and "Made chart.png." in text
 
 
 @pytest.mark.asyncio
@@ -338,42 +338,20 @@ async def test_a_deleted_later_message_is_sent_again_and_the_earlier_ones_kept()
 
 
 @pytest.mark.asyncio
-async def test_a_growing_live_transcript_edits_only_its_newest_message():
-    # Seen in review: a running command cut across two messages changed both
-    # on every update, and only the newest was edited, so its lines showed
-    # twice or not at all. Kept whole, it moves to the next message once.
-    from classes.brain_progress import WorkTranscript
+async def test_a_growing_job_stays_one_message_with_its_rows_in_place():
+    # Discord remembers which rows are open by their place in the card.
     from classes.card import LiveCard
-    shown = {}
-
-    async def send(**kwargs):
-        message = MagicMock()
-
-        async def edit(**kw):
-            shown[id(message)] = view_text(kw["view"])
-        message.edit = AsyncMock(side_effect=edit)
-        shown[id(message)] = view_text(kwargs["view"])
-        return message
-
     channel = MagicMock()
-    channel.send = AsyncMock(side_effect=send)
+    channel.send = AsyncMock(return_value=MagicMock(edit=AsyncMock()))
     live = LiveCard(channel)
-    t = WorkTranscript("chart it", started=1000)
-    for i in range(3):
-        t.add_output("done\n" * 200, 0, block=t.add_command(f"python step_{i}.py"))
-    running = t.add_command("python last.py")
-    edits_when_split = None
-    for i in range(6):
-        t.add_output(f"line {i}\n" * 40, block=running)
-        assert await live.show(t.render())
-        on_screen = "\n".join(shown[id(m)] for m in live.messages)
-        assert on_screen == "\n".join(view_text(v) for v in views(t.render()))
-        if len(live.messages) == 2 and edits_when_split is None:
-            edits_when_split = live.messages[0].edit.await_count
-    # Once the command has moved on to the second message, the first one
-    # (full, its commands finished) is never edited again.
-    assert edits_when_split is not None
-    assert live.messages[0].edit.await_count == edits_when_split
+    job = _job()
+    for i in range(30):
+        job.log.add("command", f"💻 Ran more {i}", cmd="x" * 300).add_output("done\n" * 200)
+        spec = job.spec()
+        assert [type(b) for b in spec.body] == [K.Rows] and len(spec.body[0].rows) == 1
+        assert await live.show(spec)
+    channel.send.assert_awaited_once()
+    assert len(live.messages) == 1 and live.message.edit.await_count == 29
 
 
 @pytest.mark.asyncio

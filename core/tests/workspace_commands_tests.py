@@ -1,4 +1,4 @@
-"""/workspace status, reset and progress (classes/workspace_commands.py).
+"""/workspace status and reset (classes/workspace_commands.py).
 
 Run from the repo root: `pytest core/tests/workspace_commands_tests.py`
 """
@@ -9,67 +9,6 @@ import pytest
 
 from classes import card, card_kit as K, workspace_commands as wc
 from card_checks import interaction, replied, replied_text, view_text
-
-
-class FakeConfig:
-    def __init__(self, **settings):
-        self.data = dict(settings)
-
-    async def get_setting(self, setting, guild_id):
-        return self.data.get(setting) or False  # configManager's own "unset" answer
-
-    async def update_setting(self, setting, value, guild_id):
-        self.data[setting] = value
-
-    async def delete_setting(self, setting, guild_id):
-        self.data.pop(setting, None)
-
-
-def _config(**settings):
-    config = FakeConfig(**settings)
-    return config, patch("classes.config_manager.configManager", return_value=config)
-
-
-# ---------------------- progress setting ----------------------
-
-@pytest.mark.asyncio
-async def test_progress_is_off_by_default():
-    config, p = _config()
-    with p:
-        assert await wc.progress_enabled(1) is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("raw, expected", [("True", True), ("on", True), ("1", True),
-                                           ("False", False), ("garbage", False)])
-async def test_progress_reads_the_new_setting(raw, expected):
-    config, p = _config(workspace_progress=raw)
-    with p:
-        assert await wc.progress_enabled(1) is expected
-
-
-@pytest.mark.asyncio
-async def test_the_old_setting_is_copied_once_and_dropped():
-    config, p = _config(sandbox_progress_updates="True")
-    with p:
-        assert await wc.progress_enabled(1) is True
-    assert config.data == {"workspace_progress": "True"}
-
-
-@pytest.mark.asyncio
-async def test_the_new_setting_wins_over_an_old_one():
-    config, p = _config(workspace_progress="False", sandbox_progress_updates="True")
-    with p:
-        assert await wc.progress_enabled(1) is False
-    assert "sandbox_progress_updates" in config.data  # untouched: the new one is set
-
-
-@pytest.mark.asyncio
-async def test_a_config_failure_is_off():
-    config = MagicMock()
-    config.get_setting = AsyncMock(side_effect=RuntimeError("redis down"))
-    with patch("classes.config_manager.configManager", return_value=config):
-        assert await wc.progress_enabled(1) is False
 
 
 # ---------------------- status card ----------------------
@@ -132,8 +71,8 @@ def _button(view, label):
     return next(b for b in view.buttons if b.label.startswith(label))
 
 
-def test_the_group_has_status_reset_and_progress():
-    assert set(_commands()) == {"status", "reset", "progress"}
+def test_the_group_has_status_and_reset():
+    assert set(_commands()) == {"status", "reset"}
 
 
 @pytest.mark.asyncio
@@ -151,31 +90,21 @@ async def test_status_replies_privately_with_the_state_and_its_buttons():
     fake = MagicMock()
     fake.status = AsyncMock(return_value={"warm": False, "last_snapshot_at": None})
     ctx.response.is_done = MagicMock(return_value=True)  # it deferred first
-    config, p = _config()
-    with p, patch("classes.workspace_manager.workspaces", return_value=fake):
+    with patch("classes.workspace_manager.workspaces", return_value=fake):
         await _commands()["status"].callback(ctx)
     fake.status.assert_awaited_once_with(7)
     view = ctx.followup.send.await_args.kwargs["view"]
     assert "Stopped" in view_text(view)
     assert ctx.followup.send.await_args.kwargs["ephemeral"] is True
-    assert [b.label for b in view.buttons] == ["Live progress: off", "Reset…"]
+    assert [b.label for b in view.buttons] == ["Reset…"]
 
 
 @pytest.mark.asyncio
-async def test_the_panels_buttons_toggle_progress_and_ask_before_a_reset():
+async def test_the_panels_button_asks_before_a_reset():
     fake = MagicMock()
     fake.status = AsyncMock(return_value={"warm": False, "last_snapshot_at": None})
-    config, p = _config()
-    with p, patch.object(wc, "configManager", return_value=config), \
-            patch("classes.workspace_manager.workspaces", return_value=fake):
+    with patch("classes.workspace_manager.workspaces", return_value=fake):
         panel = card.views(await wc._status_panel(7, 99))[0]
-        press = _interaction()
-        await _button(panel, "Live progress").callback(press)
-        assert config.data["workspace_progress"] == "True"
-        # Answered before the slow status read, then the card is redrawn.
-        press.response.defer.assert_awaited_once()
-        updated = press.edit_original_response.await_args.kwargs["view"]
-        assert _button(updated, "Live progress").label == "Live progress: on"
         reset = _interaction(manage=False)
         await _button(panel, "Reset").callback(reset)
         reset.response.edit_message.assert_not_awaited()  # checked again on the press
@@ -224,13 +153,3 @@ async def test_the_confirm_button_resets_and_only_for_the_person_who_asked():
     again.response.edit_message.assert_not_awaited()
     assert "answered already" in replied_text(again)
 
-
-@pytest.mark.asyncio
-async def test_progress_stores_the_setting():
-    ctx = _interaction(manage=False)  # same permission as before: none
-    config, p = _config()
-    with p, patch.object(wc, "configManager", return_value=config):
-        await _commands()["progress"].callback(ctx, True)
-    assert config.data["workspace_progress"] == "True"
-    assert ctx.response.send_message.await_args.kwargs["ephemeral"] is True
-    assert "Live progress on" in replied_text(ctx)

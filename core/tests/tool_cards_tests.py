@@ -85,11 +85,6 @@ def test_trim_cuts_at_a_word():
     assert len(te.trim("x" * 50, 10)) == 10
 
 
-def test_work_task_text_quotes_the_request_and_lists_the_files():
-    assert te.work_task_text("chart it", ["a.csv", "b.png"]) == "> chart it\n-# 📎 a.csv, b.png"
-    assert te.work_task_text("chart it") == "> chart it"
-
-
 def test_the_web_search_card_then_says_what_it_read():
     assert _texts(te.web_search_card("keyboards")) == ["-# 🔎 Searching the web", "**keyboards**"]
     done = te.web_search_card("keyboards", [("A", "https://www.a.example/x"), ("B", "https://b.example")])
@@ -146,12 +141,6 @@ def test_a_helpers_line_says_what_it_does_in_plain_words(tool, args, line):
     assert te.helper_line(tool, args) == line
 
 
-def test_a_helpers_ending():
-    assert te.helper_ending(True, None, 3) == "✅ Finished · found 3 facts"
-    assert te.helper_ending(False, None, 1) == "⚠️ Not finished · found 1 fact"
-    assert te.helper_ending(False, "⚠️ Stopped", 0) == "⚠️ Stopped · found 0 facts"
-
-
 @pytest.mark.parametrize("url", ["https://example.com/" + "a" * 600, "ftp://example.com/file"])
 def test_a_link_discord_would_refuse_as_a_button_still_gets_its_card(url):
     # Discord refuses the whole message for a link button over 512 characters
@@ -185,33 +174,60 @@ async def test_a_failed_search_does_not_leave_its_card_searching(monkeypatch):
     assert edited.colour == K.CLOSED and "The search failed" in view_text(edited)
 
 
-# --- lookups past the first few: one more-lookups card ----------------------------
+# --- a lookup as one step of a run's card -----------------------------------------
 
-@pytest.mark.parametrize("spec, item", [
-    (te.message_search_card(te.SEARCHING_MESSAGES, te.message_search_line("birthday", "this server")),
-     "-# 🔍 Searching this server's messages\n**“birthday”** in this server"),
-    (te.web_search_card("weather in Oslo"), "-# 🔎 Searching the web\n**weather in Oslo**"),
-    (te.page_card("https://example.com/a", part=2),
-     "-# 🌐 Reading a page · part 2\n[example.com › a](https://example.com/a)"),
-    (K.finished(te.message_search_card(te.READING_MESSAGES, "Around a message in #general"),
-                "It didn't work"),
-     "-# 📜 Reading messages\nAround a message in #general\n-# It didn't work"),
+def _search(label, line="**“trip”** in this server", footer=""):
+    return te.message_search_card(label, line, footer)
+
+
+@pytest.mark.parametrize("spec, line", [
+    (te.web_search_card("oslo"), "🔎 Searched **oslo**"),
+    (te.web_search_card("oslo", [("Yr", "https://yr.no/x")]),
+     "🔎 Searched **oslo** · Read 1 page · [yr.no](https://yr.no/x)"),
+    (te.web_search_card("oslo", []), "🔎 Searched **oslo** · Nothing found"),
+    (K.finished(te.web_search_card("oslo"), "The search failed"),
+     "🔎 Searched **oslo** · The search failed"),
+    (te.page_card("https://example.com/a"), "🌐 Read [example.com › a](https://example.com/a)"),
+    (te.page_card("https://example.com/a", part=2, title="A page"),
+     "🌐 Read **A page** · [example.com › a](https://example.com/a) · part 2"),
+    (K.finished(te.page_card("https://example.com/a"), "It didn't work"),
+     "🌐 Read [example.com › a](https://example.com/a) · It didn't work"),
+    (_search(te.SEARCHING_MESSAGES), "🔍 Searched messages: **“trip”** in this server"),
+    (_search(te.SAVING_MESSAGES, footer="For code to count or chart them"),
+     "🗂️ Saved messages: **“trip”** in this server · For code to count or chart them"),
+    (K.finished(_search(te.READING_MESSAGES, "Around a message in #general"), "It didn't work"),
+     "📜 Read messages: Around a message in #general · It didn't work"),
+    (te.skill_card(te.SKILL_USED, "weekly-digest", "summarise the week"),
+     "📖 Used the skill **weekly-digest** Summarise the week"),
 ])
-def test_a_lookup_item_reads_like_its_own_card(spec, item):
-    assert te.lookup_item(spec) == item
+def test_a_lookups_card_reads_as_one_step(spec, line):
+    assert te.step_line(spec) == line
 
 
-def test_a_web_search_item_keeps_what_it_read():
-    item = te.lookup_item(te.web_search_card("oslo", [("Yr", "https://yr.no/x")]))
-    assert item.startswith("-# 🔎 Searched the web\n**oslo**\n-# Read 1 page · [yr.no]")
+def test_a_page_with_a_link_no_button_takes_reads_as_a_step_too():
+    line = te.step_line(te.page_card("https://example.com/" + "a" * 600, part=3))
+    assert line.startswith("🌐 Read [example.com › aaa") and line.endswith(") · part 3")
+    assert "\n" not in line and "-#" not in line
 
 
-def test_the_more_lookups_card_spaces_its_items_and_counts_the_earlier_ones():
-    few = te.more_lookups_card(["a", "b"])
-    assert few.label == f"{te.MORE_LOOKUPS} · 2" and few.footer == ""
-    assert [type(b) for b in few.body] == [K.Text, K.Gap, K.Text]  # a gap between items
-    items = [f"item {i}" for i in range(te.LOOKUP_ITEMS + 4)]
-    many = te.more_lookups_card(items)
-    assert many.label == f"{te.MORE_LOOKUPS} · {len(items)}"
-    assert [b.content for b in many.body if isinstance(b, K.Text)] == items[-te.LOOKUP_ITEMS:]
-    assert many.footer == "and 4 earlier"
+@pytest.mark.parametrize("cmd, running, over", [
+    ("cd /x && python3 a.py", "💻 Running a Python script", "💻 Ran a Python script"),
+    ("A=1 curl -s https://example.com", "💻 Running a download", "💻 Ran a download"),
+    ("ls -la", "💻 Running ls", "💻 Ran ls"),
+    # A ; or | in quotes is the script's, and what is around the work is not named.
+    ('pip install x && python -c "import x; print(x.__version__)"',
+     "💻 Running a Python script", "💻 Ran a Python script"),
+    ("python3 a.py | tail -5; ls", "💻 Running a Python script", "💻 Ran a Python script"),
+    ("cat > jobs/x/chart.py << 'EOF'\nimport a", "💻 Writing chart.py", "💻 Wrote chart.py"),
+    ("cat << 'EOF' > a.md\n# x", "💻 Writing a.md", "💻 Wrote a.md"),
+    ('echo "cat > b"', "💻 Running echo", "💻 Ran echo"),
+    ("", "💻 Running a command", "💻 Ran a command"),
+])
+def test_a_commands_step_says_what_ran(cmd, running, over):
+    assert te.command_line(cmd) == running
+    assert te.command_line(cmd, over=True) == over
+
+
+def test_a_tools_step_is_its_own_line_or_its_name():
+    assert te.tool_step("create_poll") == "📊 Making a poll"
+    assert te.tool_step("some_new_tool") == "🔧 Some new tool"

@@ -136,7 +136,6 @@ ECHO_MAX_FILES = 10
 ECHO_MAX_BYTES = 25_000_000
 STEP_FACTS_CHARS = 2500
 STEER_WAIT_SECONDS = 30  # the review waits this long at most for a message's routing
-STOPPED_NOTE = "⚠️ Stopped."
 # For a thread message that came after the last review, while the final
 # report was written: 📨 said it would be seen, and nothing will see it now.
 LATE_LABEL = "⏳ Too late for this job"
@@ -324,6 +323,8 @@ class Workflow:
     plan_message: object = None  # the plan card's first message
     plan_card: object = None     # the CardSpec it shows now
     plan_live: object = None     # its card.LiveCard (a long plan is several messages)
+    end_state: str | None = None # how it ended, for the board's last edit
+    board: object = None         # workflow_board.Board: what that card becomes once approved
     plan_lead: str = ""          # the line above the plan
     sharing: int = 1          # runs yet to start, sharing what turns are left
     promised: int = 0         # turns given to the runs going now
@@ -682,6 +683,7 @@ async def _run(wf: Workflow) -> None:
         # Core is shutting down: left live, so the next start marks it
         # INTERRUPTED and tells its thread.
         interrupted = True
+        await _board_interrupted(wf)
         raise
     except Exception:
         logger.exception(f"Workflow {wf.id}: failed")
@@ -705,6 +707,15 @@ async def _run(wf: Workflow) -> None:
             await _end(wf, store, end_state, report)
             if late:
                 await _tell_late(wf, late[-1])
+
+
+async def _board_interrupted(wf: Workflow) -> None:
+    """The board of a job a restart cut off, or it would say it is running for
+    ever. Capped, so a shutdown never waits on Discord; best effort."""
+    try:
+        await asyncio.wait_for(_close_board(wf, None, "⚠️ Stopped by a restart."), 5)
+    except BaseException:
+        pass
 
 
 async def _tell_late(wf: Workflow, event) -> None:
@@ -739,7 +750,7 @@ async def _end(wf: Workflow, store, end_state: str, report: BrainReport) -> None
         await store.release(wf.guild_id, wf.id)
     except Exception as e:
         logger.warning(f"Workflow {wf.id}: could not free its slot: {e}")
-    await _update_plan_message(wf, final=True, content=_ENDED.get(end_state), end_state=end_state)
+    await _end_plan(wf, end_state, report)
     await _post_card(wf.thread, closing_card(end_state, report, wf.plan))
     report.files_posted = await post_workflow_copy(wf)
     metrics.observe_workflow(wf.record["trigger"], end_state, time.monotonic() - wf.started,
@@ -1036,8 +1047,8 @@ async def _agent_run(wf: Workflow, agent, task: str, *, max_turns: int, lane: st
     seen: list = []
     holds_back = workspace and not checking
     turns = _turn_limit(wf, max_turns, _held_turns(wf) if holds_back else 0)
-    if isinstance(getattr(progress, "max_turns", None), int):
-        # A helper's embed counts to the turns it really has (its share, after
+    if hasattr(progress, "max_turns"):
+        # A helper's row counts to the turns it really has (its share, after
         # any earlier run of the same step), not the setting.
         progress.max_turns = getattr(progress, "turn", 0) + turns
     # A helper's share of the tokens and dollars (wp.run_share), worked out
@@ -1371,7 +1382,8 @@ def _results_text(wf: Workflow) -> str:
 def _store_plan(wf: Workflow, plan: wp.Plan) -> None:
     wf.record["plan"] = plan.to_dict()
     for step in plan.steps:
-        wf.step_states.setdefault(step.id, "pending")
+        if wf.step_states.get(step.id, "skipped") == "skipped":  # new, or planned again
+            wf.step_states[step.id] = "pending"
 
 
 # --- approval ---------------------------------------------------------------------
@@ -1386,8 +1398,7 @@ async def _approve(wf: Workflow) -> bool:
     if wf.cancel_reason:
         return False
     if wf.record["trigger"] == TRIGGER_DEV:
-        wf.plan_lead = "Started at once (test command)."
-        await _post_plan(wf, "running")
+        await _start_board(wf, "Started at once (test command)")
         metrics.inc_workflow_plan_approval("dev")
         await _set_state(wf, "approve")
         return True
@@ -1399,8 +1410,7 @@ async def _approve(wf: Workflow) -> bool:
     while True:
         if until is None:
             wf.plan_lead = f"<@{wf.requester_id}> {line}"
-            await _post_plan(wf, "approval",
-                             note=f"Cancelled <t:{int(time.time() + seconds)}:R> if "
+            await _post_plan(wf, note=f"Cancelled <t:{int(time.time() + seconds)}:R> if "
                                   "there's no answer")
             if wf.plan_message is None:
                 # No buttons to press, so nobody can approve it: it never
@@ -1431,7 +1441,7 @@ async def _approve(wf: Workflow) -> bool:
         if action == "approve":
             metrics.inc_workflow_plan_approval("approved" if not wf.revisions else "edited")
             await _set_state(wf, "approve")
-            await _update_plan_message(wf, content="✅ Approved. Working on it.")
+            await _start_board(wf)
             return True
         if action == "timeout":
             # Never started unapproved: the plan expires.
@@ -1481,35 +1491,22 @@ def _minutes(seconds: float) -> str:
     return "1 minute" if minutes == 1 else f"{minutes} minutes"
 
 
-def _plan_buttons(wf: Workflow, buttons: str | None) -> list:
-    from classes import workflow_views
-    if buttons == "approval":
-        return workflow_views.approval_buttons(wf.id)
-    if buttons == "running":
-        return workflow_views.running_buttons(wf.id)
-    return []
-
-
-def _plan_spec(wf: Workflow, buttons: str | None = None, note: str = "", *,
-               label: str | None = None, colour: int | None = None) -> K.CardSpec:
+def _plan_spec(wf: Workflow, note: str = "", *, label: str | None = None,
+               colour: int = K.ASK) -> K.CardSpec:
     """The plan as a card (classes/card_kit.py): the line above it, the goal,
-    then each step with its state, in full; its buttons (fresh each time)
-    under them. A long plan goes over several messages."""
-    if label is None:
-        done, total = wp.steps_done(wf.plan, wf.step_states), len(wf.plan.steps)
-        label = (PLAN_TO_APPROVE if buttons == "approval"
-                 else f"🧵 Plan · {done} of {total} step{'s' if total != 1 else ''} done")
+    then each step in full; under them, unless it is over (`label` says how),
+    its buttons (fresh each time). A long plan goes over several messages.
+    Once approved it is the board (_start_board)."""
+    from classes import workflow_views
     body = ([K.Text(wf.plan_lead)] if wf.plan_lead else []) + wp.plan_blocks(wf.plan, wf.step_states)
-    rows = _plan_buttons(wf, buttons)
-    if rows:
-        body += [K.Divider(), K.Buttons(tuple(rows))]
-    return K.CardSpec(label=label, title=wf.plan.title or PLAN_TITLE, heading=2, body=body,
-                      footer=note, kind=K.CARD,
-                      colour=colour if colour is not None else K.ASK if buttons == "approval" else K.WORKING)
+    if label is None:
+        body += [K.Divider(), K.Buttons(tuple(workflow_views.approval_buttons(wf.id)))]
+    return K.CardSpec(label=label or PLAN_TO_APPROVE, title=wf.plan.title or PLAN_TITLE, heading=2, body=body,
+                      footer=note, kind=K.CARD, colour=colour)
 
 
-async def _post_plan(wf: Workflow, buttons: str | None, note: str = "") -> None:
-    wf.plan_card = _plan_spec(wf, buttons, note)
+async def _post_plan(wf: Workflow, note: str = "") -> None:
+    wf.plan_card = _plan_spec(wf, note)
     # The card holds what the model wrote, and a mention in a card notifies.
     wf.plan_live = cards.LiveCard(wf.thread, mentions=discord.AllowedMentions(
         users=[discord.Object(wf.requester_id)], roles=False, everyone=False))
@@ -1540,19 +1537,85 @@ _PLAN_END_LABELS = {state: label.replace("Big job", "Plan") for state, label in 
 _END_COLOURS = {wp.DONE: K.OK, wp.PARTIAL: K.WARN, wp.FAILED: K.FAIL, wp.CANCELLED: K.CLOSED}
 
 
-async def _update_plan_message(wf: Workflow, final: bool = False, content: str | None = None,
-                               end_state: str | None = None) -> None:
-    """The plan card with each step's state; Cancel stays on it while the
-    workflow runs. `content` replaces the question above it once answered."""
+async def _start_board(wf: Workflow, how: str = "✅ Approved") -> None:
+    """The plan was approved: its card turns into the board, a row per step
+    (classes/workflow_board.py), with Cancel under them."""
+    from classes import workflow_board
+    if wf.plan_live is None:  # the test command: no plan was posted to approve
+        wf.plan_live = cards.LiveCard(wf.thread)
+    wf.plan_lead = f"{how} · started <t:{int(time.time())}:R>"
+    wf.board = workflow_board.Board(wf.plan_live, lambda: _board_head(wf))
+    _update_board(wf)
+    await wf.board.now()
+    wf.plan_message = wf.plan_live.message
+
+
+def _board_head(wf: Workflow):
+    from classes import workflow_board, workflow_views
+    plan = wf.plan
+    done, total = wp.steps_done(plan, wf.step_states), len(plan.steps)
+    if wf.end_state is None:
+        label = f"🧵 Plan · {done} of {total} step{'s' if total != 1 else ''} done"
+        colour, buttons = K.WORKING, tuple(workflow_views.running_buttons(wf.id))
+    else:
+        label = _PLAN_END_LABELS.get(wf.end_state, "🧵 Plan · over")
+        colour, buttons = _END_COLOURS.get(wf.end_state, K.CLOSED), ()
+    about = K.safe(plan.goal)
+    if plan.deliverables:
+        about += "\n**You'll get**\n" + "\n".join(f"- {K.safe(d)}" for d in plan.deliverables)
+    return workflow_board.Head(
+        label=label, title=plan.title or PLAN_TITLE, lead=wf.plan_lead, colour=colour,
+        about=("📋 The plan", about, ", ".join(plan.deliverables) or plan.goal), buttons=buttons)
+
+
+def _step_row(wf: Workflow, step: wp.Step):
+    return wf.board.row(step.id, wp.step_title(step), wp.role_name(step), step.brief,
+                        wp.step_number(wf.plan, step.id) or None)
+
+
+def _update_board(wf: Workflow) -> None:
+    """The steps' states on the board, and a row for each new step. Drawn in
+    the background: the work never waits for Discord."""
+    if wf.board is None or wf.plan is None:
+        return
+    for step in wf.plan.steps:
+        row = _step_row(wf, step)
+        if row.state in ("pending", "skipped"):  # a change of plan keeps a step's id
+            row.title, row.role = wp.step_title(step), wp.role_name(step)
+            row.brief = " ".join(step.brief.split())
+    for step_id, state in wf.step_states.items():
+        row = wf.board.rows.get(step_id)
+        # A running one is its helper's to end, with what it found.
+        if row is not None and (state == "skipped" or not row.summary) and state != row.state:
+            row.state = state
+        if row is not None:
+            row.number = wp.step_number(wf.plan, step_id) or None
+    wf.board.changed()
+
+
+async def _close_board(wf: Workflow, end_state: str | None, lead: str, result: str = "") -> None:
+    """The board's last edit, with the full log attached: it says how the job
+    ended, and nothing on it is left saying it runs."""
+    if wf.board is None:
+        return
+    wf.end_state, wf.plan_lead = end_state or "over", lead
+    wf.board.settle()
+    await wf.board.close(wf.board.log_text(wf.record["request"], result, wf.plan.title or PLAN_TITLE))
+
+
+async def _end_plan(wf: Workflow, end_state: str, report: BrainReport) -> None:
+    """How the job ended, on its board, or on the plan's card when it never
+    ran."""
+    lead = _ENDED.get(end_state, "")
+    if wf.board is not None:
+        await _close_board(wf, end_state, lead, "\n".join(
+            filter(None, [report.note, *(f"- {fact}" for fact in report.facts)])))
+        return
     if wf.plan_live is None or wf.plan_message is None or wf.plan is None:
         return
-    if content is not None:
-        wf.plan_lead = content
-    if final:
-        wf.plan_card = _plan_spec(wf, label=_PLAN_END_LABELS.get(end_state, "🧵 Plan · over"),
-                                  colour=_END_COLOURS.get(end_state, K.CLOSED))
-    else:
-        wf.plan_card = _plan_spec(wf, "running")
+    wf.plan_lead = lead
+    wf.plan_card = _plan_spec(wf, label=_PLAN_END_LABELS.get(end_state, "🧵 Plan · over"),
+                              colour=_END_COLOURS.get(end_state, K.CLOSED))
     if not await wf.plan_live.show(wf.plan_card):
         logger.info(f"Workflow {wf.id}: could not update the plan")
 
@@ -1595,13 +1658,12 @@ async def _post_card(channel, spec: K.CardSpec, **kwargs):
 _SHARED_KEYS = ("image_calls", "images_posted")
 
 
-def _helper_ctx(wf: Workflow, **keys) -> dict:
+def _helper_ctx(wf: Workflow, row=None, **keys) -> dict:
     """A helper's own run context: its folder, files and report are its own,
-    and two helpers run at once (see the module docstring). Its lookup cards
-    are counted afresh (card.Lookups): each step shows its first few."""
-    from classes.card import LOOKUPS
+    and two helpers run at once (see the module docstring). `row`: its row on
+    the board, where its lookups go."""
     return {**wf.ctx, "brain_report_args": None, "deliverables": [], "delivery_chosen": False,
-            "skills_used": [], "skill_saved": False, LOOKUPS: None, **keys}
+            "skills_used": [], "skill_saved": False, cards.STEPS: row, **keys}
 
 
 def _keep_shared(wf: Workflow, ctx: dict) -> None:
@@ -1615,16 +1677,6 @@ def step_job_id(wf: Workflow, step_id: str) -> str:
     call in the thread finds it among that channel's earlier jobs
     (brain._earlier_jobs), and the steps of one workflow sort together."""
     return f"c{wf.thread.id}-w{wf.id}-{step_id}"
-
-
-async def close_progress(progress) -> None:
-    """A step's, scout's or check's embed, closed when its run is cancelled
-    from outside (a restart, a timeout), or it would say "Starting…" for ever.
-    Capped, so a shutdown never waits on Discord; best effort."""
-    try:
-        await asyncio.wait_for(progress.finalize(ok=False, note=STOPPED_NOTE), 5)
-    except BaseException:
-        pass
 
 
 async def redo_wave(wf: Workflow, runs: list[tuple[wp.Step, str]]) -> None:
@@ -1641,40 +1693,28 @@ async def _run_step(wf: Workflow, step: wp.Step, retry: str | None = None) -> No
     result recorded. A helper that needs the requester asks in the thread,
     and the step runs once more with the answer. `retry`: what this run
     of an earlier step must do."""
-    from classes.brain_progress import BrainProgressHooks, HelperProgress
-    from classes.workspace_commands import progress_enabled
-
     wf.step_states[step.id] = "running"
     wf.first_wave.setdefault(step.id, wf.wave)
-    await _update_plan_message(wf)
-    quiet = step.role == wp.RESEARCHER
-    if quiet:
-        progress = HelperProgress(wf.thread, wp.step_label(wf.plan, step),
-                                  title=wp.step_title(step), brief=step.brief,
-                                  max_turns=wp.subagent_max_turns(_limits(wf)))
-        await progress.start()
-    else:
-        progress = BrainProgressHooks(wf.thread, step.brief, label=wp.step_label(wf.plan, step),
-                                      title=wp.step_title(step),
-                                      stream=await progress_enabled(wf.guild_id))
+    _update_board(wf)
+    row = _step_row(wf, step)
+    row.start()
     try:
-        await _step_work(wf, step, progress, quiet, retry)
+        await _step_work(wf, step, row, retry)
     except asyncio.CancelledError:
-        await close_progress(progress)
+        row.stop("Stopped")
         raise
     except Exception:
-        # The workspace went, say. It still fails the job, but no embed or
-        # plan line is left saying it is running.
+        # The workspace went, say. It still fails the job, but no row is left
+        # saying it is running.
         wf.step_states[step.id] = "failed"
-        await progress.finalize(ok=False, note=f"⚠️ {HELPER_FAILED}")
-        await _update_plan_message(wf)
+        row.stop(HELPER_FAILED)
         raise
 
 
-async def _step_work(wf: Workflow, step: wp.Step, progress, quiet: bool,
-                     retry: str | None = None) -> None:
+async def _step_work(wf: Workflow, step: wp.Step, row, retry: str | None = None) -> None:
+    from classes import workflow_board, work_log
     before = wf.results.get(step.id) or {}
-    report, stopped = await _step_attempt(wf, step, progress, retry)
+    report, stopped = await _step_attempt(wf, step, row, retry)
     if (report.status == brain_result.NEEDS_INPUT and not stopped and not wf.cancel_reason):
         question = report.say_to_user or "; ".join(report.facts[:2])
         # No ledger means no way to hear them: never report that as "asked".
@@ -1683,7 +1723,7 @@ async def _step_work(wf: Workflow, step: wp.Step, progress, quiet: bool,
         if answer and not wf.cancel_reason:
             files = report.files_posted
             report, stopped = await _step_attempt(
-                wf, step, progress,
+                wf, step, row,
                 f"You asked the requester: {question}\nThey answered: {answer}\n"
                 "Your files from before are still in your folder: carry on from there.")
             report.files_posted = files + [f for f in report.files_posted if f not in files]
@@ -1700,14 +1740,27 @@ async def _step_work(wf: Workflow, step: wp.Step, progress, quiet: bool,
                                {brain_result.DONE: "done", brain_result.FAILED: "failed"}
                                .get(report.status, "partial"))
     wf.record["steps"] = dict(wf.results)
-    await progress.finalize(ok=report.status == brain_result.DONE,
-                            note=None if stopped is None else f"⚠️ {stopped}",
-                            **({"found": len(report.facts)} if quiet
-                               else {"stopped": stopped is not None}))
-    await _update_plan_message(wf)
+    row.end(wf.step_states[step.id], stopped or workflow_board.summary_of(report),
+            work_log.result_text(report.facts, report.files_posted,
+                                 note=f"⚠️ {stopped}" if stopped else "",
+                                 limit=workflow_board.RESULT_CHARS))
+    await _keep_log(wf, step, row)
 
 
-async def _step_attempt(wf: Workflow, step: wp.Step, progress,
+async def _keep_log(wf: Workflow, step: wp.Step, row) -> None:
+    """The step's full log in its folder, so a later job in this thread can
+    read what was done here. Fail-soft."""
+    from classes.brain import save_log
+    from classes.work_log import log_text
+    try:
+        folder = wf.lease.job_path(step_job_id(wf, step.id))
+        await save_log(wf.lease.session, posixpath.join(folder, "out"),
+                       log_text(step.brief, row.result, row.log, wp.step_title(step)))
+    except Exception as e:
+        logger.info(f"Workflow {wf.id}: could not keep {step.id}'s log: {e!r}")
+
+
+async def _step_attempt(wf: Workflow, step: wp.Step, row,
                         again: str | None) -> tuple[BrainReport, str | None]:
     """One run of a step's helper. `again`: why it is running once more."""
     from classes import workflow_steering
@@ -1716,7 +1769,7 @@ async def _step_attempt(wf: Workflow, step: wp.Step, progress,
     from classes.workspace_tools import _deliver
 
     job_dir, out_dir, marker = await prepare_job(wf.lease, step_job_id(wf, step.id))
-    ctx = _helper_ctx(wf, job_dir=job_dir, out_dir=out_dir)
+    ctx = _helper_ctx(wf, row, job_dir=job_dir, out_dir=out_dir)
     if step.role == wp.RESEARCHER:
         ctx["channel"] = QuietChannel(wf.thread)
     earlier = [f"../{step_job_id(wf, s)}/" for s in wf.results if s != step.id]
@@ -1747,7 +1800,7 @@ async def _step_attempt(wf: Workflow, step: wp.Step, progress,
     outcome = await _agent_run(wf, agent, "\n\n".join(filter(None, parts)),
                                max_turns=wp.subagent_max_turns(_limits(wf)),
                                lane=llm_lanes.SUBAGENT,
-                               workspace=True, progress=progress, caller="workflow_subagent",
+                               workspace=True, progress=row, caller="workflow_subagent",
                                ctx=ctx, steer=(len(wf.steering), step.id), wrap_up=True)
     _keep_shared(wf, ctx)
     if outcome.at_limit:
@@ -1929,7 +1982,7 @@ async def _review(wf: Workflow, queue: list) -> list:
         for step in queue:
             if step.id not in {s.id for s in new_plan.steps}:
                 wf.step_states[step.id] = "skipped"
-        await _update_plan_message(wf)
+        _update_board(wf)
         return wp.order_steps(new_plan)
     return queue
 

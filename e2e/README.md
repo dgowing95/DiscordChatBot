@@ -27,7 +27,7 @@ Structure, never wording:
 | image | The reply has a `generated-image.png` PNG, in its card (a card's files are in its components, not `attachments`) |
 | poll | The bot posts a real Discord poll with at least two answers |
 | workspace task | Asked to make a CSV, the bot asked the brain (`discord_bot_brain_calls_total` went up), which posted a `.csv` file in the channel |
-| workflow | `!workflow <a big research job>` (`WORKFLOW_DEV_INJECT`: a webhook cannot use `/task`, and the brain's own hand-off is the model's choice) starts one within a minute: a plan card and a `🧵 Big job · …` closing card (told apart by their container ids, `core/classes/card_kit.py`) and a reply after it are posted, and `discord_bot_workflows_total` goes up. A webhook cannot press Approve and an unanswered plan is cancelled, so `!workflow` approves its plan at once; it may end done or partly done |
+| workflow | `!workflow <a big research job>` (`WORKFLOW_DEV_INJECT`: a webhook cannot use `/task`, and the brain's own hand-off is the model's choice) starts one within a minute: a plan card and a `🧵 Big job · …` closing card (told apart by their labels) and a reply after it are posted, and `discord_bot_workflows_total` goes up. A webhook cannot press Approve and an unanswered plan is cancelled, so `!workflow` approves its plan at once; it may end done or partly done |
 | voice call | `!voice_join` joins the voice channel (Discord shows it), the greeting is spoken, a spoken question is answered aloud, and "leave" ends the call |
 | dashboard up | The admin dashboard answers `/healthz` |
 | dashboard signed out | `GET /settings` with no session redirects to `/login` |

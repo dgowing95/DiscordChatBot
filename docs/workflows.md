@@ -47,8 +47,10 @@ one brain call can.
 ## While it works
 
 - Each step is done by a helper. Research steps that do not depend on each other run side by side,
-  two at a time. The plan shows each step's state (⏳ waiting, ▶️ running, ✅ done). Files and pictures
-  a step makes are posted in the thread. A research step shows as one card with the last thing it did.
+  two at a time. Once approved, the plan's card shows a line per step: its state (▫️ waiting,
+  ⏳ running, ✅ done) and what it is doing or found. Click a step to open it and see everything it did.
+  The full log is attached there when the job ends. Files and pictures a step makes are posted in the
+  thread.
 - Write in the thread to steer it. Your message gets 📨 and goes to the steps it is about: "make the
   graph green" reaches the step making the graph, not the one writing the report. A helper already
   working sees it the next time it thinks (in a long command, when that ends). The bot answers it

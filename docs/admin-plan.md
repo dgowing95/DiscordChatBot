@@ -203,7 +203,7 @@ Formats, so that two builders write the same thing:
   the row redrawn, when the stored value is no longer that one.
 
 The per-server settings that are already in Redis (personality, temperature, reply chance, voice
-name, speed and wake word, workspace progress) keep their keys. The dashboard reads and writes them
+name, speed and wake word) keep their keys. The dashboard reads and writes them
 through `config_manager`; they are not moved.
 
 ### 4.3 How a value is resolved
@@ -589,7 +589,7 @@ a warning for as long as it is off.
 | Blocked users | The list, with each id's name and an optional note (why, when, by whom) | Add by id, remove |
 | Servers | Every server the bot is in: name, members, overrides in force, running work | Open one |
 | Server · Settings | Server-scope settings, each either "uses global" or overridden | Override, use global |
-| Server · Personality and chat | Personality, temperature, reply chance, voice name, speed and wake word, workspace progress | Edit |
+| Server · Personality and chat | Personality, temperature, reply chance, voice name, speed and wake word | Edit |
 | Running work | Brain calls and workflows across all servers: server, channel, who asked, the request (shortened), how long, what it is doing now, turns and tokens so far | Cancel |
 | Schedules | Upcoming runs across all servers, soonest first | Open the entry |
 | Server · Schedules and rules | Schedules, follow-ups and rules: state, next run, last result, who last edited | Pause, resume, delete |

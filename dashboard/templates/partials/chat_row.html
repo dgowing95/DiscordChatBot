@@ -17,11 +17,6 @@
     {% if field.kind == "textarea" %}
     <textarea id="value-{{ name }}" name="value" rows="6"{% if item.error %} aria-invalid="true"{% endif %}>
 {{ item.value }}</textarea>
-    {% elif field.kind == "switch" %}
-    <span id="value-{{ name }}" class="setting-switch" role="radiogroup" aria-label="{{ field.label }}">
-      <label class="check"><input type="radio" name="value" value="1"{% if item.value == "1" %} checked{% endif %}> On</label>
-      <label class="check"><input type="radio" name="value" value="0"{% if item.value == "0" %} checked{% endif %}> Off</label>
-    </span>
     {% elif field.kind == "number" %}
     <input id="value-{{ name }}" type="number" name="value" value="{{ item.value }}" placeholder="Default"
            min="{{ field.min }}" max="{{ field.max }}" step="{{ field.step }}"{% if item.error %} aria-invalid="true"{% endif %}>
