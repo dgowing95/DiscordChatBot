@@ -139,7 +139,7 @@ dashboard/               # the admin dashboard: a web service of its own (runtim
   settings_store.py      # the one place it reads and writes stored settings
   chat_store.py          # the one place it reads and writes a server's personality and chat values
   published.py           # the one place it reads the servers' list and the running work core publishes
-  views/                 # one module per page: overview, running, servers, global_settings, blocked, requests_page
+  views/                 # one module per page: overview, running, servers, global_settings, blocked, requests_page, schedules
   templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
   tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
   Dockerfile, requirements.txt
@@ -402,7 +402,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 9. **Schedules and rules** (`docs/automations.md`), stored under `dcb:automations:v1`. Automatic work
    rides the same queue as chat (`AutomationJob`), so `QUEUE_WORKERS` and the channel locks bound it.
    `schedule_forever` polls due schedules every 15 s and admits only what the queue has room for; an
-   admitted rule replaces the ordinary reply. An automatic run has no source message (`automatic=True`,
+   admitted rule replaces the ordinary reply. The dashboard can pause, resume and delete entries
+   (runtime item 15); where the feature is switched off for one server, its due schedules stay due
+   and others' still run. An automatic run has no source message (`automatic=True`,
    `actor_id` = the entry's last editor): no memory or automation tools, no memories, no double replies.
    A started run is never replayed, since tools may already have posted. It never starts a workflow
    (`brain_policy.effective_tier`, and `workflows.start_workflow` refuses one): nobody is there to
@@ -667,9 +669,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 15. **The admin dashboard** (`dashboard/`, `docs/admin.md` for whoever runs it; installed by the
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
     own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
-    Discord login, the Overview, Running work, Servers (the list, a server's Settings tab and its
-    Personality and chat tab), Global settings, Blocked users and Requests
-    (`docs/admin-progress.md` says what is built and what comes next).
+    Discord login, the Overview, Running work, Servers (the list, a server's Settings, Personality
+    and chat, and Schedules and rules tabs), Global settings, Blocked users, Requests and
+    Schedules (`docs/admin-progress.md` says what is built and what comes next).
 
     | Concern | Where it lives |
     |---|---|
@@ -678,6 +680,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | Login, sessions, `require()` / `can()`, sign-in limits | `dashboard/auth.py` |
     | Reading and writing stored settings | `dashboard/settings_store.py` |
     | The Running work page and Cancel | `dashboard/views/running.py` |
+    | The Schedules page, a server's schedules and rules, pause / resume / delete | `dashboard/views/schedules.py` |
     | The servers' list and the running work, as core publishes them | `dashboard/published.py` |
     | The Servers list and a server's two tabs | `dashboard/views/servers.py` |
     | A server's personality and chat values | `dashboard/chat_store.py` |
@@ -737,6 +740,14 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       `chat_store.py` and `config_manager.py`, with a compare-and-set on what the page drew. These
       keys are NOT per instance, so for a server the bot is not in the tab shows nothing and saves
       are refused.
+    - **Schedules and rules are only paused, resumed and deleted here**, through
+      `AutomationStore.update(admin_edit={"by", "name"}, limits=...)`. That keeps `editor_id` and
+      `updated_at` (runs act as the editor) and notes the operator in `admin_edit`, which is never
+      shown to the model or in Discord (`automation_policy.without_admin_edit`). Never add an edit
+      of the text or the timing, and never guess an admin edit from an id. A resume takes the
+      server's limits from `settings_store.resolved`, never this process's env; unreadable limits
+      mean no resume. An entry's text is conversation content: cut on the page, never audited.
+      Actions: `schedule.pause` / `resume` / `delete` (rules too; the kind is in `detail`).
     - **A Requests form carries the request's `by` / `at` and the feature's state as drawn**.
       Approve is `save_guild` and then `feature_requests.decide(..., at=...)`, two steps, so a
       retry must stay safe.
@@ -745,8 +756,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       characters in the entry.
     - **What core tells it** (`admin_status.py`, only with `DASHBOARD_ENABLED`): the `core` key
       every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
-      stored values it refused), the `guilds` hash (on ready and on join / leave / rename) and
-      names in `users`. A missing `core` key is how the dashboard knows the bot is down.
+      stored values it refused), the `guilds` hash (on ready and on join / leave / rename), one
+      `guild:<id>:channels` hash of channel names per server (also on channel create / delete /
+      rename; categories and threads are left out) and names in `users`. A missing `core` key is how the dashboard knows the bot is down.
     - **The `runs` hash** holds one entry per running brain call and workflow: ids of the server,
       channel and person, the request, kind, start, state, status line, turns and tokens. One writer
       (`admin_status.RunPublisher`) writes a run when it appears and ends, and every 5 s between.

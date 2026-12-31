@@ -20,6 +20,20 @@ def number(value) -> int | None:
     return int(value) if math.isfinite(value) else None
 
 
+async def channel_names(pairs) -> dict:
+    """(server id, channel id), both text -> the channel's name, for those core
+    listed. A thread is not listed, so its id is shown instead."""
+    wanted = sorted({(guild, channel) for guild, channel in pairs if guild and channel})
+    if not wanted:
+        return {}
+    async with redis_store.redis().pipeline(transaction=False) as pipe:
+        for guild, channel in wanted:
+            pipe.hget(redis_store.key(admin_protocol.channels_part(guild)), channel)
+        # A key of another type answers with its error, and names nothing.
+        names = await pipe.execute(raise_on_error=False)
+    return {pair: name[:NAME_MAX] for pair, name in zip(wanted, names) if isinstance(name, str) and name}
+
+
 async def servers() -> dict:
     """Server id (text) -> {"name", "members"}."""
     stored = await redis_store.get_hash(redis_store.key(admin_protocol.GUILDS)) or {}

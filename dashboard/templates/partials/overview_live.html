@@ -85,6 +85,27 @@
   </section>
   {% endif %}
 
+  {% if upcoming %}
+  <section>
+    <h2>Upcoming schedules</h2>
+    {% if upcoming.unread %}
+    <p>The schedules could not be read just now.</p>
+    {% elif upcoming.rows %}
+    <ul class="items card">
+      {% for row in upcoming.rows %}
+      <li>
+        <span><a id="overview-schedule-{{ row.id }}" href="/servers/{{ row.guild }}/schedules#entry-{{ row.id }}">{{ row.server }}</a> {{ row.action }}</span>
+        <span class="muted">{% if row.waiting %}Waiting: {{ row.waiting|lower }}{% else %}{{ row.when }}{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p><a id="overview-schedules" href="/schedules">Show all schedules</a></p>
+    {% else %}
+    <p class="empty">No schedule is waiting to run.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <section>
     <h2>Recent changes</h2>
     {% if changes %}

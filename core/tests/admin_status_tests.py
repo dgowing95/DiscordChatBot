@@ -43,6 +43,31 @@ class FakeRedis:
         for field in fields:
             self.hashes.get(name, {}).pop(field, None)
 
+    def pipeline(self, transaction=True):
+        return _Pipeline(self)
+
+
+class _Pipeline:
+    def __init__(self, redis):
+        self.redis, self.queue = redis, []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        pass
+
+    def delete(self, name):
+        self.queue.append(lambda: self.redis.hashes.pop(name, None))
+
+    def hset(self, name, mapping):
+        self.queue.append(lambda: self.redis.hashes.setdefault(name, {}).update(mapping))
+
+    async def execute(self):
+        self.redis._check()
+        for step in self.queue:
+            step()
+
 
 @pytest.fixture(autouse=True)
 def _lanes():
@@ -201,3 +226,57 @@ async def test_the_loop_goes_on_at_its_interval_past_errors(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await status.run_forever()
     assert waits == [10, 10] and CORE in redis.values
+
+
+def _with_channels(guild_id, *channels):
+    guild = _guild(guild_id)
+    guild.channels = [SimpleNamespace(id=ident, name=name, type=kind) for ident, name, kind in channels]
+    return guild
+
+
+def _channel_key(guild_id):
+    return protocol.key(INSTANCE, protocol.channels_part(guild_id))
+
+
+@pytest.mark.asyncio
+async def test_each_servers_channels_are_listed_and_replaced():
+    redis = FakeRedis()
+    status = _status(redis)
+    await status.publish_guilds(lambda: [
+        _with_channels(GUILD, (1, "general", "text"), (2, "x" * 200, "voice"), (3, "Rooms", "category")),
+        _with_channels(OTHER_GUILD, (4, "other", "text"))])
+    assert redis.hashes[_channel_key(GUILD)] == {"1": "general", "2": "x" * 100}
+    assert redis.hashes[_channel_key(OTHER_GUILD)] == {"4": "other"}
+
+    await status.set_channels(_with_channels(GUILD, (1, "renamed", "text")))
+    assert redis.hashes[_channel_key(GUILD)] == {"1": "renamed"}
+
+    await status.remove_guild(GUILD)
+    assert _channel_key(GUILD) not in redis.hashes and _channel_key(OTHER_GUILD) in redis.hashes
+    await status.publish_guilds(lambda: [])
+    assert _channel_key(OTHER_GUILD) not in redis.hashes
+
+
+@pytest.mark.asyncio
+async def test_a_server_joined_writes_its_channels_and_an_away_one_keeps_them():
+    redis = FakeRedis()
+    status = _status(redis)
+    await status.set_guild(_with_channels(GUILD, (1, "general", "text")))
+    away = SimpleNamespace(id=GUILD, name="", icon=None, member_count=None, channels=[], unavailable=True)
+    await status.publish_guilds(lambda: [away])
+    await status.set_channels(away)
+    assert redis.hashes[_channel_key(GUILD)] == {"1": "general"}
+
+
+@pytest.mark.asyncio
+async def test_channels_missed_while_redis_was_away_are_written_again():
+    redis = FakeRedis()
+    status = _status(redis)
+    guild = _with_channels(GUILD, (1, "general", "text"))
+    await status.publish_guilds(lambda: [guild])
+    redis.down = True
+    guild.channels[0].name = "renamed"
+    await status.set_channels(guild)
+    redis.down = False
+    await status.tick()
+    assert redis.hashes[_channel_key(GUILD)] == {"1": "renamed"}

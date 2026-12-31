@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Schedules</h1>
+  <p class="page-lead">The next runs in every server, soonest first. Times are in each schedule's own timezone. Rules have no set time: they are on each server's own page.</p>
+</div>
+{% if unread %}
+<div class="notice notice-warn"><p>The list could not be read just now.</p></div>
+{% elif rows %}
+<div class="card">
+  <ul class="items">
+    {% for row in rows %}
+    <li>
+      <div class="running-what">
+        <p class="running-head">
+          <span class="running-server">{{ row.server }}</span>
+          <span class="muted mono">#{{ row.channel }}</span>
+          {% if row.waiting %}<span class="badge state-waiting">Waiting</span>{% elif row.due %}<span class="badge state-active">Due now</span>{% endif %}
+        </p>
+        <p>{{ row.action }}</p>
+        <p class="running-facts muted">
+          <span>{{ row.kind }}</span>
+          <span>{{ row.when }}</span>
+          {% if row.waiting %}<span>{{ row.waiting }}</span>{% endif %}
+        </p>
+      </div>
+      <a class="button" href="/servers/{{ row.guild }}/schedules#entry-{{ row.id }}">Open</a>
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+{% else %}
+<p class="empty">No schedule is waiting to run. Members make them in Discord with /schedule.</p>
+{% endif %}
+{% if more %}<p class="muted">Only the soonest are shown. Not shown: {{ more }} more.</p>{% endif %}
+{% endblock %}

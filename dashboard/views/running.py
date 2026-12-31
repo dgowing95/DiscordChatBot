@@ -150,14 +150,14 @@ async def _context(handled: str = "") -> dict:
         return {"unread": True}
     servers = await published.servers()
     names = await redis_store.get_hash(redis_store.key(admin_protocol.USERS)) or {}
+    channels = await published.channel_names((run["guild"], run["channel"]) for run in runs[:ROWS_MAX])
     rows = []
     for run in runs[:ROWS_MAX]:
         label, colour = STATES[run["state"]]
         rows.append({
             "id": run["id"],
             "server": servers.get(run["guild"], {}).get("name") or run["guild"] or "Unknown server",
-            # Only the id is published: phase 5 brings channel names.
-            "channel": run["channel"],
+            "channel": channels.get((run["guild"], run["channel"])) or run["channel"],
             "who": ((fresh_name(names.get(run["user"]))[:published.NAME_MAX] or run["user"])
                     if run["user"] else "automatic"),
             "kind": KINDS[run["kind"]],

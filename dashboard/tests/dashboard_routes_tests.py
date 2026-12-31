@@ -111,7 +111,7 @@ def test_the_menu_pages(client, path, title):
 
 def test_the_menu_order():
     assert [path for path, _ in dashboard_app.MENU] == [
-        "/", "/running", "/servers", "/settings", "/blocked", "/requests"]
+        "/", "/running", "/servers", "/settings", "/blocked", "/requests", "/schedules"]
 
 
 def test_the_bot_state(client, fake_redis, clock):
@@ -174,6 +174,8 @@ ASKS = {
     ("GET", "/requests"): ("requests.read", None),
     ("POST", "/requests/{guild_id}/{feature}/approve"): ("requests.write", SERVER_ID),
     ("POST", "/requests/{guild_id}/{feature}/refuse"): ("requests.write", SERVER_ID),
+    ("GET", "/servers/{guild_id}/schedules"): ("schedules.read", SERVER_ID),
+    ("POST", "/servers/{guild_id}/schedules/{ident}/{verb}"): ("schedules.write", SERVER_ID),
 }
 
 
@@ -190,5 +192,6 @@ def test_the_servers_and_requests_routes_ask_for_the_right_thing(web, client, mo
     for (method, path), expected in ASKS.items():
         asked.clear()
         url = path.replace("{guild_id}", SERVER_ID).replace("{name}", "system").replace("{feature}", "skills")
+        url = url.replace("{ident}", "0" * 10).replace("{verb}", "pause")
         assert client.request(method, url).status_code == 403
         assert asked == [expected], f"{method} {path}"

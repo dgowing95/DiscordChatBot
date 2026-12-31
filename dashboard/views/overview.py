@@ -1,7 +1,6 @@
 """The Overview page (docs/admin-plan.md, 6.3): the bot's state, what needs
-attention, the running work and what changed lately. It changes nothing.
-
-Schedules are left out until the phase that shows them.
+attention, the running work, the next schedules and what changed lately. It
+changes nothing.
 
 **Nothing old is shown as live.** Core's state expires 30 seconds after core
 stops writing it, so the numbers, and the servers' list that outlives it, are
@@ -22,13 +21,14 @@ from dashboard import auth, chat_store, config, published, redis_store, settings
 from dashboard.app import render
 from dashboard.auth import User, require
 from dashboard.published import number as _number
-from dashboard.views import running
+from dashboard.views import running, schedules
 from dashboard.views.requests_page import open_requests
 
 router = APIRouter()
 
 SERVERS_SHOWN = 10
 CHANGES_SHOWN = 10
+UPCOMING_SHOWN = 5
 VALUE_SHOWN = 60
 REASON_SHOWN = 200
 
@@ -230,6 +230,9 @@ _CANCEL_WORDS = {
 }
 
 
+_SCHEDULE_WORDS = {"schedule.pause": "paused", "schedule.resume": "resumed", "schedule.delete": "deleted"}
+
+
 def _what(entry: dict) -> str:
     """One audit entry in plain words. Unknown actions keep their own name."""
     action, target = str(entry.get("action", "")), str(entry.get("target", ""))
@@ -241,6 +244,12 @@ def _what(entry: dict) -> str:
         return "signed in"
     if action == "sign-out":
         return "signed out"
+    if action in _SCHEDULE_WORDS:
+        kind = entry.get("detail")
+        work = f"a {kind if kind in ('schedule', 'follow-up', 'rule') else 'schedule'} ({_cut(target)})"
+        if new == "unknown":
+            return f"tried to {action.removeprefix('schedule.')} {work}; it could not be confirmed"
+        return f"{_SCHEDULE_WORDS[action]} {work}"
     if action in ("brain.cancel", "workflow.cancel"):
         work = "a brain call" if action == "brain.cancel" else "a workflow"
         return _CANCEL_WORDS.get(new, "tried to stop {}").format(work)
@@ -324,8 +333,12 @@ async def _overview(request: Request, user: User) -> dict:
         }
     # The top bar's words for a silent bot, so the two never differ.
     bot = getattr(request.state, "bot", None) or {}
+    upcoming = None
+    if auth.can(user, "schedules.read"):
+        upcoming = await schedules.soonest(UPCOMING_SHOWN)
     return {
         "live": live,
+        "upcoming": upcoming,
         "never": never,
         "silent": bot.get("text") or "The bot has not reported in. Changes are saved and apply when it is back.",
         "warnings": _warnings(core, stored, settings_store.rows(stored), servers) + await _request_warning(),

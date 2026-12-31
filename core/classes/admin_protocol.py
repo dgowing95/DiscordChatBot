@@ -27,6 +27,13 @@ AUDIT = "audit"          # stream: who did what (the dashboard writes it)
 REFUSED = "refused"      # list: refused sign-ins, apart from the audit log
 REQUESTS = "requests"    # hash: "<server id>:<feature>" -> a feature request (feature_requests.py)
 
+
+
+def channels_part(guild_id) -> str:
+    """The key part of one server's hash: channel id -> name."""
+    return f"guild:{guild_id}:channels"
+
+
 CORE_INTERVAL_SECONDS = 10    # core writes its state this often
 CORE_TTL_SECONDS = 30         # and it expires after this: three missed writes
 COMMAND_MAX_AGE_SECONDS = 15  # an older command is dropped, never carried out late

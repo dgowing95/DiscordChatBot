@@ -233,10 +233,16 @@ def timing_text(timing, tz_name):
     return f"{text} ({tz_name})"
 
 
+def without_admin_edit(row):
+    """A record without the dashboard's note of who changed it (`admin_edit`).
+    What the model or a channel is shown never names an operator."""
+    return {key: value for key, value in row.items() if key != "admin_edit"}
+
+
 def describe(row):
     """A copy of a record with its timing and next run spelled out, so a
     person or the model can report them without converting epoch seconds."""
-    out = dict(row)
+    out = without_admin_edit(row)
     if row.get("kind") == "schedule":
         out["timing_summary"] = schedule_text(row)
         if row.get("status") == "enabled" and row.get("next_run"):
