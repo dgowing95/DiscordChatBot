@@ -1,8 +1,8 @@
 # Admin dashboard: architecture and plan
 
 A plan for an operator's web dashboard for the bot. It says what to build, where each part lives,
-and in which order. The per-setting list is in [admin-settings.md](admin-settings.md). What has
-been built so far is in [admin-progress.md](admin-progress.md).
+and in which order. The per-setting list is in [admin-settings.md](admin-settings.md). All
+eight phases are built; [admin-progress.md](admin-progress.md) says where the result differs.
 
 The bot is open source and anyone may host it, on a private network or on the public internet. The
 design therefore assumes the dashboard can be reached by strangers and must hold up to that.

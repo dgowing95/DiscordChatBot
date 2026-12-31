@@ -158,9 +158,9 @@ voicesidecar/            # Node: Discord voice I/O (@discordjs/voice, DAVE); REA
 docs/                    # user guides (automations, events, voice) and upgrading-to-v3.md;
                          #   cards.md is for developers: how to build and extend the bot's cards;
                          #   admin.md is the dashboard's guide for whoever runs the bot;
-                         #   admin-plan.md, admin-settings.md, admin-progress.md: how it is being built,
-                         #   one phase per pull request (start at admin-plan.md's "How to work on this");
-                         #   runtime items 14 and 15 are what exists of it so far
+                         #   admin-plan.md, admin-settings.md, admin-progress.md: how it was built,
+                         #   one phase per pull request, and where it differs from the plan;
+                         #   runtime items 14 and 15 say how it works
 e2e/                     # end-to-end CI (README.md there)
 charts/dis-ai-bot/       # Helm chart: credentials in templates/secret.yaml, the rest in
                          #   configmap.yaml; llm.engine picks llamacpp.yaml (default) or strata.yaml
@@ -673,11 +673,11 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 
 15. **The admin dashboard** (`dashboard/`, `docs/admin.md` for whoever runs it; installed by the
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
-    own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
+    own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. Its pages: the
     Discord login, the Overview, Running work, Servers (the list, a server's Settings, Personality
     and chat, Schedules and rules, Workflows, Workspace, Skills and Memories tabs), Global settings,
-    Blocked users, Requests, Schedules, Audit log and Usage (`docs/admin-progress.md` says what is
-    built and what comes next).
+    Blocked users, Requests, Schedules, Audit log and Usage (`docs/admin-progress.md` says how it
+    was built and where it differs from the plan).
 
     | Concern | Where it lives |
     |---|---|

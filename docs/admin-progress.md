@@ -1,6 +1,6 @@
 # Admin dashboard: progress
 
-Where the build of the admin dashboard stands. The plan is [admin-plan.md](admin-plan.md); its
+How the admin dashboard was built: all eight phases are done. The plan is [admin-plan.md](admin-plan.md); its
 section "How to work on this" says how this file is kept. In short: one phase per pull request, and
 the pull request that does a phase also updates this file.
 
@@ -540,6 +540,10 @@ Differences from the plan:
   have the same gap).
 - **The Usage page shows fewer servers on a longer range**: at most about 600 keys a request.
 - **The permission names** `audit.read` and `usage.read` were chosen here.
+
+- **Shutdown has a limit** (with the dashboard off too): the cancelled loops and workflows together
+  get `TASK_STOP_SECONDS` (10 s), then the workspaces are saved whatever is left. It used to wait
+  for ever. A queue worker stops on `Bot.stopping`, never on its task's cancel count.
 
 Notes for later phases:
 

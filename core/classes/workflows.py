@@ -2261,14 +2261,21 @@ async def interrupt_all(client) -> int:
     return len(records)
 
 
-async def shutdown() -> None:
+async def shutdown(timeout: float) -> None:
     """At core shutdown: cancels running workflows; they stay live in Redis
-    so the next start marks them INTERRUPTED and tells their threads."""
+    so the next start marks them INTERRUPTED and tells their threads. Waits at
+    most `timeout` seconds: the workspaces are saved after this."""
     tasks = [wf.task for wf in _RUNNING.values() if wf.task is not None]
     for task in tasks:
         task.cancel()
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        done, running = await asyncio.wait(tasks, timeout=timeout)
+        for task in done:
+            if not task.cancelled():
+                task.exception()   # retrieved, as gather did
+        if running:
+            logger.error(f"Shutdown: {len(running)} workflow(s) did not stop within "
+                         f"{timeout:.0f}s; going on without them")
 
 
 def starter_card(request: str, note: str = "") -> K.CardSpec:

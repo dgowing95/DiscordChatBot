@@ -149,6 +149,8 @@ class Bot(discord.Client):
             await super().close()
 
     async def _shut_down(self):
+        self.stopping = True
+        deadline = asyncio.get_running_loop().time() + TASK_STOP_SECONDS
         tasks = list(getattr(self, "background_tasks", []))
         if getattr(self, "settings_task", None):
             tasks.append(self.settings_task)
@@ -188,7 +190,8 @@ class Bot(discord.Client):
         # Running workflows are cancelled but left live, so the next start
         # marks them interrupted and tells their threads.
         from classes import workflows
-        await workflows.shutdown()
+        left = deadline - asyncio.get_running_loop().time()
+        await workflows.shutdown(max(WORKFLOW_STOP_MIN_SECONDS, left))
         # The last counts, once nothing is left to call a model.
         if self.usage is not None:
             await self.usage.close()
@@ -356,9 +359,12 @@ async def cancel_workflow(args: dict, by: str) -> str:
 # "started": under the command's own limit, which would cancel the reset.
 RESET_ANSWER_SECONDS = 5.0
 RESET_SHUTDOWN_SECONDS = 10.0
-# The longest shutdown waits for its cancelled loops. It comes out of the 30 s
-# the pod's grace period has beyond the workspace saves (templates/core.yaml).
+# The longest shutdown waits for its cancelled loops and then for the cancelled
+# workflows, together (a workflow gets its minimum even when the loops used it
+# all). It comes out of the 30 s the pod's grace period has beyond the
+# workspace saves (templates/core.yaml).
 TASK_STOP_SECONDS = 10.0
+WORKFLOW_STOP_MIN_SECONDS = 3.0
 _resets: set = set()   # the running ones, so none is garbage-collected
 
 _RESET = {
@@ -1108,8 +1114,10 @@ async def _process_messages():
         with runtime_settings.use_guild(_item_guild_id(message)):
             await _process_item(message)
         # A cancel inside a watched pipeline can come out as an ordinary error,
-        # which was caught on the way: the worker must still stop.
-        if asyncio.current_task().cancelling():
+        # which was caught on the way: the worker must still stop. The flag and
+        # not cancelling(): an item runs libraries that may take a cancel of
+        # their own without uncancel(), which must not end a healthy worker.
+        if getattr(client, "stopping", False):
             raise asyncio.CancelledError
 
 

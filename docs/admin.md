@@ -4,9 +4,9 @@ A web page for the bot's operators: the bot's limits and feature switches, the b
 the bot is doing, behind a Discord login. It is its own small service (`dashboard/`), installed by
 the chart when `dashboard.enabled` is true. With it off, nothing about the bot changes.
 
-This guide is for whoever runs the bot. It covers what exists so far: signing in, the Overview, the
-running work, the servers and their schedules and rules, the global settings, the blocked users and
-the feature requests. More pages come with later releases.
+This guide is for whoever runs the bot. It covers signing in and every page: the Overview, the
+running work, the servers with all their tabs, the global settings, the blocked users, the feature
+requests, the schedules, the audit log and the usage.
 
 ## What it can and cannot reach
 
