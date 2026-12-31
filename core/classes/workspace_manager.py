@@ -733,6 +733,14 @@ class Workspaces:
             logger.warning(f"Workspace: could not stop guild {guild}'s container: {e}")
 
     async def _delete_container(self, session) -> None:
+        """Its files are saved, or are to be wiped. Killed in a thread first:
+        the SDK's delete() stops a running container on the event loop, and
+        the container only gives in after Docker's 10 s, so the whole bot
+        stood still for that long."""
+        def _kill():
+            self.docker.containers.get(session.state.container_id).kill()
+        with contextlib.suppress(Exception):   # gone or stopped already
+            await asyncio.wait_for(asyncio.to_thread(_kill), DELETE_TIMEOUT)
         try:
             await asyncio.wait_for(asyncio.shield(self.sandbox_client.delete(session)),
                                    DELETE_TIMEOUT)

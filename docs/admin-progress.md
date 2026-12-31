@@ -546,6 +546,8 @@ Differences from the plan:
   for ever. A queue worker stops on `Bot.stopping`, never on its task's cancel count. The save
   itself first waits up to 5 s for cancelled brain calls to give their workspace back: before, a
   bot stopped in the middle of a brain call did not save that workspace (found in a live check).
+- **Removing a workspace's container no longer holds the bot up** (dashboard off too): the SDK
+  stops it on the event loop, 10 s for every idle stop and reset. It is killed in a thread first.
 
 Notes for later phases:
 

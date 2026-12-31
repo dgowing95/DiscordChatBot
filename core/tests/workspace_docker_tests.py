@@ -10,8 +10,10 @@ Every container it makes carries an instance label of its own
 (dcb-test-<random>), so no other bot's container is ever touched, and they are
 all removed afterwards.
 """
+import asyncio
 import json
 import os
+import time
 import uuid
 
 import pytest
@@ -191,3 +193,28 @@ async def test_a_removed_container_is_replaced(real, saved):
         assert note == ("before" if saved else "")
     assert real.containers() == {new}
     assert real.record()["container_id"] == new
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["stop", "reset"])
+async def test_removing_a_container_does_not_hold_the_bot_up(real, how):
+    """The SDK stops it on the event loop, for up to 10 s: everything the bot
+    does stood still meanwhile."""
+    manager = real.manager()
+    async with manager.acquire(GUILD) as lease:
+        await _run(lease.session, "true")
+    longest = 0.0
+
+    async def watch():
+        nonlocal longest
+        while True:
+            before = time.monotonic()
+            await asyncio.sleep(0.05)
+            longest = max(longest, time.monotonic() - before)
+
+    watching = asyncio.create_task(watch())
+    await asyncio.sleep(0)
+    await getattr(manager, how)(GUILD)
+    await asyncio.sleep(0.2)      # so that watch() sees the last gap as well
+    watching.cancel()
+    assert not real.containers() and longest < 2

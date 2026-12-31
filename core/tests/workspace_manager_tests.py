@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 import itertools
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -149,7 +150,11 @@ class FakeDaemon:
 
         def stop(timeout=None):
             daemon.containers[cid]["status"] = "exited"
-        return SimpleNamespace(id=cid, remove=remove, stop=stop,
+
+        def kill():
+            daemon.log.append(("kill", cid, threading.current_thread() is threading.main_thread()))
+            daemon.containers[cid]["status"] = "exited"
+        return SimpleNamespace(id=cid, remove=remove, stop=stop, kill=kill,
                                labels=daemon.containers[cid]["labels"],
                                status=daemon.containers[cid]["status"])
 
@@ -555,6 +560,18 @@ async def test_shutdown_snapshots_changed_workspaces_and_leaves_them_running():
     assert "guild-a" in env.store.data and "guild-b" not in env.store.data
     assert a.session.state.container_id in env.daemon.containers
     assert b.session.state.container_id in env.daemon.containers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["stop", "reset"])
+async def test_a_container_is_killed_off_the_loop_before_the_sdk_removes_it(how):
+    env = Env()
+    manager = env.manager()
+    lease = await _use(manager)
+    cid = lease.session.state.container_id
+    await getattr(manager, how)("1")
+    assert ("kill", cid, False) in env.daemon.log and cid not in env.daemon.containers
+    assert ("guild-1" in env.store.data) == (how == "stop")
 
 
 @pytest.mark.asyncio
