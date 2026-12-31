@@ -335,7 +335,7 @@ async def _overview(request: Request, user: User) -> dict:
     bot = getattr(request.state, "bot", None) or {}
     upcoming = None
     if auth.can(user, "schedules.read"):
-        upcoming = await schedules.soonest(UPCOMING_SHOWN)
+        upcoming = await schedules.soonest(UPCOMING_SHOWN, waiting=False)
     return {
         "live": live,
         "upcoming": upcoming,

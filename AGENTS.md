@@ -744,8 +744,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       `AutomationStore.update(admin_edit={"by", "name"}, limits=...)`. That keeps `editor_id` and
       `updated_at` (runs act as the editor) and notes the operator in `admin_edit`, which is never
       shown to the model or in Discord (`automation_policy.without_admin_edit`). Never add an edit
-      of the text or the timing, and never guess an admin edit from an id. A resume takes the
-      server's limits from `settings_store.resolved`, never this process's env; unreadable limits
+      of the text or the timing, and never guess an admin edit from an id. A resume checks the
+      minimum interval and no quota, like `/schedule resume`; it takes the server's limits from `settings_store.resolved`, never this process's env; unreadable limits
       mean no resume. An entry's text is conversation content: cut on the page, never audited.
       Actions: `schedule.pause` / `resume` / `delete` (rules too; the kind is in `detail`).
     - **A Requests form carries the request's `by` / `at` and the feature's state as drawn**.

@@ -9,12 +9,14 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError, WatchError
 
 from classes import admin_protocol, automation_runner, runtime_settings
 from classes.automation_policy import describe, settings as policy_settings
-from classes.automation_store import AutomationError, AutomationStore, QuotaError, StaleError
+from classes.automation_store import AutomationError, AutomationStore, StaleError
 
 from dashboard.views import schedules
+from fake_redis import FakePipeline
 
 GUILD = "223456789012345678"
 OTHER_GUILD = "333456789012345678"
@@ -212,18 +214,13 @@ def test_a_change_made_between_the_read_and_the_write_is_a_conflict(page, store,
     assert reply.status_code == 409 and record(redis, row)["status"] == "enabled" and not audited(redis)
 
 
-def test_a_resume_is_checked_against_the_servers_own_limit(page, store, redis):
+def test_a_resume_checks_no_count_limit_as_in_discord(page, store, redis):
     first, second = make(store), make(store, action="second")
     press(page, first, "pause")
-    override(redis, GUILD, SCHEDULE_MAX_PER_GUILD="1")
+    override(redis, GUILD, SCHEDULE_MAX_PER_GUILD="0")
 
-    reply = press(page, first, "resume")
-
-    assert reply.status_code == 422 and "as many of these as it now allows" in reply.text
-    assert record(redis, first)["status"] == "paused"
-    override(redis, GUILD, SCHEDULE_MAX_PER_GUILD="2")
     assert press(page, first, "resume").status_code == 303
-    assert second
+    assert record(redis, first)["status"] == "enabled" and second
 
 
 def test_a_resume_is_checked_against_the_servers_own_interval(page, store, redis, monkeypatch):
@@ -304,6 +301,8 @@ def test_the_tab_lists_each_kind_with_its_channel(page, store):
     ("The last editor is no longer in the server", "Resuming from here will not help"),
     ("The last editor no longer has access to this channel", "Resuming from here will not help"),
     ("The bot can no longer send in this channel", "once the bot may send there again"),
+    ("The channel or the last editor is no longer in the server", "take it over with /schedule resume"),
+    ("It can no longer run as configured", "take it over with /schedule resume"),
     ("Repeating schedules must be at least 9 hours apart", "at least 9 hours apart"),
 ])
 def test_a_suspended_entry_says_why(page, store, redis, detail, words):
@@ -313,7 +312,7 @@ def test_a_suspended_entry_says_why(page, store, redis, detail, words):
 
     text = page.get(f"/servers/{GUILD}/schedules").text
 
-    assert "Why it is suspended" in text and words in text and "/resume" in text
+    assert "Why it is suspended" in text and words in text
 
 
 def test_hostile_records_are_never_an_error_page_and_are_escaped(page, store, redis):
@@ -415,3 +414,120 @@ def test_a_switched_off_server_keeps_its_due_run_and_never_starves_another(store
     do(store.finish(job.records[0], "completed"))
     assert do(poll()) == []
     assert record(redis, rows[0])["next_run"] > datetime.now(timezone.utc).timestamp()
+
+
+# --- review findings ----------------------------------------------------------------
+@pytest.mark.parametrize("followup, words", [(False, "/schedule edit and then resuming"),
+                                             (True, "can only be deleted")])
+def test_a_suspended_one_off_says_what_a_member_can_still_do(page, store, redis, followup, words):
+    row = make(store, followup=followup, timing={
+        "type": "once", "at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    put(redis, {**row, "status": "suspended", "last_result": {
+        "status": "suspended", "detail": "The last editor is no longer in the server"}})
+
+    assert words in page.get(f"/servers/{GUILD}/schedules").text
+
+
+HALF = "\ud83d"
+
+
+@pytest.mark.parametrize("changes", [
+    {"action": HALF}, {"timezone": HALF}, {"editor_id": HALF, "creator_id": HALF}, {"channel_id": HALF},
+    {"last_result": {"status": HALF, "detail": HALF, "at": HALF}},
+    {"admin_edit": {"by": HALF, "name": HALF, "at": HALF}},
+    {"timing": {"type": "daily", "time": HALF}},
+    {"status": "suspended", "last_result": {"status": "suspended", "detail": HALF}},
+    {"kind": "rule", "pattern": HALF},
+])
+def test_half_a_surrogate_pair_is_shown_and_can_be_deleted(page, store, redis, changes):
+    row = make(store, kind=changes.get("kind", "schedule"))
+    put(redis, {**row, **changes})
+
+    for path in ("/", "/schedules", f"/servers/{GUILD}/schedules"):
+        assert page.get(path).status_code == 200, path
+    assert row["id"] in page.get(f"/servers/{GUILD}/schedules").text
+    assert press(page, row, "delete").status_code == 303
+    assert record(redis, row)["status"] == "deleted"
+
+
+class _DropsAfterExec(FakePipeline):
+    """The connection is lost once EXEC was applied: redis-py says WatchError."""
+    drops = 1
+
+    async def execute(self, raise_on_error=True):
+        written = any(method.__name__ == "set" for method, _, _ in self.queue)
+        result = await super().execute(raise_on_error)
+        if written and type(self).drops:
+            type(self).drops -= 1
+            raise WatchError("connection lost")
+        return result
+
+
+@pytest.fixture
+def drops(redis, monkeypatch):
+    _DropsAfterExec.drops = 1
+    monkeypatch.setattr(redis, "pipeline", lambda transaction=True: _DropsAfterExec(redis))
+
+
+def test_a_change_applied_before_the_connection_dropped_is_a_success(page, store, redis, request):
+    row = make(store)
+    request.getfixturevalue("drops")
+
+    assert press(page, row, "pause").status_code == 303
+
+    assert record(redis, row)["revision"] == 2
+    assert [entry["new"] for entry in audited(redis)] == ["paused"]
+
+
+def test_without_an_admin_edit_that_retry_is_stale_as_before(store, request):
+    row = make(store)
+    request.getfixturevalue("drops")
+
+    with pytest.raises(StaleError):
+        do(store.update(int(GUILD), row["id"], int(MEMBER), 1, status="paused"))
+
+
+def test_an_unconfirmed_change_is_an_answer_htmx_shows(page, store, redis, monkeypatch):
+    row = make(store)
+
+    async def lost(self, *args, **kwargs):
+        raise RedisConnectionError("away")
+
+    monkeypatch.setattr(AutomationStore, "update", lost)
+    reply = press(page, row, "delete", headers={"HX-Request": "true"})
+
+    # base.html's htmx config swaps 500 and no other 5xx.
+    assert reply.status_code == 500 and schedules.UNKNOWN in reply.text
+    assert 'id="schedules-body"' in reply.text
+    assert [entry["new"] for entry in audited(redis)] == ["unknown"]
+
+
+@pytest.mark.parametrize("timing", [
+    {"type": "interval", "every": 10 ** 12, "unit": "weeks"},
+    {"type": "interval", "every": 1e999, "unit": "hours"},
+    {"type": "daily", "time": 5},
+    {"type": "weekly"},
+    {},
+])
+def test_a_hostile_timing_is_a_plain_refusal(page, store, redis, timing):
+    row = make(store)
+    press(page, row, "pause")
+    put(redis, {**record(redis, row), "timing": timing})
+
+    reply = press(page, row, "resume")
+
+    assert reply.status_code == 422 and record(redis, row)["status"] == "paused"
+    assert len(audited(redis)) == 1
+
+
+def test_waiting_entries_do_not_crowd_the_next_runs_off_the_overview(page, store, redis):
+    override(redis, GUILD, AUTOMATIONS_ENABLED="0")
+    for n in range(6):
+        row = make(store, action=f"waits {n}")
+        do(redis.zadd(f"{PREFIX}:due", {f"{GUILD}:{row['id']}": 1000 + n}))
+    make(store, guild=OTHER_GUILD, action="runs next")
+
+    text = page.get("/").text
+
+    assert "runs next" in text and "waits 0" not in text and "are left out" in text
+    assert "waits 0" in page.get("/schedules").text

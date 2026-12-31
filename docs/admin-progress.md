@@ -403,9 +403,9 @@ Differences from the plan:
 
 - **A switched-off server needed no fix**: the poll already leaves its due schedules due and runs
   the other servers'. A test with the real store now covers it, the one run after switching on too.
-- **Resume is as `/schedule resume`**, with one check more: it is refused when the server now
-  allows fewer entries than it holds (paused ones count). A one-off whose time has passed cannot
-  be resumed.
+- **Resume is as `/schedule resume`**: the minimum interval is checked, and no count limit, since a
+  paused entry already counts (section 10 says quotas apply; they apply to new entries). A one-off
+  whose time has passed cannot be resumed.
 - **An admin's edit also keeps `updated_at`**, which belongs to the editor. `admin_edit` is
   `{by, name, at}`, the last one only. It is left out of what the model is shown.
 - **Only real transitions**: resume from paused or suspended, pause from on. Delete from any state.
@@ -427,9 +427,11 @@ Notes for later phases:
 - **New audit actions:** `schedule.pause`, `schedule.resume`, `schedule.delete`, with the kind in
   `detail` and the states in `old` / `new`.
 
-Differences from the plan: none yet.
+Known issues:
 
-Notes for later phases: none yet.
+- **A pause and a resume that both land between the poll's read and its `zrem`**
+  (`automation_runner.poll_schedules`) can leave an enabled entry out of `due`. It was there before,
+  the window is tiny, and it is not fixed here.
 
 ## Phase 6: Workflows and workspaces
 

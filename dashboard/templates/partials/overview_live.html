@@ -95,14 +95,15 @@
       {% for row in upcoming.rows %}
       <li>
         <span><a id="overview-schedule-{{ row.id }}" href="/servers/{{ row.guild }}/schedules#entry-{{ row.id }}">{{ row.server }}</a> {{ row.action }}</span>
-        <span class="muted">{% if row.waiting %}Waiting: {{ row.waiting|lower }}{% else %}{{ row.when }}{% endif %}</span>
+        <span class="muted">{{ row.when }}</span>
       </li>
       {% endfor %}
     </ul>
-    <p><a id="overview-schedules" href="/schedules">Show all schedules</a></p>
     {% else %}
-    <p class="empty">No schedule is waiting to run.</p>
+    <p class="empty">No upcoming run to show.</p>
     {% endif %}
+    {% if upcoming.hidden %}<p class="muted">Schedules that wait because they are switched off are left out.</p>{% endif %}
+    <p><a id="overview-schedules" href="/schedules">Show all schedules</a></p>
   </section>
   {% endif %}
 

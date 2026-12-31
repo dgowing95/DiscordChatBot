@@ -130,7 +130,8 @@ queue, and how busy the brain and the LLM server are. Below that, what needs you
 **Running now** says how many brain calls and workflows are running and how long the longest has
 been going, with a link to Running work.
 
-**Upcoming schedules** lists the next five runs (see "Schedules" below).
+**Upcoming schedules** lists the next five runs, without those that wait because schedules are
+switched off (see "Schedules" below).
 
 The last few changes made in the dashboard are listed at the bottom.
 
@@ -226,7 +227,7 @@ more there are. Times are in each schedule's own timezone. **Waiting** means sch
 off for that server or for the whole bot: a schedule that comes due then waits, and runs once when
 they are switched back on. A schedule also waits while the bot is in a voice call in its server,
 which this page does not show. Rules have no set time, so they are only on each server's page. The
-Overview shows the next five.
+Overview shows the next five that are not waiting.
 
 A server's **Schedules and rules** tab lists its schedules, follow-ups and rules: state, when they
 run, the next run, the last result, who created them and who last edited them. Threads show as
@@ -238,7 +239,8 @@ their id.
   by whom and when. Discord is told nothing.
 - **Resume** works as `/schedule resume` does: a repeating schedule takes its next time from now,
   so a missed run is not made up, and a one-off whose time has passed cannot be resumed. It is
-  checked against the server's own limits and minimum interval.
+  checked against the server's minimum interval. The count limits apply to new entries only: a
+  paused one already counts.
 - A **suspended** entry says why. If the member who last edited it left, or lost access to the
   channel, resuming from here does not help: it is suspended again at its next run.
 - A run that had already started may still finish after a pause or a delete.

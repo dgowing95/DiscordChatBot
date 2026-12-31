@@ -30,7 +30,7 @@ from fastapi.responses import RedirectResponse
 from redis.exceptions import ResponseError
 
 from classes import admin_protocol, automation_policy, automation_store, runtime_settings
-from classes.automation_store import AutomationError, AutomationStore, QuotaError, StaleError
+from classes.automation_store import AutomationError, AutomationStore, StaleError
 
 from dashboard import audit, auth, published, redis_store, settings_store
 from dashboard.app import render
@@ -74,18 +74,18 @@ NO_LIMITS = "This server's limits cannot be read just now, so nothing was resume
 UNKNOWN = "The change could not be confirmed. Look at the entry to see what it is now."
 
 # Why the bot suspended an entry (automation_runner), and whether Resume helps.
-_NEEDS_MEMBER = ("Resuming from here will not help: it is suspended again at its next run. A member can "
-                 "resume it in Discord, which makes them its editor, or you can delete it.")
+# None for the advice: only a member can help (_take_over).
+_NO_HELP = "Resuming from here will not help: it is suspended again at its next run."
 _SUSPENDED = {
     "The last editor is no longer in the server":
-        ("The member who last changed it has left the server.", _NEEDS_MEMBER),
+        ("The member who last changed it has left the server.", None),
     "The last editor no longer has access to this channel":
-        ("The member who last changed it can no longer use this channel.", _NEEDS_MEMBER),
+        ("The member who last changed it can no longer use this channel.", None),
     "It can no longer run as configured":
-        ("It cannot run as the member it belongs to.", _NEEDS_MEMBER),
+        ("It cannot run as the member it belongs to.", None),
+    # What a member who has left gives when the bot had to ask Discord for them.
     "The channel or the last editor is no longer in the server":
-        ("Its channel is gone, or the member who last changed it has left.",
-         "Resuming from here will not help unless both are there again."),
+        ("Its channel is gone, or the member who last changed it has left.", None),
     "The bot can no longer see this channel":
         ("The bot can no longer see its channel.",
          "Resuming helps only once the bot can see the channel again."),
@@ -93,6 +93,23 @@ _SUSPENDED = {
         ("The bot can no longer send in its channel.",
          "Resuming helps only once the bot may send there again."),
 }
+
+
+def _take_over(row: dict) -> str:
+    """How a member makes a suspended entry theirs, which is what a resume or
+    an edit in Discord does (automation_commands). A suspended one-off's time
+    has passed, so it cannot simply be resumed, and a follow-up cannot be
+    edited."""
+    timing = row.get("timing")
+    if row["kind"] == "schedule" and isinstance(timing, dict) and timing.get("type") == "once":
+        if row.get("followup"):
+            return "Its time has passed and a follow-up cannot be changed, so it can only be deleted."
+        return ("A member of the server can take it over in Discord by giving it a new time with "
+                "/schedule edit and then resuming it.")
+    command = "/rule" if row["kind"] == "rule" else "/schedule"
+    return (f"If its channel is still there, a member of the server can take it over with {command} "
+            "resume in Discord, which makes them its editor. An edit there does too, but it still "
+            "has to be resumed.")
 
 
 def _cut(value, length: int = TEXT_MAX) -> str:
@@ -125,12 +142,15 @@ def _stamp(text, zone_name) -> str:
 
 
 def parse(raw) -> dict | None:
-    """One stored record, or None for one that cannot be shown."""
+    """One stored record, or None for one that cannot be shown. JSON can spell
+    half a surrogate pair, which a page cannot send: it becomes "?", so that
+    the entry is still listed and can be deleted."""
     try:
-        row = json.loads(raw)
+        text = json.dumps(json.loads(raw), ensure_ascii=False).encode("utf-8", "replace").decode()
     except (TypeError, ValueError, RecursionError):
         return None
-    if (not isinstance(row, dict) or row.get("kind") not in ("schedule", "rule")
+    row = admin_protocol.load(text)
+    if (row is None or row.get("kind") not in ("schedule", "rule")
             or row.get("status") not in (*STATUSES, "deleted") or type(row.get("revision")) is not int):
         return None
     return row
@@ -194,16 +214,19 @@ def limits(stored: settings_store.Stored, guild_id: int) -> dict | None:
 
 
 # --- the soonest runs -------------------------------------------------------------
-async def soonest(count: int) -> dict:
+async def soonest(count: int, *, waiting: bool = True) -> dict:
     """The next `count` runs across every server, from the `due` set: {"rows",
-    "more", "unread"}. Only enabled schedules are in it."""
+    "more", "unread", "hidden"}. Only enabled schedules are in it.
+    `waiting=False` leaves out those of switched-off servers, looking at up to
+    SOONEST entries for `count` others; `hidden` then says some were."""
     client = redis_store.redis()
+    looked = count if waiting else max(count, SOONEST)
     due = automation_store._due()
     try:
-        members = await client.zrange(due, 0, count - 1, withscores=True)
+        members = await client.zrange(due, 0, looked - 1, withscores=True)
         total = await client.zcard(due)
     except ResponseError:
-        return {"rows": [], "more": 0, "unread": True}
+        return {"rows": [], "more": 0, "unread": True, "hidden": False}
     wanted = [(match[1], match[2], score) for member, score in members
               if (match := _DUE_RE.fullmatch(member))]
     records = await client.mget(
@@ -227,7 +250,9 @@ async def soonest(count: int) -> dict:
             "due": score <= now,
             "waiting": off[guild],
         })
-    return {"rows": rows, "more": max(0, total - len(members)), "unread": False}
+    shown = rows if waiting else [row for row in rows if not row["waiting"]]
+    return {"rows": shown[:count], "more": max(0, total - len(members)), "unread": False,
+            "hidden": len(shown) < len(rows)}
 
 
 # --- one server's entries ----------------------------------------------------------
@@ -275,7 +300,7 @@ def _view(row: dict, guild_id: str, channels: dict, names: dict, waiting: str) -
         if known is None:
             known = (_cut(detail) or "The bot did not record why.",
                      "Resuming helps only if this has been put right.")
-        why = {"reason": known[0], "advice": known[1]}
+        why = {"reason": known[0], "advice": known[1] or f"{_NO_HELP} {_take_over(row)}"}
     return {
         "id": row["id"], "kind": _kind(row), "status": word, "colour": colour,
         "revision": row["revision"],
@@ -336,9 +361,6 @@ async def server_schedules(guild_id: str, request: Request, done: str = "",
 # --- pause, resume, delete ----------------------------------------------------------
 def _refused(exc: Exception) -> str:
     """The store's refusal in the dashboard's words."""
-    if isinstance(exc, QuotaError):
-        return ("This server holds as many of these as it now allows, or more, so it stays as it is. "
-                "Delete one, or raise the server's limit on its Settings tab.")
     if str(exc) == "One-off time must be in the future":
         return ("Its time has passed, so it cannot be resumed. Delete it, or a member can change its time "
                 "in Discord.")
@@ -375,13 +397,14 @@ async def _press(request: Request, user: User, guild_id: str, ident: str, verb: 
         return 422, UNREADABLE
     except (AutomationError, ValueError) as exc:
         return 422, _refused(exc)
-    except (KeyError, TypeError, AttributeError, ResponseError):
+    except (KeyError, TypeError, AttributeError, ArithmeticError, RecursionError, ResponseError):
         log.warning("schedule %s in %s could not be read", ident, guild_id, exc_info=True)
         return 422, UNREADABLE
     except Exception:
         # It may have been written: the press is still recorded.
         log.exception("could not %s schedule %s in %s", verb, ident, guild_id)
-        new, answer = "unknown", (503, UNKNOWN)
+        # 500, not 503: htmx swaps it (base.html), so the notice is seen.
+        new, answer = "unknown", (500, UNKNOWN)
     try:
         await audit.record(request, f"schedule.{verb}", target=ident, guild=guild_id,
                            old=row["status"], new=new, detail=_kind(row).lower())

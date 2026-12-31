@@ -178,10 +178,10 @@ class AutomationStore:
         `admin_edit={"by": id, "name": name}` is the dashboard's change
         instead (`actor` is not used). The operator is usually not in the
         server, so `editor_id` and `updated_at` stay as they are and who and
-        when go in `admin_edit`. Only pause, resume and delete. A resume takes
+        go in `admin_edit`. Only pause, resume and delete. A resume takes
         `limits`, the server's `automation_policy.settings()`: that process
-        has no settings of its own to read, and it is refused when the server
-        holds more entries than it now allows."""
+        has no settings of its own to read. No quota is checked, as for
+        `/schedule resume`: a paused entry already counts."""
         if admin_edit is not None:
             status = changes.get("status")
             if set(changes) != {"status"} or status not in ("enabled", "paused", "deleted"):
@@ -189,6 +189,7 @@ class AutomationStore:
             if status == "enabled" and limits is None:
                 raise ValueError("A resume needs the server's limits")
         key = _key(guild, ident)
+        sent = None
         for _ in range(8):
             async with self.redis.pipeline(transaction=True) as pipe:
                 try:
@@ -197,6 +198,11 @@ class AutomationStore:
                     if not raw:
                         raise AutomationError("Automation not found")
                     row = json.loads(raw)
+                    # A connection lost after EXEC was applied also arrives as
+                    # a WatchError. The record then carries this call's own
+                    # note, time and all: the change is made.
+                    if sent and row["revision"] == revision + 1 and row.get("admin_edit") == sent:
+                        return row
                     if row["revision"] != revision:
                         raise StaleError(f"Stale revision; current record: {without_admin_edit(row)}")
                     if row["status"] == "deleted":
@@ -234,8 +240,6 @@ class AutomationStore:
                         row["next_run"] = validate_schedule(row["timing"], row["timezone"], min_hours, now).timestamp()
                     if row["kind"] == "rule":
                         matches(row["pattern"], "", row["match_mode"])
-                    if admin_edit is not None and row["status"] == "enabled":
-                        await self._check_resume(guild, ident, row, limits)
                     row["revision"] += 1
                     if admin_edit is None:
                         row["editor_id"] = int(actor)
@@ -243,6 +247,7 @@ class AutomationStore:
                     else:
                         row["admin_edit"] = {"by": str(admin_edit["by"]), "name": str(admin_edit["name"])[:100],
                                              "at": now.isoformat()}
+                        sent = row["admin_edit"]
                     deleted = row["status"] == "deleted"
                     pipe.multi()
                     # A deleted record leaves the index (and so every listing
@@ -262,17 +267,6 @@ class AutomationStore:
                 except WatchError:
                     continue
         raise AutomationError("Concurrent update; try again")
-
-    async def _check_resume(self, guild, ident, row, limits):
-        """A paused entry already counts, so this refuses only when the
-        server's limit is now below what it holds."""
-        rule = row["kind"] == "rule"
-        kind = "rule" if rule else "followup" if row.get("followup") else "schedule"
-        limit = limits[f"{kind}_limit"]
-        rows = await self._rows(guild, "rule" if rule else "schedule")
-        others = self._active_count([other for other in rows if other["id"] != ident], kind)
-        if others >= limit:
-            raise QuotaError(quota_message(kind, others + 1, limit))
 
     async def due(self, now=None):
         return await self.redis.zrangebyscore(_due(), "-inf", now or time.time())
