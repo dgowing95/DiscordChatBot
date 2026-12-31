@@ -47,11 +47,13 @@ def _no_stored_settings_between_tests():
 @pytest.fixture(autouse=True)
 def _no_registered_commands_between_tests():
     """main.register_commands leaves its command tree on the module's client:
-    without this a later test's settings hook would sync an earlier one's."""
+    without this a later test's settings hook would sync an earlier one's. A
+    test that closes that client leaves `stopping` on it, which ends workers."""
     yield
     main = sys.modules.get("main")
     if main is not None and isinstance(main.client, main.Bot):
         main.client.command_sync = None
+        main.client.stopping = False
 
 
 @pytest.fixture(autouse=True)

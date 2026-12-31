@@ -543,7 +543,9 @@ Differences from the plan:
 
 - **Shutdown has a limit** (with the dashboard off too): the cancelled loops and workflows together
   get `TASK_STOP_SECONDS` (10 s), then the workspaces are saved whatever is left. It used to wait
-  for ever. A queue worker stops on `Bot.stopping`, never on its task's cancel count.
+  for ever. A queue worker stops on `Bot.stopping`, never on its task's cancel count. The save
+  itself first waits up to 5 s for cancelled brain calls to give their workspace back: before, a
+  bot stopped in the middle of a brain call did not save that workspace (found in a live check).
 
 Notes for later phases:
 

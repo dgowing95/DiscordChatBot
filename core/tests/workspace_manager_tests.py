@@ -558,6 +558,49 @@ async def test_shutdown_snapshots_changed_workspaces_and_leaves_them_running():
 
 
 @pytest.mark.asyncio
+async def test_shutdown_waits_for_a_cancelled_call_to_give_its_workspace_back():
+    """The agents SDK cancels a brain call's tool without waiting for it, so
+    the call is still cleaning up when the workspaces are saved."""
+    env = Env()
+    manager = env.manager()
+    held = asyncio.Event()
+    order = []
+
+    async def call():
+        async with manager.acquire("a"):
+            held.set()
+            try:
+                await asyncio.sleep(3600)
+            finally:
+                await asyncio.sleep(0.02)
+                order.append("released")
+
+    save = manager.snapshot
+
+    async def snapshot(guild):
+        order.append("saved")
+        return await save(guild)
+
+    manager.snapshot = snapshot
+    task = asyncio.create_task(call())
+    await held.wait()
+    task.cancel()
+    await manager.shutdown()
+    assert order == ["released", "saved"] and "guild-a" in env.store.data
+    await asyncio.wait({task})
+
+
+@pytest.mark.asyncio
+async def test_shutdown_saves_a_workspace_that_is_never_given_back(monkeypatch):
+    monkeypatch.setattr(wm, "SHUTDOWN_FREE_SECONDS", 0.02)
+    env = Env()
+    manager = env.manager()
+    async with manager.acquire("a"):
+        await asyncio.wait_for(manager.shutdown(), 2)
+        assert "guild-a" in env.store.data
+
+
+@pytest.mark.asyncio
 async def test_status():
     env = Env()
     manager = env.manager()
