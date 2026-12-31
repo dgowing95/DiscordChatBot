@@ -132,6 +132,17 @@ async def get_many(redis_keys: list) -> list:
         return [await _read(name, redis().get(name)) for name in redis_keys]
 
 
+async def get_entries(redis_key: str, newest: str, oldest: str, count: int) -> list | None:
+    """A stream's entries from `newest` down to `oldest` (XREVRANGE's bounds),
+    or None when the key is of another type."""
+    return await _read(redis_key, redis().xrevrange(redis_key, max=newest, min=oldest, count=count))
+
+
+async def get_list(redis_key: str, count: int) -> list | None:
+    """A list's first `count` (at least 1) items, or None when the key is of another type."""
+    return await _read(redis_key, redis().lrange(redis_key, 0, count - 1))
+
+
 async def _read(redis_key: str, reply, unread=None):
     """The reply, or `unread` for a key of another type or a value that is not
     text (not UTF-8). Any other refusal (no permission, still loading) is Redis

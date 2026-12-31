@@ -65,7 +65,8 @@ def page(client, path=PAGE):
 
 def test_the_part_that_redraws_itself(client):
     text = page(client, f"{PAGE}/live")
-    assert "Saved size" in text and f'hx-get="{PAGE}/live"' in text
+    assert "Saved size" in text and f'hx-get="{PAGE}/live"' in text and 'hx-trigger="every 5s"' in text
+    assert page(client).count('id="workspace-live"') == 1
 
 
 def reset(client, typed=NAME, shown=NAME, htmx=True):

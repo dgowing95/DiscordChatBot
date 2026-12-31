@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-header">
+  <h1 class="page-title">Audit log</h1>
+  <p class="page-lead">Who did what in this dashboard, when and from where. The newest is first. About the last 10,000 entries are kept, and dates are UTC.</p>
+</header>
+
+{% for problem in problems %}<div class="notice notice-warn"><p>{{ problem }}</p></div>{% endfor %}
+
+<form class="card inline-form audit-filters" method="get" action="/audit">
+  <label class="field"><span class="field-label">Who</span>
+    <input type="text" name="who" value="{{ filters.who }}" maxlength="100" placeholder="Name or user id"></label>
+  <label class="field"><span class="field-label">Action</span>
+    <input type="text" name="action" value="{{ filters.action }}" maxlength="64" list="audit-actions" placeholder="Any"></label>
+  <datalist id="audit-actions">{% for action in actions %}<option value="{{ action }}"></option>{% endfor %}</datalist>
+  <label class="field"><span class="field-label">Server</span>
+    <select name="server">
+      <option value="">Any</option>
+      {% for id, name in servers %}<option value="{{ id }}"{% if filters.server == id %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select></label>
+  <label class="field"><span class="field-label">From</span>
+    <input type="date" name="from" value="{{ filters['from'] }}"></label>
+  <label class="field"><span class="field-label">To</span>
+    <input type="date" name="to" value="{{ filters.to }}"></label>
+  <button type="submit" class="button button-primary">Filter</button>
+  {% if filtered %}<a href="/audit">Clear filters</a>{% endif %}
+</form>
+
+{% if unread %}
+<div class="notice notice-error"><p>The audit log cannot be read: its key in Redis is of the wrong type or holds something that is not text.</p></div>
+{% elif rows %}
+<ul class="items card">
+  {% for row in rows %}
+  <li>
+    <div class="audit-what">
+      <p><strong>{{ row.who }}</strong> {{ row.what }}{% if row.server %} in {{ row.server }}{% endif %}</p>
+      <p class="audit-facts muted">
+        <span>{{ row.full or "Time unknown" }}</span>
+        {% if row.ip %}<span>From {{ row.ip }}</span>{% endif %}
+        {% if row.by %}<span>User id {{ row.by }}</span>{% endif %}
+      </p>
+      {% if row.details %}
+      <details>
+        <summary>Details</summary>
+        <dl class="definitions">
+          {% for label, value in row.details %}<dt>{{ label }}</dt><dd class="audit-value">{{ value }}</dd>{% endfor %}
+        </dl>
+      </details>
+      {% endif %}
+    </div>
+    <span class="muted">{{ row.ago }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">
+  {% if gave_up %}Nothing matched among the {{ scanned }} entries looked at.
+  {% elif filtered or before %}No more entries match.
+  {% else %}Nothing has been recorded yet.{% endif %}
+</p>
+{% endif %}
+
+<p class="page-actions">
+  {% if older %}<a class="button" href="{{ older }}">{% if gave_up %}Look further back{% else %}Older entries{% endif %}</a>{% endif %}
+  {% if before %}<a class="button button-quiet" href="{{ newest }}">Back to the newest</a>{% endif %}
+</p>
+
+{% if refused %}
+<h2>Refused sign-ins</h2>
+<p class="muted">Accounts that signed in with Discord but are not in the list of admins. The filters do not apply to these.</p>
+{% if refused.unread %}
+<div class="notice notice-error"><p>The refused sign-ins cannot be read: their key in Redis is of the wrong type or holds something that is not text.</p></div>
+{% elif refused.rows %}
+<div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>When</th><th>Name</th><th>User id</th><th>Address</th></tr></thead>
+    <tbody>
+      {% for row in refused.rows %}
+      <tr><td>{{ row.full }}</td><td>{{ row.name }}</td><td>{{ row.id }}</td><td>{{ row.ip }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if refused.more %}<p class="muted">Not shown: {{ refused.more }} more</p>{% endif %}
+{% else %}
+<p class="empty">No sign-in has been refused.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

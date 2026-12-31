@@ -63,7 +63,7 @@ from agents import (
 )
 
 from classes import (blocklist, brain_policy, brain_result, brain_runs, context_trim, llm_lanes,
-                     token_usage)
+                     token_usage, usage_counters)
 from classes.brain_result import BrainReport
 from classes.brain_slots import SlotLimiter
 from classes.laned_model import LanedModel
@@ -783,6 +783,8 @@ async def run_brain(ctx: dict, request: str, files=None) -> BrainReport:
         for key in _BRAIN_KEYS:
             ctx.pop(key, None)
     hooks = hooks_box.get("hooks")
+    if held:   # a call the bot was too busy for did nothing, so it is not counted
+        usage_counters.count("brain_calls")
     metrics.observe_brain_call(
         brain_policy.TIER_BRAIN, report_out.status, time.monotonic() - started,
         hooks.turns if hooks else 0, hooks.tool_calls if hooks else 0)

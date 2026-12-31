@@ -1,0 +1,18 @@
+{# The figures of one range: a total as tiles, then a row a day. #}
+<section class="card">
+  <h2 class="card-title">Last {{ days }} days</h2>
+  <div class="stats">
+    {% for value in total %}<div class="stat"><span class="stat-value">{{ value }}</span><span class="stat-label">{{ columns[loop.index0] }}</span></div>{% endfor %}
+  </div>
+</section>
+<h2>Day by day</h2>
+<div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>Date (UTC)</th>{% for column in columns %}<th class="num">{{ column }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for row in day_rows %}
+      <tr><td>{{ row.date }}</td>{% for value in row.cells %}<td class="num">{{ value }}</td>{% endfor %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

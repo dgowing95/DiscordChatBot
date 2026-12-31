@@ -43,6 +43,7 @@ core/                    # the bot (what runs in production)
     admin_protocol.py      # P what core and the dashboard agree on: Redis keys, the status JSON, the command list and its checks
     admin_status.py        # what core tells the dashboard: its state every 10 s, its servers, user names, the running work
     admin_commands.py      # the dashboard's commands: read from a Redis stream, checked, run, answered
+    usage_counters.py      # P daily usage counters per server, only with the dashboard on
     feature_requests.py    # the feature switches and servers' requests for one that is off, in Redis; the
                            #   dashboard imports it too
     feature_commands.py    # /features, its Request button, the check that answers a switched-off command
@@ -142,7 +143,8 @@ dashboard/               # the admin dashboard: a web service of its own (runtim
   skills_store.py        # a server's skills, read and changed through core's skill_store
   memory_store.py        # a server's saved memories, through core's user_memory
   views/                 # one module per page: overview, running, servers, schedules, skills, memories,
-                         #   workflow_page, workspace_page, global_settings, blocked, requests_page
+                         #   workflow_page, workspace_page, global_settings, blocked, requests_page,
+                         #   audit_log, usage_page
   templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
   tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
   Dockerfile, requirements.txt
@@ -156,9 +158,9 @@ voicesidecar/            # Node: Discord voice I/O (@discordjs/voice, DAVE); REA
 docs/                    # user guides (automations, events, voice) and upgrading-to-v3.md;
                          #   cards.md is for developers: how to build and extend the bot's cards;
                          #   admin.md is the dashboard's guide for whoever runs the bot;
-                         #   admin-plan.md, admin-settings.md, admin-progress.md: how it is being built,
-                         #   one phase per pull request (start at admin-plan.md's "How to work on this");
-                         #   runtime items 14 and 15 are what exists of it so far
+                         #   admin-plan.md, admin-settings.md, admin-progress.md: how it was built,
+                         #   one phase per pull request, and where it differs from the plan;
+                         #   runtime items 14 and 15 say how it works
 e2e/                     # end-to-end CI (README.md there)
 charts/dis-ai-bot/       # Helm chart: credentials in templates/secret.yaml, the rest in
                          #   configmap.yaml; llm.engine picks llamacpp.yaml (default) or strata.yaml
@@ -671,11 +673,11 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 
 15. **The admin dashboard** (`dashboard/`, `docs/admin.md` for whoever runs it; installed by the
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
-    own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
+    own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. Its pages: the
     Discord login, the Overview, Running work, Servers (the list, a server's Settings, Personality
     and chat, Schedules and rules, Workflows, Workspace, Skills and Memories tabs), Global settings,
-    Blocked users, Requests and Schedules (`docs/admin-progress.md` says what is built and what
-    comes next).
+    Blocked users, Requests, Schedules, Audit log and Usage (`docs/admin-progress.md` says how it
+    was built and where it differs from the plan).
 
     | Concern | Where it lives |
     |---|---|
@@ -693,7 +695,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | A server's Memories tab | `dashboard/views/memories.py`, `memory_store.py` |
     | A server's personality and chat values | `dashboard/chat_store.py` |
     | Approving and refusing feature requests | `dashboard/views/requests_page.py` |
-    | The record of changes | `dashboard/audit.py` |
+    | The record of changes | `dashboard/audit.py`; its page: `views/audit_log.py` |
+    | Usage counts | `usage_counters.py` (core writes), `views/usage_page.py` |
     | Asking core to do something | `dashboard/commands.py`; core's side: `admin_commands.py` |
     | What core tells it | `admin_status.py` (the running brain calls: `brain_runs.py`) |
     | Everything the two agree on (keys, JSON shapes, the command list) | `admin_protocol.py` (pure) |
@@ -770,6 +773,17 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     - **Audit actions for these**: `settings.override`, `settings.use_global`, `chat.save`,
       `requests.approve`, `requests.refuse`. A personality's old and new text are cut to 200
       characters in the entry.
+    - **Usage** (`usage_counters.py`): counting is on only once `main._start_admin_tasks` has
+      started it. `count` only adds in memory and never raises; one task writes every 5 s in one
+      transaction, and `close()` writes the rest at a clean stop. **Each thing is counted in one
+      place**: tokens and cost in `LanedModel._count` and `SideLLM._request` (so a new model call
+      goes through one of them), messages and chat replies in `main.py`, other replies where a voice
+      turn, an automatic run and a workflow's reply are sent, `brain_calls` in `run_brain`,
+      `workflows` in `start_workflow`, `images` in `create_image`. The server is
+      `current_guild` unless given. The page reads a bounded number of keys (`usage.ALL` holds
+      each day's total).
+    - **The audit log page** only reads, and looks at no more than `SCAN_MAX` entries a request.
+      It words entries with `views/overview._what`, so a new action gets its words there.
     - **What core tells it** (`admin_status.py`, only with `DASHBOARD_ENABLED`): the `core` key
       every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
       stored values it refused), the `guilds` hash (on ready and on join / leave / rename), one

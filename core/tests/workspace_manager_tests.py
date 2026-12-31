@@ -11,6 +11,8 @@ import asyncio
 import io
 import json
 import itertools
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -121,6 +123,7 @@ class FakeDaemon:
     def __init__(self):
         self.containers, self.log = {}, []
         self.down = False
+        self.kill_seconds = 0
         self.persist_error = None
         self.list_filters = None
         self.containers_api = SimpleNamespace(list=self._list, get=self._get)
@@ -149,7 +152,12 @@ class FakeDaemon:
 
         def stop(timeout=None):
             daemon.containers[cid]["status"] = "exited"
-        return SimpleNamespace(id=cid, remove=remove, stop=stop,
+
+        def kill():
+            daemon.log.append(("kill", cid, threading.current_thread() is threading.main_thread()))
+            time.sleep(daemon.kill_seconds)
+            daemon.containers[cid]["status"] = "exited"
+        return SimpleNamespace(id=cid, remove=remove, stop=stop, kill=kill,
                                labels=daemon.containers[cid]["labels"],
                                status=daemon.containers[cid]["status"])
 
@@ -555,6 +563,104 @@ async def test_shutdown_snapshots_changed_workspaces_and_leaves_them_running():
     assert "guild-a" in env.store.data and "guild-b" not in env.store.data
     assert a.session.state.container_id in env.daemon.containers
     assert b.session.state.container_id in env.daemon.containers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["stop", "reset"])
+async def test_a_container_is_killed_off_the_loop_before_the_sdk_removes_it(how):
+    env = Env()
+    manager = env.manager()
+    lease = await _use(manager)
+    cid = lease.session.state.container_id
+    await getattr(manager, how)("1")
+    assert ("kill", cid, False) in env.daemon.log and cid not in env.daemon.containers
+    assert ("guild-1" in env.store.data) == (how == "stop")
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_cancelled_call_to_give_its_workspace_back():
+    """The agents SDK cancels a brain call's tool without waiting for it, so
+    the call is still cleaning up when the workspaces are saved."""
+    env = Env()
+    manager = env.manager()
+    held = asyncio.Event()
+    order = []
+
+    async def call():
+        async with manager.acquire("a"):
+            held.set()
+            try:
+                await asyncio.sleep(3600)
+            finally:
+                await asyncio.sleep(0.02)
+                order.append("released")
+
+    save = manager.snapshot
+
+    async def snapshot(guild):
+        order.append("saved")
+        return await save(guild)
+
+    manager.snapshot = snapshot
+    task = asyncio.create_task(call())
+    await held.wait()
+    task.cancel()
+    await manager.shutdown()
+    assert order == ["released", "saved"] and "guild-a" in env.store.data
+    await asyncio.wait({task})
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_reset_that_waited_for_the_cancelled_call():
+    env = Env()
+    env.daemon.kill_seconds = 0.05
+    manager = env.manager()
+    await _use(manager)
+    await manager.snapshot("1")
+    held = asyncio.Event()
+
+    async def call():
+        async with manager.acquire("1"):
+            held.set()
+            await asyncio.sleep(3600)
+
+    task = asyncio.create_task(call())
+    await held.wait()
+    assert await manager.reset("1") == "later"
+    task.cancel()
+    await manager.shutdown()
+    assert not env.daemon.containers and not env.store.data
+    assert await manager._load_record("1") is None
+    await asyncio.wait({task})
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_a_container_is_killed_still_removes_it():
+    """The reaper leaves stopped containers alone, so one killed and then
+    forgotten would stay on the node."""
+    env = Env()
+    env.daemon.kill_seconds = 0.05
+    manager = env.manager()
+    await _use(manager)
+    task = asyncio.create_task(manager.stop("1"))
+    while not any(entry[0] == "kill" for entry in env.daemon.log):
+        await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not env.daemon.containers and "guild-1" in env.store.data
+    await _use(manager)      # the record names a container that is gone: a new one
+    assert len(env.daemon.containers) == 1
+
+
+@pytest.mark.asyncio
+async def test_shutdown_saves_a_workspace_that_is_never_given_back(monkeypatch):
+    monkeypatch.setattr(wm, "SHUTDOWN_FREE_SECONDS", 0.02)
+    env = Env()
+    manager = env.manager()
+    async with manager.acquire("a"):
+        await asyncio.wait_for(manager.shutdown(), 2)
+        assert "guild-a" in env.store.data
 
 
 @pytest.mark.asyncio

@@ -54,7 +54,7 @@ from openai import BadRequestError, UnprocessableEntityError
 from agents import ModelBehaviorError, ModelSettings, ModelTimeoutError
 from agents.models.interface import Model
 
-from classes import llm_lanes, token_usage
+from classes import llm_lanes, token_usage, usage_counters
 from classes.metrics import inc_empty_retry, observe_lane_wait, observe_llm_usage
 
 logger = logging.getLogger(__name__)
@@ -123,8 +123,9 @@ class LanedModel(Model):
 
     def _count(self, usage, raw=None) -> None:
         try:
-            observe_llm_usage(self.role, getattr(self.inner, "model", "unknown"),
-                              token_usage.from_usage(usage, raw))
+            tally = token_usage.from_usage(usage, raw)
+            usage_counters.count_tokens(tally)
+            observe_llm_usage(self.role, getattr(self.inner, "model", "unknown"), tally)
         except Exception as e:
             logger.warning(f"Token metrics failed: {e}")
 

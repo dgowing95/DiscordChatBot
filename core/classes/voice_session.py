@@ -53,7 +53,7 @@ import discord
 
 from classes import blocklist, brain_inbox, runtime_settings, voice_gate, voice_policy
 from classes.config_manager import configManager
-from classes import llm_lanes
+from classes import llm_lanes, usage_counters
 from classes.llm_roles import PERSONA, role_config
 from classes.metrics import (
     inc_voice_turn,
@@ -609,6 +609,7 @@ class VoiceSession:
                 speech.put("Sorry, something went wrong with that one.")
             else:
                 inc_voice_turn("answered")
+                usage_counters.count("replies", self.guild.id)
                 self.history.add({"role": "assistant", "content": answer.strip() or "..."})
         finally:
             await speech.close()

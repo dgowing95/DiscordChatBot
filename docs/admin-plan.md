@@ -1,8 +1,8 @@
 # Admin dashboard: architecture and plan
 
 A plan for an operator's web dashboard for the bot. It says what to build, where each part lives,
-and in which order. The per-setting list is in [admin-settings.md](admin-settings.md). What has
-been built so far is in [admin-progress.md](admin-progress.md).
+and in which order. The per-setting list is in [admin-settings.md](admin-settings.md). All
+eight phases are built; [admin-progress.md](admin-progress.md) says where the result differs.
 
 The bot is open source and anyone may host it, on a private network or on the public internet. The
 design therefore assumes the dashboard can be reached by strangers and must hold up to that.
@@ -757,7 +757,10 @@ an overdue schedule runs once and then returns to its normal times.
   reported. The token and cost numbers exist per model call (`token_usage.py`, `laned_model.py`,
   `side_llm.py`) but carry no server today; the `current_guild` context variable of section 4.4
   is what lets each call be counted for its server. They are shown to operators only and never
-  appear in Discord. The counters are written only while the dashboard is on.
+  appear in Discord. The counters are written only while the dashboard is on. Beside the
+  per-server days there are `dcb:usage:v1:all:<date>` (every server added up, for the totals),
+  `dcb:usage:v1:servers` (each server's newest day) and `dcb:usage:v1:flush:<process>` (the last
+  batch written, so it is not written twice).
 
 ## 13. The chart
 

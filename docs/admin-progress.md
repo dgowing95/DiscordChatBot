@@ -1,6 +1,6 @@
 # Admin dashboard: progress
 
-Where the build of the admin dashboard stands. The plan is [admin-plan.md](admin-plan.md); its
+How the admin dashboard was built: all eight phases are done. The plan is [admin-plan.md](admin-plan.md); its
 section "How to work on this" says how this file is kept. In short: one phase per pull request, and
 the pull request that does a phase also updates this file.
 
@@ -15,9 +15,9 @@ Status is one of: not started, in progress, in review, done.
 | 3. Per-server settings and feature requests | done | #282 | 2026-12-30 |
 | 4. Running work and cancel | done | #283 | 2026-12-31 |
 | 5. Schedules and rules | done | #284 | 2026-12-31 |
-| 6. Workflows and workspaces | in review | #286 | |
+| 6. Workflows and workspaces | done | #286 | 2026-12-31 |
 | 7. Skills and memories | done | #285 | 2026-12-31 |
-| 8. Audit log page and usage | not started | | |
+| 8. Audit log page and usage | done | #287 | 2026-12-31 |
 
 Order: 2 needs 1. 3 needs 2. 4 needs 2. 5 to 8 need 3, in any order.
 
@@ -517,12 +517,42 @@ Notes for later phases:
 
 ## Phase 8: Audit log page and usage
 
-- [ ] Audit log page with filters (section 12)
-- [ ] `usage_counters.py`: daily counters per server, counted through `current_guild`, written
+- [x] Audit log page with filters (section 12)
+- [x] `usage_counters.py`: daily counters per server, counted through `current_guild`, written
       only while the dashboard is on (section 12)
-- [ ] Usage page (6.3)
-- [ ] Tests, `AGENTS.md` and `docs/admin.md` updated
+- [x] Usage page (6.3)
+- [x] Tests, `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **Two keys beside the plan's per-server days**: `dcb:usage:v1:all:<date>` (every server added up,
+  so the page's totals need no read per server) and `dcb:usage:v1:servers` (server to its newest
+  day, so a server that left is still listed). A third, `...:flush:<process>`, holds the last batch
+  written, so a write whose answer was lost is not repeated. The write watches that key, because
+  redis-py re-sends an unwatched transaction on its own.
+- **The usage keys carry no instance label** (the plan's key has none), so bots that share a Redis
+  share the counts.
+- **What is counted:** messages are the chat messages taken on to answer. Replies also include voice
+  turns, automatic runs and workflows' completion replies (not the plain fallback note). A rule's
+  message is not a message. A call cancelled by a shutdown is not counted.
+- **Voice turns' tokens may be missing**: the SDK asks only OpenAI's own API for a stream's usage,
+  so with another server they are counted only if it sends them unasked (the Prometheus metrics
+  have the same gap).
+- **The Usage page shows fewer servers on a longer range**: at most about 600 keys a request.
+- **The permission names** `audit.read` and `usage.read` were chosen here.
+
+- **Shutdown has a limit** (with the dashboard off too): the cancelled loops and workflows together
+  get `TASK_STOP_SECONDS` (10 s), then the workspaces are saved whatever is left. It used to wait
+  for ever. A queue worker stops on `Bot.stopping`, never on its task's cancel count. The save
+  itself first waits up to 5 s for cancelled brain calls to give their workspace back: before, a
+  bot stopped in the middle of a brain call did not save that workspace (found in a live check).
+- **Removing a workspace's container no longer holds the bot up** (dashboard off too): the SDK
+  stops it on the event loop, 10 s for every idle stop and reset. It is killed in a thread first.
+
+Notes for later phases:
+
+- **A new audit action** reads as its own name on both pages until it gets words in
+  `views/overview._what`. A new group of actions can be added to `audit_log.ACTIONS`, which only
+  fills the filter's suggestions.
+- **A new model call** is counted if it goes through `LanedModel` or `SideLLM`. Work started from
+  an empty context must set the server, or its tokens are counted under "No server".

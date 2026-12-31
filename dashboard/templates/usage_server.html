@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-header">
+  <h1 class="page-title">{{ name }}</h1>
+  <p class="page-lead">Usage per day. Days are UTC. It is only counted while the dashboard is on. Cost is what the model provider reported.</p>
+</header>
+
+<p><a href="/usage?days={{ days }}">All servers</a></p>
+<nav class="filters" aria-label="Range">
+  {% for range in ranges %}<a href="/usage/{{ id }}?days={{ range }}"{% if range == days %} class="filter-current" aria-current="true"{% endif %}>{{ range }} days</a>{% endfor %}
+</nav>
+
+{% if unread %}<div class="notice notice-warn"><p>Some counters could not be read and are left out ({{ unread }}).</p></div>{% endif %}
+
+{% include "partials/usage_table.html" %}
+{% endblock %}

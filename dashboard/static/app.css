@@ -471,3 +471,10 @@ nav.filters .filter-current { border-bottom-color: var(--primary); color: var(--
 .skill-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem; }
 .skill-actions form { margin: 0; }
 .history-facts { display: flex; flex: 1 1 16rem; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; }
+
+/* Audit log */
+.audit-filters { align-items: flex-end; }
+.audit-what { flex: 1 1 16rem; min-width: 0; }
+.audit-what p { margin: 0; }
+.audit-facts { display: flex; flex-wrap: wrap; gap: 0 1rem; font-size: 0.85rem; }
+.audit-value { white-space: pre-wrap; }

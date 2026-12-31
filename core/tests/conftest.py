@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from classes import brain_runs, llm_lanes, runtime_settings
+from classes import brain_runs, llm_lanes, runtime_settings, usage_counters
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +24,13 @@ def _no_brain_runs_between_tests():
 
 
 @pytest.fixture(autouse=True)
+def _no_usage_counting_between_tests():
+    """A test that starts core's admin tasks turns counting on, process-wide."""
+    yield
+    usage_counters.stop()
+
+
+@pytest.fixture(autouse=True)
 def _no_stored_settings_between_tests():
     """Settings a test loaded (runtime_settings.load), and the server or the
     pinned limits it set, are process-wide: without this a later test would
@@ -40,11 +47,13 @@ def _no_stored_settings_between_tests():
 @pytest.fixture(autouse=True)
 def _no_registered_commands_between_tests():
     """main.register_commands leaves its command tree on the module's client:
-    without this a later test's settings hook would sync an earlier one's."""
+    without this a later test's settings hook would sync an earlier one's. A
+    test that closes that client leaves `stopping` on it, which ends workers."""
     yield
     main = sys.modules.get("main")
     if main is not None and isinstance(main.client, main.Bot):
         main.client.command_sync = None
+        main.client.stopping = False
 
 
 @pytest.fixture(autouse=True)

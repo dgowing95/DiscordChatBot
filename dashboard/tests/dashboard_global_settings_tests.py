@@ -346,11 +346,12 @@ def test_no_template_of_these_pages_turns_escaping_off():
              "requests.html", "servers.html", "server_settings.html", "server_chat.html", "running.html",
              "server_schedules.html", "schedules.html",
              "server_skills.html", "server_skill.html", "server_memories.html", "server_memory_person.html",
-             "server_workflows.html", "server_workspace.html"]
+             "server_workflows.html", "server_workspace.html",
+             "audit.html", "usage.html", "usage_server.html"]
     paths = [folder / name for name in names]
     for pattern in ("overview_*.html", "setting_*.html", "chart_changes.html", "blocked_*.html",
                     "requests_*.html", "server_*.html", "chat_*.html", "timezones.html", "running_*.html",
-                    "schedules_*.html"):
+                    "schedules_*.html", "usage_*.html"):
         paths += (folder / "partials").glob(pattern)
     for path in paths:
         text = path.read_text(encoding="utf-8")
@@ -743,3 +744,17 @@ def test_a_long_block_list_is_cut_on_the_page_and_stored_whole(client, started):
     token = re.search(r'name="confirm_unblock" value="([^"]+)"', page).group(1)
     assert confirm(client, page, confirm_unblock=token).status_code == 200
     assert values(started)[BLOCKED] == ids
+
+
+def test_a_record_of_changes_that_is_not_text_is_not_an_error_page(client, redis, monkeypatch):
+    put(redis, "global", BRAIN_TIMEOUT="60")
+    put(redis, "origin", BRAIN_TIMEOUT=json.dumps({"source": "dashboard", "by": "999999999999999999",
+                                                   "at": "2026-01-01T00:00:00+00:00"}))
+    asked = []
+
+    async def undecodable(name, *args, **kwargs):
+        asked.append(name)
+        b"\xff".decode()
+
+    monkeypatch.setattr(redis, "xrevrange", undecodable)
+    assert client.get("/settings").status_code == 200 and asked

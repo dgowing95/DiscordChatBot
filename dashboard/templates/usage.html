@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="page-header">
+  <h1 class="page-title">Usage</h1>
+  <p class="page-lead">What the bot did per server and per day. Days are UTC. It is only counted while the dashboard is on, and nothing here is shown in Discord.</p>
+  <p class="page-lead">Messages are the ones the bot took on to answer, mentions and chance replies. Replies also count answers in voice calls, schedules and rules, and finished workflows. Cost is what the model provider reported.</p>
+</header>
+
+<nav class="filters" aria-label="Range">
+  {% for range in ranges %}<a href="/usage?days={{ range }}"{% if range == days %} class="filter-current" aria-current="true"{% endif %}>{{ range }} days</a>{% endfor %}
+</nav>
+
+{% if unread %}<div class="notice notice-warn"><p>Some counters could not be read and are left out ({{ unread }}).</p></div>{% endif %}
+
+<h2>By server</h2>
+{% if list_unread %}
+<div class="notice notice-error"><p>The list of servers with usage cannot be read: its key in Redis is of the wrong type or holds something that is not text.</p></div>
+{% elif rows %}
+<div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>Server</th>{% for column in columns %}<th class="num">{{ column }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr><td><a href="/usage/{{ row.id }}?days={{ days }}">{{ row.name }}</a></td>{% for value in row.cells %}<td class="num">{{ value }}</td>{% endfor %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if pages > 1 %}
+<p class="page-actions">
+  <span class="muted">Page {{ page }} of {{ pages }}. Not shown: {{ hidden }} more. The latest used are first.</span>
+  {% if page > 1 %}<a class="button" href="/usage?days={{ days }}&page={{ page - 1 }}">Previous</a>{% endif %}
+  {% if page < pages %}<a class="button" href="/usage?days={{ days }}&page={{ page + 1 }}">Next</a>{% endif %}
+</p>
+{% endif %}
+{% else %}
+<p class="empty">Nothing has been counted in these days. Counting starts when the bot runs with the dashboard on.</p>
+{% endif %}
+
+<h2>All servers</h2>
+{% include "partials/usage_table.html" %}
+{% endblock %}

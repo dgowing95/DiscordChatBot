@@ -102,7 +102,8 @@ def test_the_docs_pages_are_off(client):
 @pytest.mark.parametrize("path, title", [("/", "Overview"), ("/settings", "Global settings"),
                                          ("/blocked", "Blocked users"), ("/servers", "Servers"),
                                          ("/requests", "Requests"), ("/running", "Running work"),
-                                         ("/schedules", "Schedules")])
+                                         ("/schedules", "Schedules"), ("/audit", "Audit log"),
+                                         ("/usage", "Usage")])
 def test_the_menu_pages(client, path, title):
     page = client.get(path)
     assert page.status_code == 200
@@ -112,7 +113,8 @@ def test_the_menu_pages(client, path, title):
 
 def test_the_menu_order():
     assert [path for path, _ in dashboard_app.MENU] == [
-        "/", "/running", "/servers", "/settings", "/blocked", "/requests", "/schedules"]
+        "/", "/running", "/servers", "/settings", "/blocked", "/requests", "/schedules", "/audit",
+        "/usage"]
 
 
 def test_the_bot_state(client, fake_redis, clock):

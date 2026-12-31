@@ -15,6 +15,7 @@ import discord
 import pytest
 
 from classes import admin_protocol, message_queue as mq
+from classes import usage_counters
 from classes import response_filter, runtime_settings as rs, settings_sync
 from message_handler_tests import _reasoning_llm, _run_with_llm
 from settings_sync_tests import FakeRedis
@@ -81,6 +82,7 @@ async def test_with_the_dashboard_off_setup_reads_nothing_and_starts_nothing(mon
 
     start.assert_not_awaited()
     scope.assert_not_called()
+    assert bot.usage is None and usage_counters._counters is None     # nothing is counted
     assert asyncio.all_tasks() == before
     assert m.message_queue is queue
     assert getattr(bot, "settings_task", None) is None
@@ -112,7 +114,7 @@ async def test_with_the_dashboard_on_the_load_comes_first_and_the_queue_is_rebui
     assert not bot.settings_task.done()
     # on_ready starts its loops only while this list is empty
     assert not getattr(bot, "background_tasks", None)
-    assert len(bot.admin_tasks) == 4 and not any(task.done() for task in bot.admin_tasks)
+    assert len(bot.admin_tasks) == 5 and not any(task.done() for task in bot.admin_tasks)
     await bot._shut_down()
     assert bot.settings_task.cancelled()
     assert all(task.cancelled() for task in bot.admin_tasks)
