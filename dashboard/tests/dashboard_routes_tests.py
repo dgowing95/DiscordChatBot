@@ -112,7 +112,8 @@ def test_the_menu_pages(client, path, title):
 
 def test_the_menu_order():
     assert [path for path, _ in dashboard_app.MENU] == [
-        "/", "/running", "/servers", "/settings", "/blocked", "/requests", "/schedules"]
+        "/", "/running", "/servers", "/settings", "/blocked", "/requests", "/schedules", "/audit",
+        "/usage"]
 
 
 def test_the_bot_state(client, fake_redis, clock):

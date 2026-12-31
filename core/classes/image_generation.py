@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from classes import image_prompt, image_review, runtime_settings
+from classes import image_prompt, image_review, runtime_settings, usage_counters
 from classes.metrics import observe_image_generation
 
 logger = logging.getLogger(__name__)
@@ -234,6 +234,7 @@ async def create_image(description: str, user_request: str = "", reference: byte
             break
         logger.info(f"Image attempt {attempts} is missing {list(review.missing)}; trying again")
         request = stress_missing(description, review.missing)
+    usage_counters.count("images")   # one picture, however many attempts
     return dataclasses.replace(best, attempts=attempts)
 
 

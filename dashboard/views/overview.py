@@ -321,7 +321,8 @@ def _what(entry: dict) -> str:
 
 
 async def _changes(servers: dict) -> list:
-    entries = await redis_store.redis().xrevrange(redis_store.key(admin_protocol.AUDIT), count=CHANGES_SHOWN)
+    entries = await redis_store.get_entries(redis_store.key(admin_protocol.AUDIT), "+", "-",
+                                            CHANGES_SHOWN) or []
     changes = []
     for _, entry in entries:
         what = _what(entry)

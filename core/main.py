@@ -20,7 +20,7 @@ from classes.image_generation import (
 )
 from classes import attachment_cache, blocklist, brain_inbox, help_catalog, thread_inbox, settings_check, whats_new
 from classes import runtime_settings, settings_registry, settings_sync
-from classes import admin_commands, admin_protocol, admin_status, brain_runs, workspace_lifecycle
+from classes import admin_commands, admin_protocol, admin_status, brain_runs, usage_counters, workspace_lifecycle
 from classes import workflow_policy, workflows
 from classes import card, card_kit as K, tool_cards
 from classes import feature_commands, feature_requests
@@ -75,6 +75,8 @@ intents.message_content = True
 class Bot(discord.Client):
     # What the dashboard is told, set only while it is on.
     admin_status = None
+    # The daily usage counters (classes/usage_counters.py), likewise.
+    usage = None
     # The one command tree and what keeps it in step with the feature
     # switches (classes/command_sync.py); set by register_commands.
     command_sync = None
@@ -129,12 +131,14 @@ class Bot(discord.Client):
         self.admin_runs = runs = admin_status.RunPublisher(redis, instance, workflows=workflows.running)
         brain_runs.on_change(runs.changed)
         status = self.admin_status
+        self.usage = usage = usage_counters.start(redis)
         loop = asyncio.get_running_loop()
         # Not in background_tasks either, for the same reason as above.
         self.admin_tasks = [loop.create_task(status.run_forever()),
                             loop.create_task(commands.run_forever()),
                             loop.create_task(runs.run_forever()),
-                            loop.create_task(shown.run_forever())]
+                            loop.create_task(shown.run_forever()),
+                            loop.create_task(usage.run_forever())]
 
     async def close(self):
         # super().close() always runs: if our own shutdown raised, the gateway
@@ -178,6 +182,9 @@ class Bot(discord.Client):
         # marks them interrupted and tells their threads.
         from classes import workflows
         await workflows.shutdown()
+        # The last counts, once nothing is left to call a model.
+        if self.usage is not None:
+            await self.usage.close()
         from classes.workspace_manager import workspaces
         closing = [workspaces().shutdown()]
         # A reset the dashboard asked for is not cut off half-way if it can
@@ -804,6 +811,7 @@ async def _receive_message(message):
         return
 
     inc_messages_received(guild_id)
+    usage_counters.count("messages")
     mark_enqueued(message.id)
     if client.user not in message.mentions:
         mark_unprompted(message.id)
@@ -1158,6 +1166,7 @@ async def _process_item(message):
         outcome = getattr(handler, "outcome", "replied")
         # Only after a real reply: not after the ❌ of a failed run.
         if outcome == "replied":
+            usage_counters.count("replies", guild_id)
             await maybe_announce_whats_new(message)
         inc_messages_processed(guild_id)
         message_queue.task_done()

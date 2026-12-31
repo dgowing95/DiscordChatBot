@@ -133,7 +133,7 @@ been going, with a link to Running work.
 **Upcoming schedules** lists the next five runs, without those that wait because schedules are
 switched off (see "Schedules" below).
 
-The last few changes made in the dashboard are listed at the bottom.
+The last few changes made in the dashboard are listed at the bottom, with a link to the Audit log.
 
 ### Running work
 
@@ -362,6 +362,43 @@ be brought back.** Type the server's name exactly (its id if no name is known), 
 | The bot could not reset it | Look at core's log, then press again |
 | The bot is not reporting, so nothing was sent | See "The bot is not reporting" below |
 | The answer could not be read, so it may have been reset | Look at the tab before pressing again |
+
+### Audit log
+
+Everything in the record of changes (see below), newest first: who, what, when, from which address,
+in which server, and under **Details** the old and new value. Fifty to a page.
+
+- **Filter** by who (part of a name, or a whole user id), action (`settings` covers every
+  `settings.` action), server and dates (UTC).
+- One page looks at no more than a thousand entries. When a filter has few matches, the page says
+  so and offers **Look further back**, which goes on from there.
+- **Refused sign-ins** are in a list of their own at the bottom. The filters do not apply to them.
+- Nothing on the page can change or clear the log.
+
+### Usage
+
+What the bot did per server and per day, over the last 7, 30 or 90 days: the servers first, then
+all of them together day by day. A server's name opens its own days. It is never shown in Discord.
+
+| Column | Counts |
+|---|---|
+| Messages | Messages the bot took on to answer: mentions and chance replies |
+| Replies | Answers sent: to messages, in voice calls, by schedules and rules, and after workflows |
+| Brain calls | Calls of the brain, refused and failed ones included |
+| Workflows | Workflows started |
+| Images | Pictures made (a retry of the same picture is not counted again) |
+| Tokens in / out | Every model call, as the model server reported it |
+| Reported cost | Dollars, as the provider reported them. "not reported" where none did (llama.cpp never does) |
+
+- **Days are UTC.** Counts are kept for 90 days.
+- **Only while the dashboard is on.** Nothing is counted before that, or after it is switched off.
+- The bot writes the counts every few seconds. A crash loses the last few seconds; a Redis outage
+  loses nothing unless it is very long.
+- Voice replies are streamed, and the bot only asks OpenAI's own API for the token count of a
+  stream. With another model server their tokens are counted only if it sends them unasked.
+- **No server** holds work no server could be told for.
+- Bots that share one Redis also share these counts.
+- A page shows fewer servers on a longer range (5 at a time for 90 days).
 
 ## The record of changes
 

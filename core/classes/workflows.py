@@ -108,7 +108,7 @@ from pathlib import PurePosixPath
 
 import discord
 
-from classes import brain_result, brain_runs, llm_lanes, runtime_settings, token_usage
+from classes import brain_result, brain_runs, llm_lanes, runtime_settings, token_usage, usage_counters
 from classes import workflow_policy as wp
 from classes.brain_result import BrainReport
 from classes import card as cards, card_kit as K
@@ -587,6 +587,7 @@ async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str =
     context.run(_enter_server, guild_id)
     wf.task = asyncio.get_running_loop().create_task(_run(wf), context=context)
     metrics.set_workflows_running(len(_RUNNING))
+    usage_counters.count("workflows", guild_id)
     logger.info(f"Workflow {workflow_id}: started ({trigger}) in {thread.jump_url}")
     return StartResult(True, thread_url=thread.jump_url)
 
@@ -2186,6 +2187,7 @@ async def reply_done(item: WorkflowDone, client) -> None:
                 for chunk in chunk_for_discord(output):
                     await channel.send(chunk, allowed_mentions=discord.AllowedMentions(
                         users=True, roles=False, everyone=False))
+            usage_counters.count("replies", wf.guild_id)
         except Exception as e:
             logger.warning(f"Workflow {wf.id}: the completion reply failed ({e}); a plain note "
                            "instead")

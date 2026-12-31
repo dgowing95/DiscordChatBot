@@ -19,7 +19,7 @@ from classes.response_filter import (
 )
 from classes.text_llm_handler import TextLLMHandler
 from classes.metrics import inc_automation, observe_automation_wait, observe_automation_execution
-from classes import blocklist, runtime_settings, voice_gate
+from classes import blocklist, runtime_settings, usage_counters, voice_gate
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +261,7 @@ async def execute(job, client):
                 if handler.reasoning and show_thinking():
                     for chunk in format_thinking_for_discord(handler.reasoning):
                         await channel.send(chunk)
+        usage_counters.count("replies")
         for row in rows:
             await store.finish(row, "completed", started_at=started_at)
         outcome = "completed"

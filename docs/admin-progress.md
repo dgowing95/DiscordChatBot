@@ -17,7 +17,7 @@ Status is one of: not started, in progress, in review, done.
 | 5. Schedules and rules | done | #284 | 2026-12-31 |
 | 6. Workflows and workspaces | in review | #286 | |
 | 7. Skills and memories | done | #285 | 2026-12-31 |
-| 8. Audit log page and usage | not started | | |
+| 8. Audit log page and usage | in progress | | |
 
 Order: 2 needs 1. 3 needs 2. 4 needs 2. 5 to 8 need 3, in any order.
 
@@ -517,12 +517,34 @@ Notes for later phases:
 
 ## Phase 8: Audit log page and usage
 
-- [ ] Audit log page with filters (section 12)
-- [ ] `usage_counters.py`: daily counters per server, counted through `current_guild`, written
+- [x] Audit log page with filters (section 12)
+- [x] `usage_counters.py`: daily counters per server, counted through `current_guild`, written
       only while the dashboard is on (section 12)
-- [ ] Usage page (6.3)
-- [ ] Tests, `AGENTS.md` and `docs/admin.md` updated
+- [x] Usage page (6.3)
+- [x] Tests, `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **Two keys beside the plan's per-server days**: `dcb:usage:v1:all:<date>` (every server added up,
+  so the page's totals need no read per server) and `dcb:usage:v1:servers` (server to its newest
+  day, so a server that left is still listed). A third, `...:flush:<process>`, holds the last batch
+  written, so a write whose answer was lost is not repeated. The write watches that key, because
+  redis-py re-sends an unwatched transaction on its own.
+- **The usage keys carry no instance label** (the plan's key has none), so bots that share a Redis
+  share the counts.
+- **What is counted:** messages are the chat messages taken on to answer. Replies also include voice
+  turns, automatic runs and workflows' completion replies (not the plain fallback note). A rule's
+  message is not a message. A call cancelled by a shutdown is not counted.
+- **Voice turns' tokens may be missing**: the SDK asks only OpenAI's own API for a stream's usage,
+  so with another server they are counted only if it sends them unasked (the Prometheus metrics
+  have the same gap).
+- **The Usage page shows fewer servers on a longer range**: at most about 600 keys a request.
+- **The permission names** `audit.read` and `usage.read` were chosen here.
+
+Notes for later phases:
+
+- **A new audit action** reads as its own name on both pages until it gets words in
+  `views/overview._what`. A new group of actions can be added to `audit_log.ACTIONS`, which only
+  fills the filter's suggestions.
+- **A new model call** is counted if it goes through `LanedModel` or `SideLLM`. Work started from
+  an empty context must set the server, or its tokens are counted under "No server".

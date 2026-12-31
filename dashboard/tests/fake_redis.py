@@ -210,6 +210,14 @@ class FakeRedis:
         await self.hset(name, key, value)
         return value
 
+    async def hincrbyfloat(self, name, key, amount=1.0):
+        try:
+            value = float(await self.hget(name, key) or 0) + amount
+        except ValueError:
+            raise ResponseError("hash value is not a float") from None
+        await self.hset(name, key, value)
+        return value
+
     # --- sorted sets -----------------------------------------------------------
     async def zadd(self, name, mapping):
         members = self._make(name, _Sorted)

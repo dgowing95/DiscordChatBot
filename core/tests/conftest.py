@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from classes import brain_runs, llm_lanes, runtime_settings
+from classes import brain_runs, llm_lanes, runtime_settings, usage_counters
 
 
 @pytest.fixture(autouse=True)
@@ -21,6 +21,13 @@ def _no_brain_runs_between_tests():
     brain_runs.reset()
     yield
     brain_runs.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_usage_counting_between_tests():
+    """A test that starts core's admin tasks turns counting on, process-wide."""
+    yield
+    usage_counters.stop()
 
 
 @pytest.fixture(autouse=True)

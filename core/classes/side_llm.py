@@ -41,7 +41,7 @@ import time
 
 from openai import AsyncOpenAI, BadRequestError, UnprocessableEntityError
 
-from classes import llm_lanes, token_usage
+from classes import llm_lanes, token_usage, usage_counters
 from classes.metrics import (observe_lane_wait, observe_llm_call, observe_llm_completion_tokens,
                              observe_llm_usage)
 
@@ -153,7 +153,9 @@ class SideLLM:
         observe_llm_completion_tokens(self.caller, getattr(usage, "completion_tokens", None))
         try:
             # OpenRouter's usage carries its cost in dollars (token_usage.py).
-            observe_llm_usage(self.caller, self.config().model, token_usage.from_usage(usage))
+            tally = token_usage.from_usage(usage)
+            usage_counters.count_tokens(tally)
+            observe_llm_usage(self.caller, self.config().model, tally)
         except Exception as e:
             logger.warning(f"{self.caller}: token metrics failed: {e}")
         return response.choices[0].message.content

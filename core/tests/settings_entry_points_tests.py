@@ -80,6 +80,7 @@ STARTUP_LOOPS = {
     "commands.run_forever": "the dashboard's commands; none reads a server setting",
     "runs.run_forever": "what is running, for the dashboard; reads no server setting",
     "shown.run_forever": "the workspaces, for the dashboard; reads no server setting",
+    "usage.run_forever": "writes the usage counters; each was counted for its server",
 }
 
 

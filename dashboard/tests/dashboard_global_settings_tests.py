@@ -346,11 +346,12 @@ def test_no_template_of_these_pages_turns_escaping_off():
              "requests.html", "servers.html", "server_settings.html", "server_chat.html", "running.html",
              "server_schedules.html", "schedules.html",
              "server_skills.html", "server_skill.html", "server_memories.html", "server_memory_person.html",
-             "server_workflows.html", "server_workspace.html"]
+             "server_workflows.html", "server_workspace.html",
+             "audit.html", "usage.html", "usage_server.html"]
     paths = [folder / name for name in names]
     for pattern in ("overview_*.html", "setting_*.html", "chart_changes.html", "blocked_*.html",
                     "requests_*.html", "server_*.html", "chat_*.html", "timezones.html", "running_*.html",
-                    "schedules_*.html"):
+                    "schedules_*.html", "usage_*.html"):
         paths += (folder / "partials").glob(pattern)
     for path in paths:
         text = path.read_text(encoding="utf-8")
