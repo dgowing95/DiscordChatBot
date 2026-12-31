@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: schedules and rules{% endblock %}
+{% block content %}
+{% set tab = "schedules" %}
+{% set lead = "Schedules, follow-ups and rules. You can pause, resume and delete them. Changing what they do stays in Discord." %}
+{% include "partials/server_header.html" %}
+{% include "partials/schedules_body.html" %}
+{% endblock %}

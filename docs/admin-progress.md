@@ -13,8 +13,8 @@ Status is one of: not started, in progress, in review, done.
 | 1. Settings in core, no UI | done | #271 | 2026-12-30 |
 | 2. The dashboard, login and global settings | done | #272 | 2026-12-30 |
 | 3. Per-server settings and feature requests | done | #282 | 2026-12-30 |
-| 4. Running work and cancel | in review | #283 | |
-| 5. Schedules and rules | not started | | |
+| 4. Running work and cancel | done | #283 | 2026-12-31 |
+| 5. Schedules and rules | in review | #284 | |
 | 6. Workflows and workspaces | not started | | |
 | 7. Skills and memories | not started | | |
 | 8. Audit log page and usage | not started | | |
@@ -389,19 +389,49 @@ Notes for later phases:
 
 ## Phase 5: Schedules and rules
 
-- [ ] Schedules page: upcoming runs across all servers (section 10)
-- [ ] A server's Schedules and rules tab: pause, resume, delete, and no edit (section 10)
-- [ ] `AutomationStore.update`: an explicit argument that keeps `editor_id` and records
+- [x] Schedules page: upcoming runs across all servers (section 10)
+- [x] A server's Schedules and rules tab: pause, resume, delete, and no edit (section 10)
+- [x] `AutomationStore.update`: an explicit argument that keeps `editor_id` and records
       `admin_edit` (section 10)
-- [ ] The reason an entry is suspended is shown (section 10)
-- [ ] The `guild:<id>:channels` status (section 7)
-- [ ] Schedules and rules switched off for one server: due entries wait (section 10)
-- [ ] Upcoming schedules on the Overview (6.3)
-- [ ] Tests, `AGENTS.md` and `docs/admin.md` updated
+- [x] The reason an entry is suspended is shown (section 10)
+- [x] The `guild:<id>:channels` status (section 7)
+- [x] Schedules and rules switched off for one server: due entries wait (section 10)
+- [x] Upcoming schedules on the Overview (6.3)
+- [x] Tests, `AGENTS.md` and `docs/admin.md` updated
 
-Differences from the plan: none yet.
+Differences from the plan:
 
-Notes for later phases: none yet.
+- **A switched-off server needed no fix**: the poll already leaves its due schedules due and runs
+  the other servers'. A test with the real store now covers it, the one run after switching on too.
+- **Resume is as `/schedule resume`**: the minimum interval is checked, and no count limit, since a
+  paused entry already counts (section 10 says quotas apply; they apply to new entries). A one-off
+  whose time has passed cannot be resumed.
+- **An admin's edit also keeps `updated_at`**, which belongs to the editor. `admin_edit` is
+  `{by, name, at}`, the last one only. It is left out of what the model is shown.
+- **Only real transitions**: resume from paused or suspended, pause from on. Delete from any state.
+- **A run that ends after its entry was deleted keeps the record's week to live** (it used to
+  keep the record for good). This changes the bot with the dashboard off too.
+- **Channel names leave out categories and threads.**
+- **The Schedules page shows the soonest 100**, a server's tab up to 100 schedules and 100 rules.
+  Neither redraws on a timer.
+- **The permission names** are `schedules.read` / `schedules.write`.
+- **A wait for a voice call is not shown**: core does not report which servers are in one.
+- **The resume of a waiting (switched-off) server's entry is allowed**; it then waits as before.
+
+Notes for later phases:
+
+- **`published.channel_names(pairs)`** gives channel names for (server id, channel id) pairs.
+  Running work uses it too. Threads are not in it: show the id.
+- **`AdminStatus._write_channels`** is called wherever a server is written or removed.
+- **`fake_redis.py` has sorted sets** now.
+- **New audit actions:** `schedule.pause`, `schedule.resume`, `schedule.delete`, with the kind in
+  `detail` and the states in `old` / `new`.
+
+Known issues:
+
+- **A pause and a resume that both land between the poll's read and its `zrem`**
+  (`automation_runner.poll_schedules`) can leave an enabled entry out of `due`. It was there before,
+  the window is tiny, and it is not fixed here.
 
 ## Phase 6: Workflows and workspaces
 

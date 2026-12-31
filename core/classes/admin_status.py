@@ -2,7 +2,7 @@
 
 The dashboard cannot ask Discord or this process, so core writes to Redis:
 its state (`core`, every few seconds, expiring so a dead core shows), the
-servers' names (`guilds`), a user's name when it was asked for (`users`) and
+servers' names (`guilds`) and their channels' (`guild:<id>:channels`), a user's name when it was asked for (`users`) and
 the brain calls and workflows running now (`runs`, RunPublisher).
 Only used with the dashboard on.
 
@@ -25,6 +25,9 @@ from classes import (admin_protocol as protocol, brain_runs, llm_lanes, runtime_
 logger = logging.getLogger(__name__)
 
 _OFF_WORDS = ("", "0", "false", "no", "off")
+
+CHANNEL_NAME_MAX = 100       # Discord's own limit
+CHANNELS_PER_WRITE = 50      # servers per round trip when all are written
 
 RUN_INTERVAL_SECONDS = 5.0   # a running call is written at most this often
 RUN_TICK_SECONDS = 1.0       # and the list is looked at this often (workflows have no hook)
@@ -85,6 +88,16 @@ def _guild(guild) -> str:
     return protocol.guild_entry(guild.name, icon.url if icon else None, guild.member_count)
 
 
+def _channels(guild) -> dict | None:
+    """Channel id -> name, without the categories; None for a server that does
+    not say its channels. Threads are left out: the dashboard shows their id."""
+    channels = getattr(guild, "channels", None)
+    if channels is None:
+        return None
+    return {str(channel.id): str(channel.name)[:CHANNEL_NAME_MAX] for channel in channels
+            if str(getattr(channel, "type", "")) != "category"}
+
+
 class AdminStatus:
     def __init__(self, redis, instance: str, *, queue, brain, guild_count, environ=None, now=time.time):
         """`queue`, `brain` and `guild_count` are callables giving the current
@@ -141,6 +154,9 @@ class AdminStatus:
                     await self.redis.hset(key, mapping=entries)
                 joined = {str(guild.id) for guild in servers}
                 stale = [field for field in await self.redis.hkeys(key) if field not in joined]
+                # Before the names are pruned: a failure here leaves the server
+                # listed, so the next try still knows whose channels to remove.
+                await self._write_channels(servers, gone=stale)
                 if stale:
                     await self.redis.hdel(key, *stale)
                 self._guilds_dirty = False
@@ -154,13 +170,40 @@ class AdminStatus:
         async with self._guild_lock:
             try:
                 await self.redis.hset(self._key(protocol.GUILDS), str(guild.id), _guild(guild))
+                await self._write_channels([guild])
             except Exception as exc:
                 self._guilds_dirty = True
                 self._failed("a server's name", exc)
 
+    async def _write_channels(self, guilds, gone=()) -> None:
+        """Replaces each server's channel hash and removes those of the servers
+        `gone`. Each batch is one transaction, so a hash is never read half
+        written. An unavailable server keeps what it has. Under _guild_lock."""
+        entries = [(guild.id, channels) for guild in guilds
+                   if not _unavailable(guild) and (channels := _channels(guild)) is not None]
+        entries += [(guild_id, {}) for guild_id in gone]
+        for start in range(0, len(entries), CHANNELS_PER_WRITE):
+            async with self.redis.pipeline(transaction=True) as pipe:
+                for guild_id, channels in entries[start:start + CHANNELS_PER_WRITE]:
+                    key = self._key(protocol.channels_part(guild_id))
+                    pipe.delete(key)
+                    if channels:
+                        pipe.hset(key, mapping=channels)
+                await pipe.execute()
+
+    async def set_channels(self, guild) -> None:
+        """A server's channels again, after one was made, renamed or deleted."""
+        async with self._guild_lock:
+            try:
+                await self._write_channels([guild])
+            except Exception as exc:
+                self._guilds_dirty = True
+                self._failed("a server's channels", exc)
+
     async def remove_guild(self, guild_id) -> None:
         async with self._guild_lock:
             try:
+                await self._write_channels([], gone=[guild_id])
                 await self.redis.hdel(self._key(protocol.GUILDS), str(guild_id))
             except Exception as exc:
                 self._guilds_dirty = True

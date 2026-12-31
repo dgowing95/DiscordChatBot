@@ -207,6 +207,33 @@ class FakeRedis:
         await self.hset(name, key, value)
         return value
 
+    # --- sorted sets -----------------------------------------------------------
+    async def zadd(self, name, mapping):
+        members = self._make(name, _Sorted)
+        added = len({_text(k) for k in mapping} - members.keys())
+        members.update({_text(k): float(v) for k, v in mapping.items()})
+        return added
+
+    async def zrem(self, name, *members):
+        stored = self._get(name, _Sorted) or {}
+        count = sum(stored.pop(_text(member), None) is not None for member in members)
+        if count:
+            self._changed(_text(name))
+            self._drop_empty(name)
+        return count
+
+    async def zcard(self, name):
+        return len(self._get(name, _Sorted) or {})
+
+    async def zrange(self, name, start, end, withscores=False):
+        stored = self._get(name, _Sorted) or {}
+        ordered = self._span(sorted(stored.items(), key=lambda item: (item[1], item[0])), start, end)
+        return ordered if withscores else [member for member, _ in ordered]
+
+    async def zrangebyscore(self, name, min, max):
+        return [member for member, score in await self.zrange(name, 0, -1, withscores=True)
+                if float(min) <= score <= float(max)]
+
     # --- sets -----------------------------------------------------------------
     async def sadd(self, name, *values):
         members = self._make(name, set)
@@ -339,6 +366,10 @@ class FakeRedis:
 
     async def aclose(self):
         pass
+
+
+class _Sorted(dict):
+    """A sorted set: member -> score."""
 
 
 class _Stream:

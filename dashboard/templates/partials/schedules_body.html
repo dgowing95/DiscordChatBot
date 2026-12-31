@@ -1,0 +1,75 @@
+{# A server's entries. A press answers HTMX with all of it, the notice first. #}
+<div id="schedules-body">
+  {% if notice %}<div class="notice notice-{{ level }}" role="{{ 'alert' if level == 'error' else 'status' }}">{{ notice }}</div>{% endif %}
+  {% if off %}<div class="notice notice-warn"><p>{{ off }}. Nothing runs here meanwhile. A schedule that comes due waits, and runs once when they are switched back on.</p></div>{% endif %}
+  {% if unsure %}<div class="notice notice-warn"><p>The settings could not be read, so it is not known whether schedules and rules run here.</p></div>{% endif %}
+  {% if unread %}
+  <div class="notice notice-warn"><p>The list could not be read just now.</p></div>
+  {% else %}
+  {% for title, plural, entries in groups %}
+  <section>
+    <h2>{{ title }}</h2>
+    {% if entries %}
+    <div class="card">
+      <ul class="items">
+        {% for entry in entries %}
+        <li id="entry-{{ entry.id }}">
+          <div class="running-what">
+            <p class="running-head">
+              <span class="badge state-{{ entry.colour }}">{{ entry.status }}</span>
+              <span class="muted mono">#{{ entry.channel }}</span>
+              <span class="muted mono">{{ entry.id }}</span>
+            </p>
+            <p>{{ entry.action }}</p>
+            <p class="running-facts muted">
+              {% if entry.timing %}<span>{{ entry.timing }}</span>{% endif %}
+              {% if entry.next %}<span>next run {{ entry.next }}</span>{% endif %}
+              {% if entry.due %}<span>due now</span>{% endif %}
+            </p>
+            <p class="running-facts muted">
+              {% if entry.last %}<span>last run: {{ entry.last.status }} {{ entry.last.at }}</span>{% else %}<span>not run yet</span>{% endif %}
+              <span>created by {{ entry.creator }}</span>
+              <span>last edited by {{ entry.editor }} {{ entry.edited }}</span>
+              {% if entry.admin %}<span>changed from the dashboard by {{ entry.admin.name }} {{ entry.admin.at }}</span>{% endif %}
+            </p>
+            {% if entry.why %}<p><strong>Why it is suspended:</strong> {{ entry.why.reason }} {{ entry.why.advice }}</p>
+            {% elif entry.last and entry.last.detail %}<p class="muted">{{ entry.last.detail }}</p>{% endif %}
+            {% if entry.waiting %}<p class="muted">{{ entry.waiting }}, so it does not run.</p>{% endif %}
+          </div>
+          {% if can_write %}
+          <div class="running-facts">
+            {% for verb, label, offered in (("pause", "Pause", entry.pause), ("resume", "Resume", entry.resume)) %}
+            {% if offered %}
+            <form method="post" action="/servers/{{ server.id }}/schedules/{{ entry.id }}/{{ verb }}" hx-post="/servers/{{ server.id }}/schedules/{{ entry.id }}/{{ verb }}" hx-target="#schedules-body" hx-swap="outerHTML" hx-disabled-elt="find button">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="revision" value="{{ entry.revision }}">
+              <button type="submit" class="button">{{ label }}</button>
+            </form>
+            {% endif %}
+            {% endfor %}
+            <details class="confirm">
+              <summary class="button button-danger">Delete</summary>
+              <div class="confirm-body">
+                <p>Delete this {{ title[:-1]|lower }}? It cannot be undone, and nothing is posted in Discord.</p>
+                <form method="post" action="/servers/{{ server.id }}/schedules/{{ entry.id }}/delete" hx-post="/servers/{{ server.id }}/schedules/{{ entry.id }}/delete" hx-target="#schedules-body" hx-swap="outerHTML" hx-disabled-elt="find button">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="revision" value="{{ entry.revision }}">
+                  <button type="submit" class="button button-danger">Yes, delete it</button>
+                </form>
+              </div>
+            </details>
+          </div>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% else %}
+    <p class="empty">No {{ plural }}.</p>
+    {% endif %}
+  </section>
+  {% endfor %}
+  {% if unreadable %}<p class="muted">Entries that could not be read, and are not shown: {{ unreadable }}.</p>{% endif %}
+  {% if more %}<p class="muted">Not shown: {{ more }} more.</p>{% endif %}
+  {% endif %}
+</div>

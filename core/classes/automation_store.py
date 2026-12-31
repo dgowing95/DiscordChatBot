@@ -9,7 +9,7 @@ from redis.exceptions import WatchError
 from classes.redis_client import text_client
 from classes.automation_policy import (
     anchor_timing, followup_conflict, following_run, matches, quota_message, resolve_timezone, settings,
-    validate_schedule,
+    validate_schedule, without_admin_edit,
 )
 
 PREFIX = "dcb:automations:v1"
@@ -17,6 +17,10 @@ PREFIX = "dcb:automations:v1"
 
 class AutomationError(ValueError):
     pass
+
+
+class StaleError(AutomationError):
+    """The entry changed since the caller read it."""
 
 
 class QuotaError(AutomationError):
@@ -167,8 +171,25 @@ class AutomationStore:
                     continue
         raise AutomationError("Concurrent update; try again")
 
-    async def update(self, guild, ident, actor, revision, **changes):
+    async def update(self, guild, ident, actor, revision, *, admin_edit=None, limits=None, **changes):
+        """A change by `actor`, who becomes the entry's editor: its runs then
+        act as them.
+
+        `admin_edit={"by": id, "name": name}` is the dashboard's change
+        instead (`actor` is not used). The operator is usually not in the
+        server, so `editor_id` and `updated_at` stay as they are and who and
+        go in `admin_edit`. Only pause, resume and delete. A resume takes
+        `limits`, the server's `automation_policy.settings()`: that process
+        has no settings of its own to read. No quota is checked, as for
+        `/schedule resume`: a paused entry already counts."""
+        if admin_edit is not None:
+            status = changes.get("status")
+            if set(changes) != {"status"} or status not in ("enabled", "paused", "deleted"):
+                raise AutomationError("Only pause, resume and delete")
+            if status == "enabled" and limits is None:
+                raise ValueError("A resume needs the server's limits")
         key = _key(guild, ident)
+        sent = None
         for _ in range(8):
             async with self.redis.pipeline(transaction=True) as pipe:
                 try:
@@ -177,8 +198,13 @@ class AutomationStore:
                     if not raw:
                         raise AutomationError("Automation not found")
                     row = json.loads(raw)
+                    # A connection lost after EXEC was applied also arrives as
+                    # a WatchError. The record then carries this call's own
+                    # note, time and all: the change is made.
+                    if sent and row["revision"] == revision + 1 and row.get("admin_edit") == sent:
+                        return row
                     if row["revision"] != revision:
-                        raise AutomationError(f"Stale revision; current record: {row}")
+                        raise StaleError(f"Stale revision; current record: {without_admin_edit(row)}")
                     if row["status"] == "deleted":
                         raise AutomationError("Automation not found")
                     # A finished one-off can still be deleted, just not changed.
@@ -194,6 +220,12 @@ class AutomationStore:
                         changes["timezone"] = resolve_timezone(changes["timezone"])
                     if "timing" in changes:
                         changes["timing"] = anchor_timing(changes["timing"], now)
+                    if admin_edit is not None:
+                        # Resuming an entry that is already on would skip a run
+                        # that is waiting.
+                        before = {"enabled": ("paused", "suspended"), "paused": ("enabled",)}
+                        if row["status"] not in before.get(changes["status"], (row["status"],)):
+                            raise AutomationError("That cannot be done to an entry in this state")
                     row.update(changes)
                     if row["status"] not in ("enabled", "paused", "deleted", "suspended"):
                         raise AutomationError("Invalid status")
@@ -204,12 +236,18 @@ class AutomationStore:
                     if row["kind"] == "rule" and len(row["pattern"]) > 200:
                         raise AutomationError("Pattern is too long (maximum 200 characters)")
                     if row["kind"] == "schedule" and row["status"] == "enabled":
-                        row["next_run"] = validate_schedule(row["timing"], row["timezone"], settings()["min_hours"], now).timestamp()
+                        min_hours = settings()["min_hours"] if admin_edit is None else limits["min_hours"]
+                        row["next_run"] = validate_schedule(row["timing"], row["timezone"], min_hours, now).timestamp()
                     if row["kind"] == "rule":
                         matches(row["pattern"], "", row["match_mode"])
                     row["revision"] += 1
-                    row["editor_id"] = int(actor)
-                    row["updated_at"] = now.isoformat()
+                    if admin_edit is None:
+                        row["editor_id"] = int(actor)
+                        row["updated_at"] = now.isoformat()
+                    else:
+                        row["admin_edit"] = {"by": str(admin_edit["by"]), "name": str(admin_edit["name"])[:100],
+                                             "at": now.isoformat()}
+                        sent = row["admin_edit"]
                     deleted = row["status"] == "deleted"
                     pipe.multi()
                     # A deleted record leaves the index (and so every listing
@@ -305,7 +343,9 @@ return 1"""
                                 row["timing"], row["timezone"], occurrence, started_at or now, now,
                                 settings()["min_hours"]).timestamp()
                     pipe.multi()
-                    pipe.set(key, json.dumps(current), ex=604800 if terminal else None)
+                    # A record deleted while this ran keeps its week to live.
+                    keep = {"keepttl": True} if current["status"] == "deleted" else {}
+                    pipe.set(key, json.dumps(current), ex=604800 if terminal else None, **keep)
                     if row["kind"] == "schedule" and advance:
                         member = f"{row['guild_id']}:{row['id']}"
                         if terminal:

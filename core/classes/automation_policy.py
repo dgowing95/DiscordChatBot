@@ -68,6 +68,17 @@ def settings(env=None):
     }
 
 
+# Why the runner suspends an entry. It is kept as the entry's last result, and
+# the dashboard explains each one, so both read them from here.
+EDITOR_OR_CHANNEL_GONE = "The channel or the last editor is no longer in the server"
+CHANNEL_HIDDEN = "The bot can no longer see this channel"
+EDITOR_GONE = "The last editor is no longer in the server"
+EDITOR_NO_ACCESS = "The last editor no longer has access to this channel"
+BOT_CANNOT_SEND = "The bot can no longer send in this channel"
+# Neutral on purpose (a blocked user): /schedule shows it to the whole channel.
+CANNOT_RUN = "It can no longer run as configured"
+
+
 def parse_clock(text):
     """'9', '9:30', '09:30', '9am', '9:30pm' -> 'HH:MM' (24-hour)."""
     match = re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?\s*", text.lower())
@@ -233,10 +244,16 @@ def timing_text(timing, tz_name):
     return f"{text} ({tz_name})"
 
 
+def without_admin_edit(row):
+    """A record without the dashboard's note of who changed it (`admin_edit`).
+    What the model or a channel is shown never names an operator."""
+    return {key: value for key, value in row.items() if key != "admin_edit"}
+
+
 def describe(row):
     """A copy of a record with its timing and next run spelled out, so a
     person or the model can report them without converting epoch seconds."""
-    out = dict(row)
+    out = without_admin_edit(row)
     if row.get("kind") == "schedule":
         out["timing_summary"] = schedule_text(row)
         if row.get("status") == "enabled" and row.get("next_run"):

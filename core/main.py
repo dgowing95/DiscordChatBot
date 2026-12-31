@@ -633,6 +633,25 @@ async def on_guild_update(before, after):
         await client.admin_status.set_guild(after)
 
 
+# Channel names, so a schedule on the dashboard can say where it posts.
+@client.event
+async def on_guild_channel_create(channel):
+    if client.admin_status is not None:
+        await client.admin_status.set_channels(channel.guild)
+
+
+@client.event
+async def on_guild_channel_delete(channel):
+    if client.admin_status is not None:
+        await client.admin_status.set_channels(channel.guild)
+
+
+@client.event
+async def on_guild_channel_update(before, after):
+    if client.admin_status is not None and before.name != after.name:
+        await client.admin_status.set_channels(after.guild)
+
+
 def invalidate_attachments(channel_id, message_ids, deleted):
     """Drop cached images of deleted/edited messages, so a deleted image
     is neither kept in memory nor sent to the model again."""

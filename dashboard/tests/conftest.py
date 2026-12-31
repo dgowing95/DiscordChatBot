@@ -30,6 +30,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 import pytest
 from fastapi.testclient import TestClient
 
+from classes import runtime_settings
 from dashboard import auth, config, redis_store
 from dashboard.app import create_app
 
@@ -88,7 +89,10 @@ def web(settings, fake_redis, clock):
 
 @pytest.fixture(autouse=True)
 def _forget_dashboard_state():
+    # A test that loads stored settings leaves them process-wide.
+    runtime_settings.reset()
     yield
+    runtime_settings.reset()
     config.use(None)
     redis_store.use(None)
 
