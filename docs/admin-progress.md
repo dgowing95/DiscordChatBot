@@ -224,8 +224,8 @@ Differences from the plan:
   production is in until its chart switches the dashboard on, and the one Dependabot's
   auto-merged updates deploy into), with a Redis password; then core is restarted with
   `DASHBOARD_ENABLED=1` for the one check that saves a setting. Chat, tools and workflows with
-  stored settings on are covered by the unit tests and the hand checks below. When production
-  switches the dashboard on, the two should be turned around (`e2e/start_stack.sh`).
+  stored settings on are covered by the unit tests and the hand checks below. (Turned around on
+  2026-12-31, when production switched the dashboard on: AGENTS.md, "End-to-end CI".)
 
 Notes for later phases:
 
@@ -300,9 +300,9 @@ Notes for later phases:
 
 Differences from the plan:
 
-- **No What's New note for `/features`.** Production runs with the dashboard off, so the note would
-  announce a command it does not have. Announce it when production switches the dashboard on, or
-  gate the note in code.
+- **No What's New note for `/features`.** Production ran with the dashboard off then, so the note
+  would have announced a command it did not have. Production switched it on on 2026-12-31; the note
+  is still to be written (or gated in code, since other installs may have the dashboard off).
 - **`/voice` is never removed by the stored switch** (4.7 removes a feature's commands): a call
   may be running, and `/voice leave` has to end it. The rest of the group answers "switched off".
 - **A command still listed while its sync waits** is answered "switched off" too.

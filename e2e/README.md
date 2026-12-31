@@ -9,7 +9,7 @@ CI"); this file covers how it runs.
 |---|---|
 | `start_stack.sh` | Starts Redis, the speech service, the voice sidecar, the admin dashboard, core and (in CI, always) a CPU image service with a tiny model, all from the checked-out source. Core's server workspaces run on the runner's own Docker (labelled `dcb.instance=e2e`). Logs go to `e2e/logs/`. |
 | `run_checks.py` | Talks to the bot through a webhook in a private test server and checks the replies through Discord's REST API. |
-| `restart_core.sh` | Stops core and starts it again with `DASHBOARD_ENABLED=1`, for the last check. Run by `run_checks.py`. |
+| `restart_core.sh` | Stops core and starts it again with the dashboard off, for the last checks. Run by `run_checks.py`. |
 | `stop_stack.sh` | Stops everything `start_stack.sh` and `restart_core.sh` started. |
 
 ## What is checked
@@ -19,7 +19,8 @@ Structure, never wording:
 | Check | Passes when |
 |---|---|
 | speech service | A sentence sent to `/speak` and back through `/transcribe` comes back with its words |
-| slash commands | core's log shows `help`, `whats_new`, `system`, `generate_image`, `workspace`, `task` (and `voice`) synced |
+| stored settings | Core copied its settings into Redis and reports its state there, so the checks really run with the dashboard on |
+| slash commands | core's log shows `help`, `whats_new`, `system`, `generate_image`, `workspace`, `task`, `features` (and `voice`) synced |
 | chat reply | The bot answers a mention with text, and does not mark it ❌ |
 | memory tool | After "remember my favourite colour is teal" (a brain call), Redis holds a memory with "teal" |
 | memory recall | After `!reset_history` (so the history no longer has it), asked "what is my favourite colour?", the reply says teal and `discord_bot_brain_calls_total` did not go up: saved memories are in the persona's prompt |
@@ -30,17 +31,19 @@ Structure, never wording:
 | voice call | `!voice_join` joins the voice channel (Discord shows it), the greeting is spoken, a spoken question is answered aloud, and "leave" ends the call |
 | dashboard up | The admin dashboard answers `/healthz` |
 | dashboard signed out | `GET /settings` with no session redirects to `/login` |
-| no tracebacks | core's log has no Python traceback, up to the restart |
-| restart with the dashboard on | `restart_core.sh` stops core and starts it again with `DASHBOARD_ENABLED=1`; it logs in again |
 | dashboard setting | Signed in with the dev login, saving `DOUBLE_REPLY_CHANCE` on the settings page changes it in Redis, and core logs `Settings changed: DOUBLE_REPLY_CHANCE` within 20 seconds |
+| no tracebacks | core's log has no Python traceback, up to the restart |
+| restart with the dashboard off | `restart_core.sh` stops core and starts it again without `DASHBOARD_ENABLED`; it logs in again and no longer reports its state to the dashboard |
+| slash commands, dashboard off | The same commands synced again, without `features` |
+| chat reply, dashboard off | As "chat reply" |
 | no tracebacks after the restart | core's log has no Python traceback from the restart on |
 
-**The dashboard is off for every check but the last.** A bot runs with the
-dashboard off unless the chart switches it on, so that is how core is started
-and how the chat, tool, workflow, picture and voice checks run. Core is then
-started again with `DASHBOARD_ENABLED=1` for the one check that saves a setting
-through the dashboard. So the checks above do not run with stored settings on:
-that path has the unit tests and this one check. Redis has a password made for
+**The dashboard is on for every check but the last few.** Production runs with
+it on, so that is how core is started and how the chat, tool, workflow, picture
+and voice checks run: with stored settings, copied from its environment. Core is
+then started again with the dashboard off, which is how a bot runs unless the
+chart switches it on, for its start, its commands and one reply. The rest of
+that mode (tools, workflows, pictures, voice) has only the unit tests. Redis has a password made for
 each run (`.e2e/redis-password`), so core and the dashboard sign in to it as
 they would on a real install. The checks sign in with
 `DASHBOARD_DEV_LOGIN` (a made-up id on `127.0.0.1`), so they need no secret;

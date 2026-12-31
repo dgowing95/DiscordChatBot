@@ -1180,13 +1180,13 @@ curl -sS -X POST "$TEST_WEBHOOK_URL" \
 `.github/workflows/e2e.yaml` runs on every PR touching `core/`, `dashboard/`, `speechservice/`,
 `voicesidecar/`, `diffusionservice/` or `e2e/`. It starts the PR's bot from source (`e2e/start_stack.sh`)
 against a real LLM and its own CPU image service, and talks to it through a webhook in a private test
-server (`e2e/run_checks.py`). Core runs with the dashboard OFF for every check but the last, since
-that is how a bot runs unless the chart switches it on. The stack runs the dashboard too (dev
-login), and at the end `e2e/restart_core.sh` starts core again with `DASHBOARD_ENABLED=1` for one
-check that saves a setting through it and waits for core to load it. So chat, tools, workflows,
-pictures and voice are never run end to end with stored settings on: that path has the unit tests
-and that one check. When production switches the dashboard on, turn the two around. It checks structure (a reply arrived, a fact is in Redis, a PNG was attached),
-never wording. `e2e/README.md` lists every check; a failure shows in the step summary and the logs are
+server (`e2e/run_checks.py`). Core runs with the dashboard ON (stored settings), as
+production does, for every check but the last few; the stack runs the dashboard too (dev login), and
+one check saves a setting through it and waits for core to load it. At the end
+`e2e/restart_core.sh` starts core again with the dashboard OFF, which is how a bot runs unless the
+chart switches it on, for its start, its commands and one chat reply. So tools, workflows, pictures
+and voice are never run end to end with the dashboard off: that path has the unit tests. It checks
+structure (a reply arrived, a fact is in Redis, a PNG was attached), never wording. `e2e/README.md` lists every check; a failure shows in the step summary and the logs are
 in the `e2e-logs` artifact.
 
 - **Runner**: `ubuntu-latest`, a VM thrown away after each job, so a PR's unreviewed dependencies never

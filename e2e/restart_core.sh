@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Restarts core with the dashboard on (DASHBOARD_ENABLED=1), for the one check
-# that needs it. Every check before it ran with the dashboard off, which is how
-# a bot runs unless the chart switches the dashboard on. Called by
-# run_checks.py; uses what start_stack.sh left in .e2e/ and e2e/logs/.
+# Restarts core with the dashboard off (no DASHBOARD_ENABLED), which is how a
+# bot runs unless its chart switches the dashboard on. Every check before it
+# ran with the dashboard on. Called by run_checks.py; uses what start_stack.sh
+# left in .e2e/ and e2e/logs/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,14 +33,14 @@ while kill -0 "$pid" 2> /dev/null; do
 done
 
 # run_checks.py reads the log from this line on.
-printf '\n=== core restarted with the dashboard on ===\n' >> "$LOGS/core.log"
+printf '\n=== core restarted with the dashboard off ===\n' >> "$LOGS/core.log"
 (
   # The environment start_stack.sh gave core, credentials included, and
   # nothing else (env -i): a setting v3 removed that the caller still has
   # exported was taken out there, and would stop core here.
   # shellcheck disable=SC2016
-  exec env -i "$BASH" -c '. "$1" && export DASHBOARD_ENABLED=1 && cd "$2" && exec setsid "$3" -W ignore -u main.py' \
+  exec env -i "$BASH" -c '. "$1" && unset DASHBOARD_ENABLED && cd "$2" && exec setsid "$3" -W ignore -u main.py' \
     restart_core "$WORK/core-env" "$ROOT/core" "$WORK/core/bin/python" >> "$LOGS/core.log" 2>&1
 ) &
 echo "core $!" >> "$LOGS/pids"
-echo "core restarted with the dashboard on"
+echo "core restarted with the dashboard off"

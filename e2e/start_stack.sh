@@ -151,10 +151,10 @@ fi
   # outlast the whole voice case.
   export DISCORD_TOKEN="$DISCORD_TOKEN_VALUE"
   export REDIS_HOST=127.0.0.1 REDIS_PASSWORD="$REDIS_PASSWORD_VALUE"
-  # No DASHBOARD_ENABLED: the checks run with the dashboard off, which is how
-  # a bot runs unless the chart switches it on. restart_core.sh starts core
-  # again with it on for the one check that saves a setting.
-  unset DASHBOARD_ENABLED
+  # The checks run with the dashboard on, as production does, so with stored
+  # settings: core copies the values below into Redis when it starts.
+  # restart_core.sh starts it again with the dashboard off for the last checks.
+  export DASHBOARD_ENABLED=1
   # A crash in native code (glibc's "double free") prints every thread's
   # Python stack to core.log instead of dying with one line.
   export PYTHONFAULTHANDLER=1
