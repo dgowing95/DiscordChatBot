@@ -64,11 +64,12 @@ def _notice(outcome: str) -> dict:
 
 
 def _size(bytes_: int) -> str:
+    """In 1024s, as /workspace status gives the same numbers in Discord."""
     value = float(bytes_)
     for unit in ("bytes", "KB", "MB"):
-        if value < 1000:
+        if value < 1024:
             return f"{value:.0f} {unit}" if unit == "bytes" else f"{value:.1f} {unit}"
-        value /= 1000
+        value /= 1024
     return f"{value:.1f} GB"
 
 

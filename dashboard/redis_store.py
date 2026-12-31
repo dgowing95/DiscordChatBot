@@ -123,11 +123,13 @@ async def get_field(redis_key: str, field: str, unread=None) -> str | None:
 
 async def get_many(redis_keys: list) -> list:
     """One string per key, None for one that is missing or cannot be read."""
-    found = await _read(redis_keys[0], redis().mget(redis_keys))
-    if found is None:
-        # One value that cannot be read fails them all: read them one by one.
-        found = [await _read(name, redis().get(name)) for name in redis_keys]
-    return found
+    if not redis_keys:
+        return []
+    try:
+        return await redis().mget(redis_keys)
+    except UnicodeDecodeError:
+        # One value that is not text fails them all: read them one by one.
+        return [await _read(name, redis().get(name)) for name in redis_keys]
 
 
 async def _read(redis_key: str, reply, unread=None):
@@ -153,6 +155,6 @@ async def get_length(redis_key: str) -> int | None:
 
 
 async def get_newest(redis_key: str, count: int) -> list | None:
-    """The `count` members of a sorted set with the highest scores, newest
+    """The `count` (at least 1) members of a sorted set with the highest scores, newest
     first, or None for a key of another type."""
     return await _read(redis_key, redis().zrevrange(redis_key, 0, count - 1))

@@ -210,9 +210,6 @@ class FakeRedis:
         await self.hset(name, key, value)
         return value
 
-    async def strlen(self, name):
-        return len((self._get(name, str) or "").encode())
-
     # --- sorted sets -----------------------------------------------------------
     async def zadd(self, name, mapping):
         members = self._make(name, _Sorted)

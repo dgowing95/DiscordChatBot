@@ -63,6 +63,11 @@ def page(client, path=PAGE):
     return reply.text
 
 
+def test_the_part_that_redraws_itself(client):
+    text = page(client, f"{PAGE}/live")
+    assert "Saved size" in text and f'hx-get="{PAGE}/live"' in text
+
+
 def reset(client, typed=NAME, shown=NAME, htmx=True):
     return client.post(f"{PAGE}/reset", data={"name": typed, "shown": shown},
                        headers={"HX-Request": "true"} if htmx else {})
