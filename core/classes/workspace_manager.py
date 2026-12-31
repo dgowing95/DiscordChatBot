@@ -736,14 +736,22 @@ class Workspaces:
         """Its files are saved, or are to be wiped. Killed in a thread first:
         the SDK's delete() stops a running container on the event loop, and
         the container only gives in after Docker's 10 s, so the whole bot
-        stood still for that long."""
+        stood still for that long. A cancel waits for the removal: a container
+        killed but not removed would stay, since the reaper leaves stopped
+        ones alone."""
         def _kill():
             self.docker.containers.get(session.state.container_id).kill()
-        with contextlib.suppress(Exception):   # gone or stopped already
-            await asyncio.wait_for(asyncio.to_thread(_kill), DELETE_TIMEOUT)
+
+        async def _remove():
+            with contextlib.suppress(Exception):   # gone or stopped already
+                await asyncio.to_thread(_kill)
+            await self.sandbox_client.delete(session)
+        removal = asyncio.create_task(_remove())
         try:
-            await asyncio.wait_for(asyncio.shield(self.sandbox_client.delete(session)),
-                                   DELETE_TIMEOUT)
+            await asyncio.wait_for(asyncio.shield(removal), DELETE_TIMEOUT)
+        except asyncio.CancelledError:
+            await asyncio.wait({removal}, timeout=DELETE_TIMEOUT)
+            raise
         except Exception as e:
             logger.warning(f"Workspace: could not remove a container: {e}")
 
@@ -898,8 +906,9 @@ class Workspaces:
 
         A brain call cancelled with its queue worker is still giving its
         workspace back here: the agents SDK cancels a running tool without
-        waiting for it. So this waits a little for every call to let go, and
-        saves a workspace that is still held then as well."""
+        waiting for it. So this waits a little for every call to let go (and
+        for a reset that waited for it), and saves a workspace that is still
+        held then as well."""
         timeout = wl.snapshot_timeout_seconds(self._env)
 
         async def _all():
@@ -914,9 +923,11 @@ class Workspaces:
             logger.warning(f"Workspace: snapshots at shutdown did not all finish: {e}")
 
     async def _until_free(self, seconds: float) -> None:
-        """Until no call holds a workspace, or `seconds` have passed."""
+        """Until no call holds a workspace and none is being cleaned, stopped
+        or wiped, or `seconds` have passed."""
         def free():
-            return not any(state.refcount for state in self.lifecycle.guilds.values())
+            return not any(state.refcount or state.cleaning or state.phase == wl.STOPPING
+                           for state in self.lifecycle.guilds.values())
         with contextlib.suppress(asyncio.TimeoutError):
             async with asyncio.timeout(seconds):
                 async with self._changed:

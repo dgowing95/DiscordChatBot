@@ -12,6 +12,7 @@ import io
 import json
 import itertools
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -122,6 +123,7 @@ class FakeDaemon:
     def __init__(self):
         self.containers, self.log = {}, []
         self.down = False
+        self.kill_seconds = 0
         self.persist_error = None
         self.list_filters = None
         self.containers_api = SimpleNamespace(list=self._list, get=self._get)
@@ -153,6 +155,7 @@ class FakeDaemon:
 
         def kill():
             daemon.log.append(("kill", cid, threading.current_thread() is threading.main_thread()))
+            time.sleep(daemon.kill_seconds)
             daemon.containers[cid]["status"] = "exited"
         return SimpleNamespace(id=cid, remove=remove, stop=stop, kill=kill,
                                labels=daemon.containers[cid]["labels"],
@@ -605,6 +608,49 @@ async def test_shutdown_waits_for_a_cancelled_call_to_give_its_workspace_back():
     await manager.shutdown()
     assert order == ["released", "saved"] and "guild-a" in env.store.data
     await asyncio.wait({task})
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_a_reset_that_waited_for_the_cancelled_call():
+    env = Env()
+    env.daemon.kill_seconds = 0.05
+    manager = env.manager()
+    await _use(manager)
+    await manager.snapshot("1")
+    held = asyncio.Event()
+
+    async def call():
+        async with manager.acquire("1"):
+            held.set()
+            await asyncio.sleep(3600)
+
+    task = asyncio.create_task(call())
+    await held.wait()
+    assert await manager.reset("1") == "later"
+    task.cancel()
+    await manager.shutdown()
+    assert not env.daemon.containers and not env.store.data
+    assert await manager._load_record("1") is None
+    await asyncio.wait({task})
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_a_container_is_killed_still_removes_it():
+    """The reaper leaves stopped containers alone, so one killed and then
+    forgotten would stay on the node."""
+    env = Env()
+    env.daemon.kill_seconds = 0.05
+    manager = env.manager()
+    await _use(manager)
+    task = asyncio.create_task(manager.stop("1"))
+    while not any(entry[0] == "kill" for entry in env.daemon.log):
+        await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not env.daemon.containers and "guild-1" in env.store.data
+    await _use(manager)      # the record names a container that is gone: a new one
+    assert len(env.daemon.containers) == 1
 
 
 @pytest.mark.asyncio

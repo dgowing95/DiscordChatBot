@@ -175,6 +175,7 @@ async def test_a_loop_that_will_not_stop_does_not_keep_the_workspaces_from_being
     try:
         with caplog.at_level(logging.ERROR):
             await asyncio.wait_for(bot._shut_down(), 2)
+        assert bot.stopping      # what ends a queue worker whose item kept its cancel
         saved.assert_awaited_once()
         # The loops used all the time: the workflows still get their minimum.
         workflows.shutdown.assert_awaited_once_with(m.WORKFLOW_STOP_MIN_SECONDS)
