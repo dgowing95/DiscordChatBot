@@ -72,24 +72,25 @@ GONE = "That entry is no longer there. Nothing was done."
 UNREADABLE = "This entry could not be read, so nothing was changed."
 NO_LIMITS = "This server's limits cannot be read just now, so nothing was resumed."
 UNKNOWN = "The change could not be confirmed. Look at the entry to see what it is now."
+NOT_READ = "The settings could not be read, so it is not known whether this runs"
 
 # Why the bot suspended an entry (automation_runner), and whether Resume helps.
 # None for the advice: only a member can help (_take_over).
 _NO_HELP = "Resuming from here will not help: it is suspended again at its next run."
 _SUSPENDED = {
-    "The last editor is no longer in the server":
+    automation_policy.EDITOR_GONE:
         ("The member who last changed it has left the server.", None),
-    "The last editor no longer has access to this channel":
+    automation_policy.EDITOR_NO_ACCESS:
         ("The member who last changed it can no longer use this channel.", None),
-    "It can no longer run as configured":
+    automation_policy.CANNOT_RUN:
         ("It cannot run as the member it belongs to.", None),
     # What a member who has left gives when the bot had to ask Discord for them.
-    "The channel or the last editor is no longer in the server":
+    automation_policy.EDITOR_OR_CHANNEL_GONE:
         ("Its channel is gone, or the member who last changed it has left.", None),
-    "The bot can no longer see this channel":
+    automation_policy.CHANNEL_HIDDEN:
         ("The bot can no longer see its channel.",
          "Resuming helps only once the bot can see the channel again."),
-    "The bot can no longer send in this channel":
+    automation_policy.BOT_CANNOT_SEND:
         ("The bot can no longer send in its channel.",
          "Resuming helps only once the bot may send there again."),
 }
@@ -173,9 +174,10 @@ def _timing(row: dict) -> str:
 
 
 # --- the server's settings -------------------------------------------------------
-async def _stored(guild_ids) -> settings_store.Stored:
-    """The global settings and these servers' own values, in two round trips."""
-    stored = await settings_store.read()
+async def _stored(guild_ids, shared: settings_store.Stored | None = None) -> settings_store.Stored:
+    """The global settings (`shared`, when the caller has read them) and these
+    servers' own values, in one more round trip."""
+    stored = shared or await settings_store.read()
     ids = sorted({int(guild_id) for guild_id in guild_ids})
     results = []
     if ids:
@@ -189,17 +191,35 @@ async def _stored(guild_ids) -> settings_store.Stored:
         unreadable=frozenset(guild for guild, values in found.items() if not isinstance(values, dict)))
 
 
+def _resolved(stored: settings_store.Stored, guild_id: int | None = None):
+    """settings_store.resolved with this server's values only: it checks every
+    server it is given, each time."""
+    own = (stored.guilds or {}).get(guild_id)
+    return settings_store.resolved(
+        dataclasses.replace(stored, guilds={} if own is None else {guild_id: own}), guild_id)
+
+
 def _on(env) -> bool:
     return settings_store.switch_on("AUTOMATIONS_ENABLED", env.get("AUTOMATIONS_ENABLED"))
 
 
-def off_reason(stored: settings_store.Stored, guild_id: int) -> str:
-    """"" while schedules and rules run in this server."""
-    if _on(settings_store.resolved(stored, guild_id)):
-        return ""
-    if _on(settings_store.resolved(stored)):
-        return "Schedules and rules are switched off for this server"
-    return "Schedules and rules are switched off for the whole bot"
+def off_reasons(stored: settings_store.Stored, guild_ids) -> dict:
+    """Server id -> why schedules and rules do not run there: empty while they
+    do, NOT_READ when that cannot be told. The global switch is resolved once,
+    and a server only when it has values of its own."""
+    locked = bool(settings_store.locked_reason(stored))
+    shared = _on(_resolved(stored))
+    reasons = {}
+    for guild_id in set(guild_ids):
+        number = int(guild_id)
+        if locked or number in stored.unreadable:
+            reasons[guild_id] = NOT_READ
+            continue
+        on = _on(_resolved(stored, number)) if (stored.guilds or {}).get(number) else shared
+        reasons[guild_id] = ("" if on else
+                             "Schedules and rules are switched off for this server" if shared else
+                             "Schedules and rules are switched off for the whole bot")
+    return reasons
 
 
 def limits(stored: settings_store.Stored, guild_id: int) -> dict | None:
@@ -208,17 +228,20 @@ def limits(stored: settings_store.Stored, guild_id: int) -> dict | None:
     if settings_store.locked_reason(stored) or guild_id in stored.unreadable:
         return None
     try:
-        return automation_policy.settings(settings_store.resolved(stored, guild_id))
+        return automation_policy.settings(_resolved(stored, guild_id))
     except ValueError:
         return None
 
 
 # --- the soonest runs -------------------------------------------------------------
-async def soonest(count: int, *, waiting: bool = True) -> dict:
+async def soonest(count: int, *, waiting: bool = True, shared: settings_store.Stored | None = None,
+                  names: dict | None = None) -> dict:
     """The next `count` runs across every server, from the `due` set: {"rows",
     "more", "unread", "hidden"}. Only enabled schedules are in it.
     `waiting=False` leaves out those of switched-off servers, looking at up to
-    SOONEST entries for `count` others; `hidden` then says some were."""
+    SOONEST entries for `count` others; `hidden` then says some were.
+    `shared` (settings) and `names` (published.servers()) are for a caller
+    that has read them already."""
     client = redis_store.redis()
     looked = count if waiting else max(count, SOONEST)
     due = automation_store._due()
@@ -233,9 +256,10 @@ async def soonest(count: int, *, waiting: bool = True) -> dict:
         [automation_store._key(guild, ident) for guild, ident, _ in wanted]) if wanted else []
     found = [(guild, ident, score, row) for (guild, ident, score), raw in zip(wanted, records)
              if (row := parse(raw)) is not None and row["status"] == "enabled"]
-    stored = await _stored(guild for guild, *_ in found)
-    off = {guild: off_reason(stored, int(guild)) for guild in {guild for guild, *_ in found}}
-    names = await published.servers()
+    guilds = [guild for guild, *_ in found]
+    off = off_reasons(await _stored(guilds, shared), guilds)
+    if names is None:
+        names = await published.servers()
     channels = await published.channel_names((guild, str(row.get("channel_id"))) for guild, _, _, row in found)
     now = redis_store.now()
     rows = []
@@ -248,7 +272,8 @@ async def soonest(count: int, *, waiting: bool = True) -> dict:
             "when": _at(score, row.get("timezone")),
             "action": _cut(row.get("action"), SHORT_MAX),
             "due": score <= now,
-            "waiting": off[guild],
+            "waiting": "" if off[guild] == NOT_READ else off[guild],
+            "unsure": off[guild] == NOT_READ,
         })
     shown = rows if waiting else [row for row in rows if not row["waiting"]]
     return {"rows": shown[:count], "more": max(0, total - len(members)), "unread": False,
@@ -327,14 +352,15 @@ def _view(row: dict, guild_id: str, channels: dict, names: dict, waiting: str) -
 async def _context(user: User, guild_id: str) -> dict:
     entries = await _entries(guild_id)
     stored = await _stored([guild_id])
-    waiting = off_reason(stored, int(guild_id))
+    reason = off_reasons(stored, [guild_id])[guild_id]
+    waiting = "" if reason == NOT_READ else reason
     names = await redis_store.get_hash(redis_store.key(admin_protocol.USERS)) or {}
     channels = await published.channel_names((guild_id, str(row.get("channel_id"))) for row in entries["rows"])
     views = [_view(row, guild_id, channels, names, waiting) for row in entries["rows"]]
     groups = [("Schedules", "schedules", [v for v in views if v["kind"] == "Schedule"]),
               ("Follow-ups", "follow-ups", [v for v in views if v["kind"] == "Follow-up"]),
               ("Rules", "rules", [v for v in views if v["kind"] == "Rule"])]
-    return {"groups": groups, "off": waiting, "unread": entries["unread"],
+    return {"groups": groups, "off": waiting, "unsure": reason == NOT_READ, "unread": entries["unread"],
             "unreadable": entries["unreadable"], "more": entries["more"],
             "can_write": auth.can(user, "schedules.write", guild_id)}
 

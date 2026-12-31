@@ -2,6 +2,7 @@
 <div id="schedules-body">
   {% if notice %}<div class="notice notice-{{ level }}" role="{{ 'alert' if level == 'error' else 'status' }}">{{ notice }}</div>{% endif %}
   {% if off %}<div class="notice notice-warn"><p>{{ off }}. Nothing runs here meanwhile. A schedule that comes due waits, and runs once when they are switched back on.</p></div>{% endif %}
+  {% if unsure %}<div class="notice notice-warn"><p>The settings could not be read, so it is not known whether schedules and rules run here.</p></div>{% endif %}
   {% if unread %}
   <div class="notice notice-warn"><p>The list could not be read just now.</p></div>
   {% else %}

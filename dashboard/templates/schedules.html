@@ -22,6 +22,7 @@
           <span>{{ row.kind }}</span>
           <span>{{ row.when }}</span>
           {% if row.waiting %}<span>{{ row.waiting }}</span>{% endif %}
+          {% if row.unsure %}<span>The settings could not be read</span>{% endif %}
         </p>
       </div>
       <a class="button" href="/servers/{{ row.guild }}/schedules#entry-{{ row.id }}">Open</a>

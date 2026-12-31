@@ -5,7 +5,6 @@ Run from the repo root: pytest dashboard/tests/dashboard_schedules_tests.py
 """
 import asyncio
 import json
-import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -15,6 +14,7 @@ from classes import admin_protocol, automation_runner, runtime_settings
 from classes.automation_policy import describe, settings as policy_settings
 from classes.automation_store import AutomationError, AutomationStore, StaleError
 
+from dashboard import published, settings_store
 from dashboard.views import schedules
 from fake_redis import FakePipeline
 
@@ -215,12 +215,13 @@ def test_a_change_made_between_the_read_and_the_write_is_a_conflict(page, store,
 
 
 def test_a_resume_checks_no_count_limit_as_in_discord(page, store, redis):
-    first, second = make(store), make(store, action="second")
+    first = make(store)
+    make(store, action="second")
     press(page, first, "pause")
     override(redis, GUILD, SCHEDULE_MAX_PER_GUILD="0")
 
     assert press(page, first, "resume").status_code == 303
-    assert record(redis, first)["status"] == "enabled" and second
+    assert record(redis, first)["status"] == "enabled"
 
 
 def test_a_resume_is_checked_against_the_servers_own_interval(page, store, redis, monkeypatch):
@@ -316,7 +317,7 @@ def test_a_suspended_entry_says_why(page, store, redis, detail, words):
 
 
 def test_hostile_records_are_never_an_error_page_and_are_escaped(page, store, redis):
-    row = make(store, action="<script>alert(1)</script>")
+    make(store, action="<script>alert(1)</script>")
     bad = make(store, action="bad zone")
     put(redis, {**bad, "timezone": "../../etc/passwd", "timing": "soon", "next_run": "later",
                 "last_result": "x", "admin_edit": 4, "channel_id": ["x"], "editor_id": None})
@@ -330,7 +331,6 @@ def test_hostile_records_are_never_an_error_page_and_are_escaped(page, store, re
         assert reply.status_code == 200 and "<script>alert" not in reply.text
     text = page.get(f"/servers/{GUILD}/schedules").text
     assert "&lt;script&gt;" in text and "could not be read, and are not shown: 2" in text
-    assert row
     reply = page.post(f"/servers/{GUILD}/schedules/aaaaaaaaaa/pause", data={"revision": "1"})
     assert reply.status_code == 409
 
@@ -475,6 +475,7 @@ def test_a_change_applied_before_the_connection_dropped_is_a_success(page, store
 
     assert press(page, row, "pause").status_code == 303
 
+    assert _DropsAfterExec.drops == 0
     assert record(redis, row)["revision"] == 2
     assert [entry["new"] for entry in audited(redis)] == ["paused"]
 
@@ -485,6 +486,7 @@ def test_without_an_admin_edit_that_retry_is_stale_as_before(store, request):
 
     with pytest.raises(StaleError):
         do(store.update(int(GUILD), row["id"], int(MEMBER), 1, status="paused"))
+    assert _DropsAfterExec.drops == 0
 
 
 def test_an_unconfirmed_change_is_an_answer_htmx_shows(page, store, redis, monkeypatch):
@@ -531,3 +533,76 @@ def test_waiting_entries_do_not_crowd_the_next_runs_off_the_overview(page, store
 
     assert "runs next" in text and "waits 0" not in text and "are left out" in text
     assert "waits 0" in page.get("/schedules").text
+
+
+def test_the_overview_with_runs_waiting_runs_and_schedule_changes(page, store, redis, monkeypatch):
+    due_row = make(store, guild=OTHER_GUILD, action="due already")
+    do(redis.zadd(f"{PREFIX}:due", {f"{OTHER_GUILD}:{due_row['id']}": 1000}))
+    make(store, action="waits here")
+    override(redis, GUILD, AUTOMATIONS_ENABLED="0")
+    changed = make(store, guild=OTHER_GUILD, action="paused one")
+    press(page, changed, "pause", guild=OTHER_GUILD)
+
+    async def lost(self, *args, **kwargs):
+        raise RedisConnectionError("away")
+
+    monkeypatch.setattr(AutomationStore, "update", lost)
+    press(page, due_row, "delete", guild=OTHER_GUILD)
+
+    for path in ("/", "/overview/live"):
+        reply = page.get(path)
+        text = reply.text
+        assert reply.status_code == 200, path
+        assert "due already" in text and "waits here" not in text and "are left out" in text
+        assert f"paused a schedule ({changed['id']})" in text
+        assert f"tried to delete a schedule ({due_row['id']}); it could not be confirmed" in text
+
+
+@pytest.mark.parametrize("broken", ["server", "global"])
+def test_settings_that_cannot_be_read_are_not_called_switched_off(page, store, redis, broken):
+    make(store, action="still listed")
+    if broken == "server":
+        do(redis.set(f"dcb:settings:v1:test:guild:{GUILD}", "not a hash"))
+    else:
+        do(redis.delete(GLOBAL))
+
+    for path in ("/", "/schedules", f"/servers/{GUILD}/schedules"):
+        text = page.get(path).text
+        assert "still listed" in text and "could not be read" in text, path
+        assert "switched off" not in text and ">Waiting<" not in text, path
+
+
+def test_each_server_is_resolved_once_and_the_overview_reads_once(page, store, redis, monkeypatch):
+    third = "443456789012345678"
+    for guild in (GUILD, OTHER_GUILD, third):
+        make(store, guild=guild)
+        make(store, guild=guild, kind="schedule", followup=True, timing={
+            "type": "once", "at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    override(redis, GUILD, AUTOMATIONS_ENABLED="0")
+    override(redis, OTHER_GUILD, AUTOMATIONS_ENABLED="1")
+    resolved, read, names = [], [], []
+    real_resolved, real_read, real_names = settings_store.resolved, settings_store.read, published.servers
+
+    def counting_resolved(stored, guild_id=None):
+        resolved.append((guild_id, len(stored.guilds or {})))
+        return real_resolved(stored, guild_id)
+
+    async def counting_read(**kwargs):
+        read.append(kwargs)
+        return await real_read(**kwargs)
+
+    async def counting_names():
+        names.append(1)
+        return await real_names()
+
+    monkeypatch.setattr(settings_store, "resolved", counting_resolved)
+    page.get("/schedules")
+    # The global once, each server with values of its own once, never with another's.
+    assert sorted(resolved, key=str) == sorted(
+        [(None, 0), (int(GUILD), 1), (int(OTHER_GUILD), 1)], key=str)
+
+    monkeypatch.setattr(settings_store, "resolved", real_resolved)
+    monkeypatch.setattr(settings_store, "read", counting_read)
+    monkeypatch.setattr(published, "servers", counting_names)
+    assert page.get("/overview/live").status_code == 200
+    assert (len(read), len(names)) == (1, 1)

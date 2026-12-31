@@ -8,7 +8,10 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from classes.automation_policy import matches, settings, validate_schedule
+from classes.automation_policy import (
+    BOT_CANNOT_SEND, CANNOT_RUN, CHANNEL_HIDDEN, EDITOR_GONE, EDITOR_NO_ACCESS, EDITOR_OR_CHANNEL_GONE,
+    matches, settings, validate_schedule,
+)
 from classes.automation_store import AutomationStore, PREFIX
 from classes.message_queue import get_channel_lock
 from classes.response_filter import (
@@ -120,8 +123,7 @@ async def poll_schedules(queue):
                 # Suspended quietly, with no card: it would run (and a follow-up
                 # would mention) a blocked user. Anyone else can resume it.
                 await store.update(guild, ident, row["editor_id"], row["revision"], status="suspended")
-                # A neutral detail: /schedule shows it to the whole channel.
-                await store.finish(row, "suspended", "It can no longer run as configured")
+                await store.finish(row, "suspended", CANNOT_RUN)
                 inc_automation("schedule", "suspended")
                 continue
             if row["timing"]["type"] != "once":
@@ -211,20 +213,20 @@ async def execute(job, client):
                 actor = await guild.fetch_member(rows[0]["editor_id"])
         except discord.NotFound as exc:
             channel = None
-            raise AccessLost("The channel or the last editor is no longer in the server") from exc
+            raise AccessLost(EDITOR_OR_CHANNEL_GONE) from exc
         except discord.Forbidden as exc:
             channel = None
-            raise AccessLost("The bot can no longer see this channel") from exc
+            raise AccessLost(CHANNEL_HIDDEN) from exc
         if actor is None:
-            raise AccessLost("The last editor is no longer in the server")
+            raise AccessLost(EDITOR_GONE)
         perms = channel.permissions_for(actor)
         if not perms.view_channel or not perms.send_messages:
-            raise AccessLost("The last editor no longer has access to this channel")
+            raise AccessLost(EDITOR_NO_ACCESS)
         bot = getattr(guild, "me", None)
         if bot is not None:
             bot_perms = channel.permissions_for(bot)
             if not bot_perms.view_channel or not bot_perms.send_messages:
-                raise AccessLost("The bot can no longer send in this channel")
+                raise AccessLost(BOT_CANNOT_SEND)
         for row in rows:
             if row["kind"] == "schedule":
                 marker = f"{PREFIX}:started:{row['guild_id']}:{row['id']}:{row['next_run']}"
