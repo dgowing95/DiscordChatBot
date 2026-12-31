@@ -327,6 +327,41 @@ first, and the Overview says how many are waiting.
 Switching big jobs off for a server also stops a plan that is waiting there from being approved.
 It can still be cancelled.
 
+### A server's Workflows
+
+The server's big jobs: those **running** now, and the newest 50 **recent** ones. Each shows its
+title, state, who asked, when it started, how many of its steps have run, its turns, tokens and
+cost (when the provider reports one). Steps and cost are as of the last finished step.
+
+Only workflows from the time the dashboard was switched on are in the recent list, and one is kept
+for 30 days. **Not running** means it never said how it ended, and it is not running now.
+
+**Cancel** on a running one does the same as on Running work (above), with the same messages.
+
+### A server's Workspace
+
+The workspace is where the bot runs code and keeps files for the server. The tab shows whether it
+is running, how many calls are using it, when it was last saved, and how big the save is against
+the limit (`brain.workspace.snapshotMaxBytes`). A workspace left running from before a restart
+reads as **Stopped**, with a line saying its container is kept.
+
+**Reset the workspace** deletes every file in it, including what was kept in `shared/`. **It cannot
+be brought back.** Type the server's name exactly (its id if no name is known), then press
+**Yes, delete every file**. It does what `/workspace reset` does, but posts nothing in Discord.
+
+| Message | What it means, and what to do |
+|---|---|
+| The workspace was reset | Done. The next task starts empty |
+| The workspace is in use, so it resets as soon as it is free | Nothing to do. The tab says **Reset waiting** |
+| The reset has started and is still running | Nothing to do. It finishes by itself |
+| The bot is not in this server | Nothing was reset |
+| That is not what was asked for | The name or id was mistyped. Nothing was reset |
+| The server's name changed since the page was drawn | Check the new name and type it |
+| The bot did not answer | This press will not take effect later. Check that core is running, then press again |
+| The bot could not reset it | Look at core's log, then press again |
+| The bot is not reporting, so nothing was sent | See "The bot is not reporting" below |
+| The answer could not be read, so it may have been reset | Look at the tab before pressing again |
+
 ## The record of changes
 
 Every change made in the dashboard is recorded with who made it, when, and the old and new value:
@@ -344,6 +379,10 @@ Every press of **Cancel** on Running work is in the record, as `brain.cancel` or
 `workflow.cancel`: who pressed it, when, the run's id, server, kind, channel and user, and what it
 came to (`stopped`, `posting`, `finished`, `workflow`, `no answer`, `failed`, `not sent` or
 `unknown`). The request's text is not recorded.
+
+A press of **Cancel** on a server's Workflows tab is recorded the same way. Every reset of a
+workspace is in the record as `workspace.reset`: who, when, the server and what it came to (`now`,
+`later`, `started`, `unknown server`, `no answer`, `failed`, `not sent` or `unknown`).
 
 Every look at a person's memories (`memories.read`), every memory deleted (`memories.delete`,
 `memories.delete_all`) and every skill deleted, restored or reverted (`skills.delete`,

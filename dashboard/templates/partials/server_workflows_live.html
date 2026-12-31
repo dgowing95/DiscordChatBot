@@ -1,0 +1,52 @@
+<div id="workflows-live" hx-get="/servers/{{ server.id }}/workflows/live" hx-trigger="every 5s" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <h2>Running</h2>
+  {% if stale %}
+  <div class="notice notice-warn"><p>The bot has not reported in, so this list is out of date and nothing can be cancelled from here.</p></div>
+  {% endif %}
+  {% if runs_unread %}
+  <div class="notice notice-warn"><p>The list of running work could not be read just now.</p></div>
+  {% elif live %}
+  <div class="card">
+    <ul class="items">
+      {% for row in live %}
+      <li>
+        {% include "partials/server_workflow_row.html" %}
+        {% if row.cancel %}
+        {# hx-preserve: the list's redrawing leaves an open box as it is. #}
+        <details class="confirm" id="cancel-{{ row.id }}" hx-preserve="true">
+          <summary class="button button-danger" id="cancel-open-{{ row.id }}">Cancel</summary>
+          <div class="confirm-body">
+            <p>Stop this workflow? The work stops. What it made so far is posted, and the server sees that an admin stopped it.</p>
+            <form method="post" action="/servers/{{ server.id }}/workflows/{{ row.id }}/cancel" hx-post="/servers/{{ server.id }}/workflows/{{ row.id }}/cancel" hx-target="#workflows-notice" hx-swap="innerHTML" hx-disabled-elt="find button">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button type="submit" class="button button-danger" id="cancel-yes-{{ row.id }}">Yes, stop it</button>
+              <span class="htmx-indicator muted">Stopping&hellip;</span>
+            </form>
+          </div>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="empty">{% if stale %}No running workflow was on record.{% else %}No workflow is running.{% endif %}</p>
+  {% endif %}
+  {% if more %}<p class="muted">Not shown: {{ more }} more.</p>{% endif %}
+
+  <h2>Recent</h2>
+  <p class="muted">The newest 50 are listed, from the time the dashboard was switched on. A workflow is kept for 30 days.</p>
+  {% if recent_unread %}
+  <div class="notice notice-warn"><p>The list of recent workflows could not be read just now.</p></div>
+  {% elif recent %}
+  <div class="card">
+    <ul class="items">
+      {% for row in recent %}
+      <li>{% include "partials/server_workflow_row.html" %}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="empty">No recent workflow. Start one with /task in the server.</p>
+  {% endif %}
+</div>

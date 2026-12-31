@@ -1,0 +1,14 @@
+<div class="running-what">
+  <p class="running-head">
+    <span class="running-server">{{ row.title }}</span>
+    <span class="badge state-{{ row.colour }}">{{ row.state }}</span>
+  </p>
+  <p class="running-facts muted">
+    <span>asked by {{ row.who }}</span>
+    {% if row.when %}<span>started {{ row.when }}</span>{% endif %}
+    {% if row.steps %}<span>{{ row.steps }}</span>{% endif %}
+    <span>{{ row.turns }}</span>
+    <span>{{ row.tokens }}</span>
+    {% if row.cost %}<span>{{ row.cost }}</span>{% endif %}
+  </p>
+</div>

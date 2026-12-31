@@ -124,3 +124,15 @@ async def _read(redis_key: str, reply):
             raise
         log.warning("%s is of the wrong type and was not read", redis_key)
         return None
+
+
+async def get_length(redis_key: str) -> int | None:
+    """The bytes a stored string has, without reading it (0 when there is
+    none), or None for a key of another type."""
+    return await _read(redis_key, redis().strlen(redis_key))
+
+
+async def get_newest(redis_key: str, count: int) -> list | None:
+    """The `count` members of a sorted set with the highest scores, newest
+    first, or None for a key of another type."""
+    return await _read(redis_key, redis().zrevrange(redis_key, 0, count - 1))

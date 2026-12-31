@@ -210,6 +210,9 @@ class FakeRedis:
         await self.hset(name, key, value)
         return value
 
+    async def strlen(self, name):
+        return len((self._get(name, str) or "").encode())
+
     # --- sorted sets -----------------------------------------------------------
     async def zadd(self, name, mapping):
         members = self._make(name, _Sorted)
@@ -236,6 +239,11 @@ class FakeRedis:
     async def zrangebyscore(self, name, min, max):
         return [member for member, score in await self.zrange(name, 0, -1, withscores=True)
                 if float(min) <= score <= float(max)]
+
+    async def zrevrange(self, name, start, end):
+        stored = self._get(name, _Sorted) or {}
+        ordered = sorted(stored, key=lambda member: (stored[member], member), reverse=True)
+        return self._span(ordered, start, end)
 
     # --- sets -----------------------------------------------------------------
     async def sadd(self, name, *values):

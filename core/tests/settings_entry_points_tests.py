@@ -79,6 +79,7 @@ STARTUP_LOOPS = {
     "status.run_forever": "the bot's state for the dashboard; global values",
     "commands.run_forever": "the dashboard's commands; none reads a server setting",
     "runs.run_forever": "what is running, for the dashboard; reads no server setting",
+    "shown.run_forever": "the workspaces, for the dashboard; reads no server setting",
 }
 
 

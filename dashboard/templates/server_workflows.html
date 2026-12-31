@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ server.name }}: workflows{% endblock %}
+{% block content %}
+{% set tab = "workflows" %}
+{% set lead = "Big jobs the bot runs in a thread of their own." %}
+{% include "partials/server_header.html" %}
+{# Outside the lists, so that their redrawing does not wipe what a press said. #}
+<div id="workflows-notice">{% if notice %}{% include "partials/running_notice.html" %}{% endif %}</div>
+{% include "partials/server_workflows_live.html" %}
+{% endblock %}

@@ -122,6 +122,10 @@ class Bot(discord.Client):
         commands.register("user.lookup", lookup_user)
         commands.register("brain.cancel", cancel_brain_call)
         commands.register("workflow.cancel", cancel_workflow)
+        commands.register("workspace.reset", reset_workspace)
+        from classes.workspace_manager import workspaces
+        self.admin_workspaces = shown = admin_status.WorkspacePublisher(
+            redis, instance, states=lambda: workspaces().states())
         self.admin_runs = runs = admin_status.RunPublisher(redis, instance, workflows=workflows.running)
         brain_runs.on_change(runs.changed)
         status = self.admin_status
@@ -129,7 +133,8 @@ class Bot(discord.Client):
         # Not in background_tasks either, for the same reason as above.
         self.admin_tasks = [loop.create_task(status.run_forever()),
                             loop.create_task(commands.run_forever()),
-                            loop.create_task(runs.run_forever())]
+                            loop.create_task(runs.run_forever()),
+                            loop.create_task(shown.run_forever())]
 
     async def close(self):
         # super().close() always runs: if our own shutdown raised, the gateway
@@ -152,6 +157,8 @@ class Bot(discord.Client):
             await asyncio.gather(*tasks, return_exceptions=True)
         if getattr(self, "admin_runs", None) is not None:
             await self.admin_runs.clear()
+        if getattr(self, "admin_workspaces", None) is not None:
+            await self.admin_workspaces.clear()
         while not message_queue.empty():
             item = message_queue.get_nowait()
             if isinstance(item, WorkflowDone):
@@ -172,7 +179,12 @@ class Bot(discord.Client):
         from classes import workflows
         await workflows.shutdown()
         from classes.workspace_manager import workspaces
-        await workspaces().shutdown()
+        closing = [workspaces().shutdown()]
+        # A reset the dashboard asked for is not cut off half-way if it can
+        # end. Beside the saves, so it takes nothing from their time.
+        if _resets:
+            closing.append(asyncio.wait(list(_resets), timeout=RESET_SHUTDOWN_SECONDS))
+        await asyncio.gather(*closing)
 
 
 def install_sigterm_handler(bot, loop) -> bool:
@@ -324,6 +336,46 @@ async def cancel_workflow(args: dict, by: str) -> str:
         return _cancel_result(brain_runs.FINISHED)
     workflows.request_cancel(wf, "an admin stopped it")
     return _cancel_result(brain_runs.STOPPED)
+
+
+# How long the dashboard's `workspace.reset` is waited for before it is answered
+# "started": under the command's own limit, which would cancel the reset.
+RESET_ANSWER_SECONDS = 5.0
+RESET_SHUTDOWN_SECONDS = 10.0
+_resets: set = set()   # the running ones, so none is garbage-collected
+
+_RESET = {
+    "now": "The workspace was reset",
+    "later": "The workspace is in use, so it resets as soon as it is free",
+    "started": "The reset has started and is still running",
+    "unknown server": "The bot is not in that server",
+}
+
+
+def _reset_result(outcome: str) -> str:
+    return admin_protocol.result(outcome != "unknown server", _RESET[outcome], {"outcome": outcome})
+
+
+def _reset_done(task) -> None:
+    _resets.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("A workspace reset from the dashboard failed", exc_info=task.exception())
+
+
+async def reset_workspace(args: dict, by: str) -> str:
+    """The dashboard's `workspace.reset`: the same reset as /workspace reset,
+    in a task of its own, since removing a container can take longer than a
+    command may and a reset cut off half-way would leave its files behind."""
+    from classes.workspace_manager import workspaces
+    guild_id = int(args["guild"])
+    if client.get_guild(guild_id) is None:
+        return _reset_result("unknown server")
+    with runtime_settings.use_guild(guild_id):
+        task = asyncio.create_task(workspaces().reset(guild_id))
+    _resets.add(task)
+    task.add_done_callback(_reset_done)
+    done, _ = await asyncio.wait({task}, timeout=RESET_ANSWER_SECONDS)
+    return _reset_result(task.result() if done else "started")
 
 
 async def refresh_slot_context_forever():

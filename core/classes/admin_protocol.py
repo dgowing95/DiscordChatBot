@@ -22,6 +22,7 @@ CORE = "core"            # string, JSON: core's state. Expires, so a dead core s
 GUILDS = "guilds"        # hash: server id -> JSON {name, icon, members}
 USERS = "users"          # hash: user id -> JSON {name, at}
 RUNS = "runs"            # hash: run id -> JSON, one running brain call or workflow (run_entry)
+WORKSPACES = "workspaces"  # hash: server id -> JSON, its workspace now (workspace_entry)
 COMMANDS = "commands"    # stream: what the dashboard asks core to do
 AUDIT = "audit"          # stream: who did what (the dashboard writes it)
 REFUSED = "refused"      # list: refused sign-ins, apart from the audit log
@@ -101,6 +102,13 @@ def _workflow_cancel(args: dict) -> dict:
     return _run_arg(args, _WORKFLOW_ID_RE, "workflow")
 
 
+def _workspace_reset(args: dict) -> dict:
+    guild = args.get("guild")
+    if not isinstance(guild, str) or not _ID_RE.fullmatch(guild):
+        raise ValueError("guild is not a server id")
+    return {"guild": guild}
+
+
 def _user_lookup(args: dict) -> dict:
     user_id = str(args.get("user_id", ""))
     if not _ID_RE.fullmatch(user_id):
@@ -117,12 +125,21 @@ def _user_lookup(args: dict) -> dict:
 CANCEL_OUTCOMES = ("stopped", "posting", "finished", "workflow")
 
 
+# What workspace.reset answers with, as data["outcome"]:
+#   now      the workspace was reset
+#   later    calls are using it, so it resets when the last one ends
+#   started  the reset is running and was taking longer than a command may
+#   unknown server   the bot is not in that server; nothing was reset
+RESET_OUTCOMES = ("now", "later", "started", "unknown server")
+
+
 # The fixed list. Core refuses any other type, and arguments that do not pass
 # the type's check. A later phase adds its commands here.
 COMMANDS_ALLOWED = {
     "user.lookup": _user_lookup,
     "brain.cancel": _brain_cancel,
     "workflow.cancel": _workflow_cancel,
+    "workspace.reset": _workspace_reset,
 }
 
 
@@ -287,6 +304,26 @@ def load(text, default=None):
     except (ValueError, RecursionError):  # the second: nested thousands deep
         return default
     return value if isinstance(value, dict) else default
+
+
+# --- workspaces ----------------------------------------------------------------------
+def workspace_entry(running: bool, calls: int, reset_waiting: bool) -> str:
+    """One field of the `workspaces` hash. A server with none of the three has
+    no field."""
+    return json.dumps({"running": bool(running), "calls": calls, "reset_waiting": bool(reset_waiting)})
+
+
+def parse_workspace(text) -> dict | None:
+    """A `workspaces` field for the dashboard, or None for the wrong shape."""
+    entry = load(text)
+    if entry is None:
+        return None
+    calls = entry.get("calls")
+    if not isinstance(calls, int) or isinstance(calls, bool) or calls < 0:
+        return None
+    if not all(isinstance(entry.get(name), bool) for name in ("running", "reset_waiting")):
+        return None
+    return {"running": entry["running"], "calls": calls, "reset_waiting": entry["reset_waiting"]}
 
 
 # --- the audit log -------------------------------------------------------------------

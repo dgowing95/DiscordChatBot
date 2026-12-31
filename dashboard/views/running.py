@@ -174,11 +174,13 @@ async def _context(handled: str = "") -> dict:
     return {"rows": rows, "stale": stale, "more": max(0, len(runs) - ROWS_MAX)}
 
 
-async def _press(request: Request, user: User, run_id: str, kind: str) -> tuple[str, dict | None]:
+async def _press(request: Request, user: User, run_id: str, kind: str,
+                 server: str = "") -> tuple[str, dict | None]:
     """Sends the cancel, unless the bot is not reporting, and records the
     press. A run that is not listed is sent too: core's list is written again
     after a Redis outage, so only core can say it has finished. (the outcome,
-    the run as it was published)."""
+    the run as it was published). `server` is recorded when the run is not
+    listed, for a page that knows which server it pressed from."""
     run = await published.run(run_id)
     # The server comes from Redis: anything but an id counts as no server.
     guild = run["guild"] if run and _SERVER_ID.fullmatch(run["guild"]) else None
@@ -203,7 +205,7 @@ async def _press(request: Request, user: User, run_id: str, kind: str) -> tuple[
     if run is not None:
         detail = f"{run['kind']}, channel {run['channel']}, user {run['user'] or 'none'}"
     try:
-        await audit.record(request, kind, target=run_id, guild=run["guild"] if run else "",
+        await audit.record(request, kind, target=run_id, guild=run["guild"] if run else server,
                            new=outcome, detail=detail)
     except Exception:
         # record() writes its log line first, so the press is on record there.

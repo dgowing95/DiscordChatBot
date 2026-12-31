@@ -345,7 +345,8 @@ def test_no_template_of_these_pages_turns_escaping_off():
     names = ["overview.html", "settings.html", "settings_import.html", "blocked.html",
              "requests.html", "servers.html", "server_settings.html", "server_chat.html", "running.html",
              "server_schedules.html", "schedules.html",
-             "server_skills.html", "server_skill.html", "server_memories.html", "server_memory_person.html"]
+             "server_skills.html", "server_skill.html", "server_memories.html", "server_memory_person.html",
+             "server_workflows.html", "server_workspace.html"]
     paths = [folder / name for name in names]
     for pattern in ("overview_*.html", "setting_*.html", "chart_changes.html", "blocked_*.html",
                     "requests_*.html", "server_*.html", "chat_*.html", "timezones.html", "running_*.html",
@@ -383,7 +384,7 @@ def test_every_post_form_carries_the_csrf_field():
                 body = re.search(r"macro drawn_with\(.*?endmacro", text, re.DOTALL).group(0)
                 assert 'name="csrf"' in body, path.name
             assert macro or 'name="csrf"' in form, f"{path.name}: {form[:200]}"
-    assert found == 26
+    assert found == 28
 
 
 # --- confirming applies only what was shown ----------------------------------------

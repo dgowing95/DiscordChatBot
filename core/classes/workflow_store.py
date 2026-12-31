@@ -5,6 +5,10 @@
                                   claim expires), at most WORKFLOW_MAX_PER_GUILD
   dcb:workflows:v1:live           every live workflow, "guild:id", so a restart
                                   can find them (interrupt_all)
+  dcb:workflows:v1:{guild}:recent the newest RECENT_MAX ids (a sorted set scored
+                                  by when each started), for the admin
+                                  dashboard. Written only while it is on; an id
+                                  can outlive its record.
 
 A claim expires unless it is renewed (the workflow renews it while it runs),
 so a process that dies without cleaning up frees the server's slot within
@@ -17,13 +21,17 @@ this instance becomes INTERRUPTED (classes/workflows.py posts the note).
 """
 import asyncio
 import json
+import logging
 import time
 
 from classes import runtime_settings
 from classes import workflow_policy as wp
 from classes.redis_client import text_client
 
+logger = logging.getLogger(__name__)
+
 PREFIX = "dcb:workflows:v1"
+RECENT_MAX = 50
 CLAIM_TTL_SECONDS = 600
 RECORD_TTL_SECONDS = 30 * 86400
 
@@ -34,6 +42,14 @@ def _key(guild, workflow_id) -> str:
 
 def _active(guild) -> str:
     return f"{PREFIX}:{int(guild)}:active"
+
+
+def record_key(guild, workflow_id) -> str:
+    return _key(guild, workflow_id)
+
+
+def recent_key(guild) -> str:
+    return f"{PREFIX}:{int(guild)}:recent"
 
 
 LIVE = f"{PREFIX}:live"
@@ -81,7 +97,21 @@ class WorkflowStore:
             await self.redis.sadd(LIVE, member)
         else:
             await self.redis.srem(LIVE, member)
+        if runtime_settings.dashboard_enabled():
+            await self._index(record)
         return record
+
+    async def _index(self, record: dict) -> None:
+        """Adds it to the server's recent list. Never fails the save."""
+        try:
+            key = recent_key(record["guild_id"])
+            started = float(record.get("created_at") or record["updated_at"])
+            await self.redis.zadd(key, {record["id"]: started})
+            # The expiry is renewed with every record's, so it outlives them all.
+            await self.redis.expire(key, RECORD_TTL_SECONDS)
+            await self.redis.zremrangebyrank(key, 0, -(RECENT_MAX + 1))
+        except Exception as e:
+            logger.warning(f"Workflow: could not add it to the recent list: {e}")
 
     async def update(self, guild, workflow_id, **changes) -> dict | None:
         record = await self.get(guild, workflow_id)
