@@ -22,7 +22,7 @@ def number(value) -> int | None:
 
 async def servers() -> dict:
     """Server id (text) -> {"name", "members"}."""
-    stored = await redis_store.redis().hgetall(redis_store.key(admin_protocol.GUILDS))
+    stored = await redis_store.get_hash(redis_store.key(admin_protocol.GUILDS)) or {}
     found = {}
     for guild_id, text in stored.items():
         entry = admin_protocol.load(text)
@@ -38,13 +38,16 @@ def _run(field: str, text) -> dict | None:
     return entry if entry is not None and entry["id"] == field else None
 
 
-async def runs() -> list:
+async def runs() -> list | None:
     """Every running brain call and workflow, longest running first. Out of
-    date when core's state is gone: the caller says so."""
-    stored = await redis_store.redis().hgetall(redis_store.key(admin_protocol.RUNS))
+    date when core's state is gone: the caller says so. None when the key is
+    of another type: what is running is then not known."""
+    stored = await redis_store.get_hash(redis_store.key(admin_protocol.RUNS))
+    if stored is None:
+        return None
     found = [run for field, text in stored.items() if (run := _run(field, text))]
     return sorted(found, key=lambda run: (run["started"], run["id"]))
 
 
 async def run(run_id: str) -> dict | None:
-    return _run(run_id, await redis_store.redis().hget(redis_store.key(admin_protocol.RUNS), run_id))
+    return _run(run_id, await redis_store.get_field(redis_store.key(admin_protocol.RUNS), run_id))

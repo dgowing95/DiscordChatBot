@@ -88,6 +88,8 @@ OUTCOMES = {
                 "Look at the list to see", "warn"),
 }
 _FROM_CORE = admin_protocol.CANCEL_OUTCOMES
+# After these the run goes on as it was, so its row keeps the confirm box.
+_TRY_AGAIN = ("failed", "no answer")
 assert set(_FROM_CORE) <= set(OUTCOMES), "an outcome core can answer has no words here"
 
 # Longer than any run could last: a start time this far off is not one.
@@ -144,8 +146,10 @@ async def _context(handled: str = "") -> dict:
     its row is drawn without the confirm box, which closes it."""
     stale = await redis_store.get_json(redis_store.key(admin_protocol.CORE)) is None
     runs = await published.runs()
+    if runs is None:
+        return {"unread": True}
     servers = await published.servers()
-    names = await redis_store.redis().hgetall(redis_store.key(admin_protocol.USERS))
+    names = await redis_store.get_hash(redis_store.key(admin_protocol.USERS)) or {}
     rows = []
     for run in runs[:ROWS_MAX]:
         label, colour = STATES[run["state"]]
@@ -251,7 +255,7 @@ async def cancel(request: Request, run_id: str, user: User = Depends(require("ru
     # The press is made: from here a Redis that fails costs the list, not the
     # answer.
     try:
-        context = await _context(run_id)
+        context = await _context("" if outcome in _TRY_AGAIN else run_id)
     except Exception:
         log.exception("could not read the running work after %s %s", kind, run_id)
         context = None

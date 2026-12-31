@@ -18,7 +18,7 @@ from redis.exceptions import ResponseError
 
 from classes import admin_protocol, config_manager, feature_requests, settings_registry as registry
 
-from dashboard import chat_store, config, published, redis_store, settings_store
+from dashboard import auth, chat_store, config, published, redis_store, settings_store
 from dashboard.app import render
 from dashboard.auth import User, require
 from dashboard.published import number as _number
@@ -299,7 +299,7 @@ async def _changes(servers: dict) -> list:
 
 
 # --- the page ----------------------------------------------------------------------
-async def _overview(request: Request) -> dict:
+async def _overview(request: Request, user: User) -> dict:
     core = await redis_store.get_json(redis_store.key(admin_protocol.CORE))
     stored = await settings_store.read()
     servers = await published.servers()
@@ -309,12 +309,16 @@ async def _overview(request: Request) -> dict:
     if core is not None:
         started = _when(core.get("started"))
         heard = _number(core.get("at"))
+        see_runs = auth.can(user, "runs.read")
+        runs = await published.runs() if see_runs else []
         live = {
             "version": _cut(core.get("version") or "dev"),
             "started": started,
             "heard": None if heard is None else max(0, int(redis_store.now() - heard)),
             "tiles": _tiles(core),
-            "running": running.summary(await published.runs()),
+            "see_runs": see_runs,
+            "running": running.summary(runs or []),
+            "runs_unread": runs is None,
             "servers": listed[:SERVERS_SHOWN],
             "more": max(0, len(listed) - SERVERS_SHOWN),
         }
@@ -331,9 +335,9 @@ async def _overview(request: Request) -> dict:
 
 @router.get("/")
 async def overview(request: Request, user: User = Depends(require("overview.read"))):
-    return render(request, "overview.html", title="Overview", **await _overview(request))
+    return render(request, "overview.html", title="Overview", **await _overview(request, user))
 
 
 @router.get("/overview/live")
 async def overview_live(request: Request, user: User = Depends(require("overview.read", poll=True))):
-    return render(request, "partials/overview_live.html", **await _overview(request))
+    return render(request, "partials/overview_live.html", **await _overview(request, user))

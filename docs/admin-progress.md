@@ -377,6 +377,9 @@ Differences from the plan:
 Notes for later phases:
 
 - **`dashboard/published.py` is the one reader** of the servers' list and the running work.
+- **A key of the wrong type is never an error page:** read what core publishes with
+  `redis_store.get_json` / `get_hash` / `get_field`, which answer None for one.
+- **Running counts need `runs.read`** wherever they are shown (Overview, Servers list).
 - **A timer-redrawn part with a confirm box** needs `hx-preserve` and a stable `id` on the box.
 - **`can()` gets the run's server at cancel time**, so a server's own admins could be added there.
 - **Phase 6's Workflows tab** can send `workflow.cancel`, which reaches the workflows of the running

@@ -7,10 +7,11 @@ import json
 import re
 
 import pytest
+from redis.exceptions import ResponseError
 
 from classes import admin_protocol
 
-from dashboard import auth, commands
+from dashboard import auth, commands, published
 from dashboard.views import running
 
 CORE = "dcb:admin:v1:test:core"
@@ -428,3 +429,71 @@ def test_polling_does_not_keep_the_session_alive(client, redis, clock, settings)
     assert client.get("/running/live").status_code == 200
     clock.advance(20)
     assert client.get("/running").status_code == 303
+
+
+# --- keys of the wrong type, and who may see what ------------------------------------
+def test_running_work_of_the_wrong_type_is_not_nothing_running(client, redis):
+    do(redis.set(RUNS, "x"))
+    for path in ("/running", "/running/live"):
+        html = page(client, path)
+        assert "could not be read just now" in html and "Nothing is running" not in html
+    for path in ("/", "/overview/live"):
+        html = page(client, path)
+        assert "The running work could not be read just now." in html and "Nothing is running" not in html
+
+
+@pytest.mark.parametrize("part", ["guilds", "users"])
+def test_a_wrong_type_name_list_leaves_the_ids(client, redis, part):
+    put_run(redis)
+    do(redis.delete(f"dcb:admin:v1:test:{part}"))
+    do(redis.rpush(f"dcb:admin:v1:test:{part}", "x"))
+    html = page(client)
+    assert (GUILD if part == "guilds" else f"asked by {USER}") in html and "Yes, stop it" in html
+    page(client, "/")
+
+
+def test_a_wrong_type_core_key_reads_as_a_silent_bot(client, redis):
+    put_run(redis)
+    do(redis.delete(CORE))
+    do(redis.hset(CORE, "a", "b"))
+    html = page(client)
+    assert "out of date" in html and "Yes, stop it" not in html
+    for path in ("/", "/servers", "/settings"):
+        assert "has not reported in" in page(client, path)
+
+
+def test_a_press_with_the_running_work_of_the_wrong_type_is_sent_and_audited(client, redis, bot):
+    do(redis.set(RUNS, "x"))
+    bot["outcome"]("stopped")
+    reply = press(client, BRAIN)
+    assert reply.status_code == 200 and "Stopped." in reply.text
+    assert "could not be read just now" in reply.text
+    assert len(sent(redis)) == 1 and [entry["new"] for entry in audited(redis)] == ["stopped"]
+
+
+def test_any_other_refusal_is_still_an_error(client, redis, monkeypatch):
+    async def refuse(*args):
+        raise ResponseError("NOPERM this user has no permissions")
+
+    monkeypatch.setattr(redis, "hgetall", refuse)
+    with pytest.raises(ResponseError):
+        do(published.runs())
+
+
+@pytest.mark.parametrize("answer, stays", [("failed", True), (None, True), ("stopped", False), ("posting", False)])
+def test_a_run_that_goes_on_can_be_cancelled_again_at_once(client, redis, bot, answer, stays):
+    put_run(redis)
+    if answer == "failed":
+        bot["answer"] = admin_protocol.result(False, "no")
+    elif answer:
+        bot["outcome"](answer)
+    assert ("Yes, stop it" in press(client, BRAIN).text) is stays
+
+
+def test_running_work_is_only_shown_to_who_may_see_it(client, redis, monkeypatch):
+    put_run(redis)
+    assert "Running now" in page(client, "/") and "1 running</a>" in page(client, "/servers")
+    real = auth.can
+    monkeypatch.setattr(auth, "can", lambda user, action, guild_id=None:
+                        action != "runs.read" and real(user, action, guild_id))
+    assert "Running now" not in page(client, "/") and "1 running</a>" not in page(client, "/servers")
