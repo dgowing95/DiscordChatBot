@@ -6,6 +6,7 @@ import asyncio
 import json
 
 import pytest
+from redis.exceptions import ResponseError
 
 from classes import admin_protocol
 
@@ -168,6 +169,38 @@ def test_one_record_that_is_not_text_leaves_the_others(client, redis, monkeypatc
     monkeypatch.setattr(redis, "get", get)
     monkeypatch.setattr(redis, "mget", mget)
     assert page(client).count("Price report") == 1
+
+
+async def _capped(keys, cap=100):
+    return {key: value async for key, value in redis_store.capped_values(keys, cap)}
+
+
+def test_many_values_leave_out_only_what_cannot_be_read(client, redis, monkeypatch):
+    for name in ("one", "bad", "two"):
+        do(redis.set(name, name))
+    do(redis.set("huge", "x" * 101))
+    do(redis.hset("hash", "a", "b"))
+    names = ["one", "bad", "missing", "huge", "hash", "two"]
+    original = redis.get
+
+    async def get(name):
+        return _not_text() if name == "bad" else await original(name)
+
+    monkeypatch.setattr(redis, "get", get)      # what a pipeline's GET runs too
+    unread = redis_store.UNREADABLE
+    assert do(_capped(names)) == {"one": "one", "bad": unread, "missing": None, "huge": unread,
+                                  "hash": unread, "two": "two"}
+
+
+@pytest.mark.parametrize("command", ["strlen", "get"])
+def test_redis_refusing_many_values_is_a_failure_not_damage(client, redis, monkeypatch, command):
+    async def refuse(name):
+        raise ResponseError("NOPERM no permission")
+
+    do(redis.set("one", "one"))
+    monkeypatch.setattr(redis, command, refuse)
+    with pytest.raises(ResponseError, match="NOPERM"):
+        do(_capped(["one"]))
 
 
 def test_no_cancel_while_the_bot_is_not_reporting(client, redis):

@@ -66,7 +66,8 @@ async def capped_values(keys: list, cap: int):
             sizes = await pipe.execute(raise_on_error=False)
         group, total = [], 0
         for each, size in zip(batch, sizes):
-            if not isinstance(size, int) or size > cap:
+            size = _reply(size)
+            if size is UNREADABLE or size > cap:
                 yield each, UNREADABLE
                 continue
             if group and total + size > BATCH_BYTES:
@@ -87,14 +88,19 @@ async def _values(keys: list):
                 pipe.get(each)
             values = await pipe.execute(raise_on_error=False)
     except UnicodeDecodeError:      # one of them: read each alone to find it
-        values = []
-        for each in keys:
-            try:
-                values.append(await redis().get(each))
-            except (ResponseError, UnicodeDecodeError):
-                values.append(UNREADABLE)
+        values = [await _read(each, redis().get(each), UNREADABLE) for each in keys]
     for each, value in zip(keys, values):
-        yield each, UNREADABLE if isinstance(value, ResponseError) else value
+        yield each, _reply(value)
+
+
+def _reply(value):
+    """One reply of a pipeline that does not raise: UNREADABLE for a key of
+    another type. As in _read, any other refusal is raised."""
+    if isinstance(value, Exception):
+        if not str(value).startswith("WRONGTYPE"):
+            raise value
+        return UNREADABLE
+    return value
 
 
 async def get_json(redis_key: str) -> dict | None:
