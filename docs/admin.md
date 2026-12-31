@@ -66,7 +66,8 @@ Then:
 1. `helm upgrade` (or let your GitOps tool sync).
 2. **Check that Redis and core restarted.** Adding the password changes both pods, so they
    restart by themselves, and the bot is away for a minute. Nothing stored is lost: the password
-   does not touch the data. If the dashboard says the bot is not reporting, restart core:
+   does not touch the data. With `redis.existingSecret`, make the Secret **before** this step: the
+   old Redis stops first, and the new one waits until the Secret exists. If the dashboard says the bot is not reporting, restart core:
    `kubectl rollout restart deploy/<release>-core-deployment -n <namespace>`.
    (A later change of the password alone restarts nothing: restart Redis, core and the dashboard
    together then.)
