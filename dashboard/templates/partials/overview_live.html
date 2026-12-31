@@ -41,6 +41,20 @@
     </dl>
   </section>
 
+  {% if live.see_runs %}
+  <section class="card">
+    <h2 class="card-title">Running now</h2>
+    {% if live.runs_unread %}
+    <p>The running work could not be read just now.</p>
+    {% elif live.running %}
+    <p>{{ live.running.text }}.{% if live.running.longest %} The longest has been running for {{ live.running.longest }}.{% endif %}</p>
+    {% else %}
+    <p>Nothing is running.</p>
+    {% endif %}
+    <p><a id="overview-running" href="/running">Show running work</a></p>
+  </section>
+  {% endif %}
+
   <section class="card">
     <h2 class="card-title">Right now</h2>
     <div class="stats">

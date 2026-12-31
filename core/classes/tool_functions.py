@@ -19,6 +19,9 @@ async def add_emoji_to_message(message: discord.Message, emoji: str) -> None:
     except Exception as e:
         logger.warning(f"Failed to add emoji {emoji} to message {message.id}: {e}")
     
+# What ask_brain says for the rest of a reply once an admin stopped its work.
+ADMIN_STOPPED_NO_BRAIN = ("An admin stopped the brain's work for this reply, so nothing more was "
+                          "done. Tell the user an admin stopped it. Do not ask the brain again.")
 # What ask_brain says in a reply nobody asked for (the random reply chance).
 UNPROMPTED_NO_BRAIN = ("Nobody asked you here, so there is no brain this time: just chat, "
                        "from the conversation.")
@@ -358,6 +361,11 @@ async def ask_brain(wrapper: RunContextWrapper[dict], request: str,
     # persona's context dict, so two at once would trample each other's
     # session, files and report.
     async with context.setdefault("brain_lock", asyncio.Lock()):
+        # Looked at under the lock: a second call of the same turn waits here
+        # while an admin stops the first.
+        if context.get("brain_stopped"):
+            logger.info("Not asking the brain again: an admin stopped it in this reply")
+            return ADMIN_STOPPED_NO_BRAIN
         report = await run_brain(context, request, files)
     # Kept for the check after the reply (TextLLMHandler: must-keep facts the
     # reply left out are logged and counted).

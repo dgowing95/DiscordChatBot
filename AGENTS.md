@@ -41,7 +41,7 @@ core/                    # the bot (what runs in production)
     runtime_settings.py    # P which value of a setting wins (server, global, env var): env(), current_guild
     settings_sync.py       # loads stored settings from Redis, reloads on change, takes over from the chart, on-change hooks
     admin_protocol.py      # P what core and the dashboard agree on: Redis keys, the status JSON, the command list and its checks
-    admin_status.py        # what core tells the dashboard: its state every 10 s, its servers, user names
+    admin_status.py        # what core tells the dashboard: its state every 10 s, its servers, user names, the running work
     admin_commands.py      # the dashboard's commands: read from a Redis stream, checked, run, answered
     feature_requests.py    # the feature switches and servers' requests for one that is off, in Redis; the
                            #   dashboard imports it too
@@ -67,6 +67,7 @@ core/                    # the bot (what runs in production)
     brain_policy.py        # P BRAIN_* limits (questions, slots)
     brain_slots.py         # P the brain's slots: a first-come limiter whose size can change while running
     brain_inbox.py         # P questions the brain is waiting on, one per question message
+    brain_runs.py          # P the brain calls running now, and an admin's stop of one
     brain_question.py      # the question in Discord (buttons) and ask(): the one flow of ask_user and ask_requester
     persona_voice.py       # the brain's questions and a manager's thread replies, in the persona's voice
     skill_format.py        # P skills: SKILLS_* settings, name/limit checks, SKILL.md, the index and its ranking
@@ -137,7 +138,8 @@ dashboard/               # the admin dashboard: a web service of its own (runtim
   redis_store.py         # its Redis client and key names
   settings_store.py      # the one place it reads and writes stored settings
   chat_store.py          # the one place it reads and writes a server's personality and chat values
-  views/                 # one module per page: overview, servers, global_settings, blocked, requests_page
+  published.py           # the one place it reads the servers' list and the running work core publishes
+  views/                 # one module per page: overview, running, servers, global_settings, blocked, requests_page
   templates/, static/    # Jinja pages, one stylesheet, htmx (vendored, checksum in static/README.md)
   tests/                 # dashboard_*_tests.py (run by the same bare `pytest`)
   Dockerfile, requirements.txt
@@ -263,6 +265,7 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    | Status card, live command output | `brain_progress.py` (its status line: `brain_status.py`) |
    | Shell wrappers, `attach_file`, delivery, `in/` files | `workspace_tools.py` |
    | The server's container | `workspace_manager.py` (rules: `workspace_lifecycle.py`) |
+   | The running calls, and stopping one | `brain_runs.py` |
    | Handing a big job to a workflow (`start_workflow`) | `workflow_tools.py`, `workflows.py` (item 13) |
 
    Which tools a brain call gets, in a fixed order so its tool schemas stay a cached prefix:
@@ -300,6 +303,16 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
    - **Limits are loop guards.** `loop_guard.py` warns once and stops on the second loop;
      `BRAIN_MAX_TURNS` and `BRAIN_TIMEOUT` are only backstops. A stopped call is a `partial` report with
      whatever files it attached, and the persona is told not to ask again in that reply.
+   - **An admin can stop a call, which ends the brain and not the reply** (`brain_runs.py`;
+     `run_brain` lists each call while it runs, and only the dashboard reads or stops one). While
+     the brain runs: a `partial` report with its files. Before that (waiting for a slot or the
+     workspace, reading chat files, setting up its folder): a `failed` report. While it posts its
+     files it is left to finish, and one that handed its job to a workflow is not stopped. After a
+     stop `ask_brain` refuses for the rest of that reply. A `CancelledError` that is the caller's
+     own (shutdown, a voice call ending) is never reported as an admin's stop.
+     **A new wait goes through `Run.stoppable`, and what it takes (a slot, a lease) is recorded
+     before it returns**, where the clean-up finds it. Discord is told an admin stopped it, never
+     who.
    - **A run on a self-hosted server stays inside its slot** (`context_trim.ContextWatch`, the brain's
      runs and every workflow agent): against that server's per-slot context from its `/props`
      (`llm_lanes.slot_context_for`), old tool outputs are cut harder past 75% and the run is told to
@@ -360,6 +373,8 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
      `dcb:workspace:v1:guild:{id}` is resumed when the daemon still has it (survives a core restart),
      else a new container, filled from the guild's snapshot if there is one. The session has **no SDK
      `RemoteSnapshot`**: with one, `start()` after a resume restores the snapshot over the live files.
+     A resumed container counts as changed, so it is saved before an idle stop removes it: it may
+     hold files that were never saved.
    - **Nothing in a workspace record is trusted** (whoever can write to Redis could otherwise reach
      any container on the node, or core's own files): only its container id is used, and only once
      `Workspaces._recorded_container` has checked the container's `dcb.role`, `dcb.instance` and
@@ -519,6 +534,12 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       steps (and once more after the last step), which answers it (in the persona's voice, `persona_voice.voice_replies`) and records an outcome. The thread
       is open to the server: only the requester can change the steps, and only their words reach
       helpers.
+    - **An admin's stop** (the dashboard's `workflow.cancel`) is `request_cancel` too. **A start can
+      be stopped** (`start_workflow`): when the brain call that asked is cancelled, or an admin
+      stopped it meanwhile, the server's slot is given back and nothing starts. An admin's stop
+      marks a record already being saved cancelled; a shutdown leaves it live, for `interrupt_all`.
+      No `await` between the last stop check and `_RUNNING`, so a stop finds either no workflow or
+      a started one.
     - **The check** (`workflow_verify.py`): every job that finished, unless a limit or a cancel stopped
       it or it made nothing. The verifier has the shell, `fetch_url` and `view_image`, and nothing that
       posts. Code runs the step it names once more, then every step that depends on it and every
@@ -646,9 +667,9 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
 15. **The admin dashboard** (`dashboard/`, `docs/admin.md` for whoever runs it; installed by the
     chart's `dashboard.enabled`, which also sets core's `DASHBOARD_ENABLED`). A web service of its
     own, with its own image and pod: FastAPI, Jinja pages and HTMX, no build step. So far: the
-    Discord login, the Overview, Servers (the list, a server's Settings tab and its Personality and
-    chat tab), Global settings, Blocked users and Requests (`docs/admin-progress.md` says what is
-    built and what comes next).
+    Discord login, the Overview, Running work, Servers (the list, a server's Settings tab and its
+    Personality and chat tab), Global settings, Blocked users and Requests
+    (`docs/admin-progress.md` says what is built and what comes next).
 
     | Concern | Where it lives |
     |---|---|
@@ -656,12 +677,14 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
     | The app: headers, CSRF, errors, `render()` | `dashboard/app.py` |
     | Login, sessions, `require()` / `can()`, sign-in limits | `dashboard/auth.py` |
     | Reading and writing stored settings | `dashboard/settings_store.py` |
+    | The Running work page and Cancel | `dashboard/views/running.py` |
+    | The servers' list and the running work, as core publishes them | `dashboard/published.py` |
     | The Servers list and a server's two tabs | `dashboard/views/servers.py` |
     | A server's personality and chat values | `dashboard/chat_store.py` |
     | Approving and refusing feature requests | `dashboard/views/requests_page.py` |
     | The record of changes | `dashboard/audit.py` |
     | Asking core to do something | `dashboard/commands.py`; core's side: `admin_commands.py` |
-    | What core tells it | `admin_status.py` |
+    | What core tells it | `admin_status.py` (the running brain calls: `brain_runs.py`) |
     | Everything the two agree on (keys, JSON shapes, the command list) | `admin_protocol.py` (pure) |
     | Chart | `templates/dashboard*.yaml`, `redis.yaml`; render checks in `.github/scripts/check_chart.py` |
 
@@ -724,13 +747,35 @@ pyproject.toml           # pytest configuration (why bare `pytest` works from th
       every 10 s with a 30 s life (version, queue, brain slots, lanes, what waits for a restart,
       stored values it refused), the `guilds` hash (on ready and on join / leave / rename) and
       names in `users`. A missing `core` key is how the dashboard knows the bot is down.
+    - **The `runs` hash** holds one entry per running brain call and workflow: ids of the server,
+      channel and person, the request, kind, start, state, status line, turns and tokens. One writer
+      (`admin_status.RunPublisher`) writes a run when it appears and ends, and every 5 s between.
+      It has no expiry: it is emptied at start, after a Redis outage and at a clean stop, and
+      without the `core` key the page offers no Cancel. `request` and `status` can be model or
+      search text, so they are untrusted text: both are cut to 200 characters, names to 100, and
+      the page draws 200 rows. `parse_run` drops an entry whose kind does not fit the shape of its
+      id, because the id decides which command cancels it.
     - **Commands** (`admin_commands.py`): the dashboard adds to a Redis stream, core reads only
       what arrives after it started, drops anything older than 15 s (a command never runs late),
       checks it against `admin_protocol.COMMANDS_ALLOWED`, runs one at a time (10 s each) and
       writes the result under the command's id for 5 minutes. The dashboard waits 26 s, the sum,
-      so "the bot did not answer" means it will not happen later. So far only `user.lookup`. **A new command**
-      goes in `COMMANDS_ALLOWED` with its argument check, gets a handler in `main.py`, and the
-      page that sends it writes the audit entry.
+      so "the bot did not answer" means it will not happen later. The commands are `user.lookup`,
+      and `brain.cancel` and `workflow.cancel`, whose argument `run` is the run's id. The two answer
+      with an outcome from `CANCEL_OUTCOMES` (what a stop does: runtime items 7 and 13): `stopped`,
+      `posting` (left to finish), `finished` (no such run) or `workflow` (`brain.cancel` only: the
+      job is a workflow's now, nothing was stopped). **A new command** goes in `COMMANDS_ALLOWED`
+      with its argument check, gets a handler in `main.py`, and the page that sends it writes the
+      audit entry.
+    - **Every press of Cancel is audited**, also when nothing was sent. Once the command is sent,
+      nothing that fails afterwards may skip the entry (an answer that cannot be read is
+      `unknown`); if Redis refuses the entry, the pod's log line is what is left.
+    - **The cancel route calls `can()` again with the run's server** (none when the run is not
+      listed or its server is not an id). A run that is not listed is still sent while the bot
+      reports: only core can say it has finished.
+    - **A plain post redirects with fixed outcome codes**, never with text from Redis.
+    - **A part of a page that redraws on a timer and holds a confirm box needs `hx-preserve` on
+      that box**, and a stable `id`: without them the next redraw closes the box while the
+      operator is reading it.
     - **The image** is built from `dashboard/` with `core/` as a named build context (its modules,
       and `requirements.txt` as pip constraints), never from the repository root (which holds
       `.env` files). `release.yaml`'s job and `verify-artifacts.yaml`'s must stay the same build.

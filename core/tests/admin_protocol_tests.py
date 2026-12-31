@@ -81,3 +81,43 @@ def test_who_asked_is_a_discord_id_or_nothing(by):
 def test_nobody_may_have_asked():
     fields = ap.command_fields("user.lookup", {"user_id": "123456789012345678"}, "", now=100.0)
     assert ap.parse_command(fields, now=101.0)[3] == ""
+
+
+@pytest.mark.parametrize("kind, good", [("brain.cancel", "a" * 32), ("workflow.cancel", "a" * 10)])
+def test_a_cancels_id_is_checked_strictly(kind, good):
+    assert ap.validate(kind, {"run": good, "extra": 1}) == {"run": good}
+    for bad in (good[:-1], good + "a", good.upper(), good + "\n", "", None, 5):
+        with pytest.raises(ValueError):
+            ap.validate(kind, {"run": bad})
+
+
+def _run_entry():
+    return json.loads(ap.run_entry(id="a" * 32, kind="chat", guild=1, channel=2, user=None,
+                                   request="x", started=1.0, state="running"))
+
+
+def test_a_run_entry_round_trips_and_long_text_is_cut():
+    entry = _run_entry()
+    assert (entry["guild"], entry["channel"], entry["user"]) == ("1", "2", "")
+    assert ap.parse_run(json.dumps(entry)) == entry
+    assert len(ap.parse_run(json.dumps({**entry, "status": "x" * 999}))["status"]) == 200
+    assert ap.parse_run("[1]") is None and ap.parse_run(None) is None
+
+
+@pytest.mark.parametrize("change", [
+    {"id": "nope"}, {"kind": "other"}, {"state": "odd"}, {"guild": 5}, {"guild": "x"},
+    {"request": None}, {"started": "now"}, {"started": float("nan")}, {"turns": -1},
+    {"tokens": True},
+])
+def test_a_run_entry_of_the_wrong_shape_is_not_parsed(change):
+    assert ap.parse_run(json.dumps({**_run_entry(), **change})) is None
+
+
+@pytest.mark.parametrize("run_id, kind, fits", [
+    ("a" * 32, "chat", True), ("a" * 32, "automatic", True), ("a" * 32, "voice", True),
+    ("b" * 10, "workflow", True), ("a" * 32, "workflow", False), ("b" * 10, "chat", False),
+    ("b" * 10, "automatic", False), ("b" * 10, "voice", False),
+])
+def test_a_runs_kind_fits_its_id(run_id, kind, fits):
+    entry = {**_run_entry(), "id": run_id, "kind": kind}
+    assert (ap.parse_run(json.dumps(entry)) is not None) is fits

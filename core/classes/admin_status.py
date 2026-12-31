@@ -2,7 +2,8 @@
 
 The dashboard cannot ask Discord or this process, so core writes to Redis:
 its state (`core`, every few seconds, expiring so a dead core shows), the
-servers' names (`guilds`) and a user's name when it was asked for (`users`).
+servers' names (`guilds`), a user's name when it was asked for (`users`) and
+the brain calls and workflows running now (`runs`, RunPublisher).
 Only used with the dashboard on.
 
 This module knows no discord and no agents SDK: main.py hands in what needs
@@ -18,11 +19,16 @@ import logging
 import os
 import time
 
-from classes import admin_protocol as protocol, llm_lanes, runtime_settings, settings_registry as registry
+from classes import (admin_protocol as protocol, brain_runs, llm_lanes, runtime_settings,
+                     settings_registry as registry)
 
 logger = logging.getLogger(__name__)
 
 _OFF_WORDS = ("", "0", "false", "no", "off")
+
+RUN_INTERVAL_SECONDS = 5.0   # a running call is written at most this often
+RUN_TICK_SECONDS = 1.0       # and the list is looked at this often (workflows have no hook)
+CLEAR_TIMEOUT_SECONDS = 2.0  # at shutdown: an unreachable Redis must not hold up the rest
 
 
 def chart_features(environ) -> dict:
@@ -182,3 +188,97 @@ class AdminStatus:
         while True:
             await self.tick()
             await asyncio.sleep(interval)
+
+
+def brain_entry(run: brain_runs.Run) -> str:
+    """`request` is what the persona asked the brain for, in the model's words,
+    and `status` can be model or search text: neither is what a user typed."""
+    status, turns, tokens = run.details()
+    return protocol.run_entry(id=run.id, kind=run.kind, guild=run.guild, channel=run.channel,
+                              user=run.user, request=run.request, started=run.started,
+                              state=run.state, status=status, turns=turns, tokens=tokens)
+
+
+def workflow_entry(wf) -> str:
+    """A classes/workflows.Workflow as a `runs` field. Its `request` is the
+    brain's text, or the user's own words from /task."""
+    asking = wf.question is not None and not wf.question.done()
+    record = wf.record
+    return protocol.run_entry(
+        id=wf.id, kind="workflow", guild=wf.guild_id,
+        channel=record.get("origin_channel_id") or record.get("thread_id"), user=record.get("requester_id"),
+        request=" ".join(str(record.get("request", "")).split()), started=record.get("created_at", 0),
+        state="asking" if asking else wf.state, turns=wf.turns, tokens=wf.tokens)
+
+
+class RunPublisher:
+    """Keeps the `runs` hash: one writer, so however often a call changes it
+    is written when it starts, when it ends and then every
+    RUN_INTERVAL_SECONDS. The hash is emptied first (what the last process
+    left), again after an outage (Redis may be back from an older copy), and
+    by clear() at a clean stop."""
+
+    def __init__(self, redis, instance: str, *, workflows=lambda: (), clock=time.monotonic,
+                 interval: float = RUN_INTERVAL_SECONDS):
+        """`workflows()` gives the workflows running now."""
+        self.redis = redis
+        self.key = protocol.key(instance, protocol.RUNS)
+        self.interval = interval
+        self._workflows = workflows
+        self._clock = clock
+        self._written: dict[str, float] = {}   # id -> when it was last written
+        self._emptied = False
+        self._failing = False
+        self._wake = asyncio.Event()
+
+    def changed(self, run_id: str) -> None:
+        """brain_runs' listener: a start or an end is written at once."""
+        self._wake.set()
+
+    def _failed(self, exc: Exception) -> None:
+        log = logger.debug if self._failing else logger.warning
+        log(f"Could not tell the dashboard what is running: {exc!r}")
+        self._failing = True
+        self._emptied = False
+
+    async def tick(self) -> None:
+        """One round. Never raises an ordinary error; what failed is tried
+        again on the next."""
+        try:
+            if not self._emptied:
+                await self.redis.delete(self.key)
+                self._emptied = True
+                self._written.clear()
+            current = {run.id: (brain_entry, run) for run in brain_runs.all_runs()}
+            current.update({wf.id: (workflow_entry, wf) for wf in self._workflows()})
+            ended = [run_id for run_id in self._written if run_id not in current]
+            if ended:
+                await self.redis.hdel(self.key, *ended)
+                for run_id in ended:
+                    del self._written[run_id]
+            now = self._clock()
+            due = {run_id: build(item) for run_id, (build, item) in current.items()
+                   if now - self._written.get(run_id, float("-inf")) >= self.interval}
+            if due:
+                await self.redis.hset(self.key, mapping=due)
+                self._written.update(dict.fromkeys(due, now))
+            self._failing = False
+        except Exception as exc:
+            self._failed(exc)
+
+    async def clear(self) -> None:
+        """At a clean stop, once run_forever is cancelled."""
+        try:
+            await asyncio.wait_for(self.redis.delete(self.key), CLEAR_TIMEOUT_SECONDS)
+            self._written.clear()
+        except Exception as exc:
+            self._failed(exc)
+
+    async def run_forever(self, *, tick: float = RUN_TICK_SECONDS) -> None:
+        while True:
+            self._wake.clear()
+            await self.tick()
+            try:
+                await asyncio.wait_for(self._wake.wait(), tick)
+            except asyncio.TimeoutError:
+                pass

@@ -27,7 +27,7 @@ from workflow_store_tests import FakeRedis
 from classes import (brain, brain_result, llm_lanes, runtime_settings, thread_inbox, token_usage, workflow_steering,
                      workflow_verify, workflows)
 from classes import workflow_policy as wp
-from classes.workflow_store import WorkflowStore
+from classes.workflow_store import LIVE, WorkflowStore
 from classes.laned_model import _with_raw_usage
 from classes import card_kit as K
 from card_checks import interaction as card_interaction, label_of, replied_text, view_text
@@ -2501,3 +2501,68 @@ def test_each_steps_lookup_cards_are_counted_afresh():
     wf = SimpleNamespace(ctx={card.LOOKUPS: object(), "guild_id": 1})
     ctx = workflows._helper_ctx(wf)
     assert ctx[card.LOOKUPS] is None and ctx["guild_id"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("release_fails", [False, True])
+@pytest.mark.parametrize("at", ["claim", "thread", "save"])
+async def test_a_cancelled_start_gives_the_servers_slot_back(env, monkeypatch, at, release_fails):
+    """An admin can stop the brain call that is starting it (classes/brain_runs.py)."""
+    reached = asyncio.Event()
+
+    async def hang(*args):
+        reached.set()
+        await asyncio.sleep(30)
+
+    async def claim_then_hang(*args):
+        await real_claim(*args)
+        await hang()
+
+    real_claim, real_release = env.store.claim, env.store.release
+    with monkeypatch.context() as patched:
+        if at == "claim":
+            patched.setattr(env.store, "claim", claim_then_hang)
+        elif at == "thread":
+            patched.setattr(workflows, "_open_thread", hang)
+        else:
+            patched.setattr(env.store, "save", hang)
+        if release_fails:
+            patched.setattr(env.store, "release", AsyncMock(side_effect=ConnectionError("down")))
+        task = asyncio.create_task(workflows.start_workflow(
+            _ctx(env.origin), "x", trigger=workflows.TRIGGER_SLASH))
+        await asyncio.wait_for(reached.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):   # also when Redis is down
+            await task
+    assert workflows._RUNNING == {}
+    if not release_fails:
+        assert await real_claim(1, "next", 1)   # a new workflow can start
+        await real_release(1, "next")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_admin", [True, False])
+async def test_only_an_admins_stop_marks_a_saved_record_cancelled(env, monkeypatch, by_admin):
+    """A shutdown leaves it live: the next start says it was interrupted."""
+    from types import SimpleNamespace
+    reached = asyncio.Event()
+    real_save = env.store.save
+
+    async def save_then_hang(record):
+        await real_save(record)
+        if not reached.is_set():
+            reached.set()
+            await asyncio.sleep(30)
+
+    monkeypatch.setattr(env.store, "save", save_then_hang)
+    brain_run = SimpleNamespace(stopped_by_admin=False)
+    task = asyncio.create_task(workflows.start_workflow(
+        {**_ctx(env.origin), "brain_run": brain_run}, "x", trigger=workflows.TRIGGER_SLASH))
+    await asyncio.wait_for(reached.wait(), 5)
+    brain_run.stopped_by_admin = by_admin
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    live = await env.store.redis.smembers(LIVE)
+    assert bool(live) is not by_admin
+    assert await env.store.running(1) == []

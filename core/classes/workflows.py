@@ -94,6 +94,7 @@ Why things are the way they are:
   methods, which may be called from outside that context. Never persisted.
 """
 import asyncio
+import contextlib
 import contextvars
 import io
 import json
@@ -107,7 +108,7 @@ from pathlib import PurePosixPath
 
 import discord
 
-from classes import brain_result, llm_lanes, runtime_settings, token_usage
+from classes import brain_result, brain_runs, llm_lanes, runtime_settings, token_usage
 from classes import workflow_policy as wp
 from classes.brain_result import BrainReport
 from classes import card as cards, card_kit as K
@@ -459,12 +460,39 @@ def get(workflow_id: str) -> Workflow | None:
     return _RUNNING.get(str(workflow_id))
 
 
+def running() -> list[Workflow]:
+    return list(_RUNNING.values())
+
+
 def _store():
     from classes.workflow_store import WorkflowStore
     return WorkflowStore()
 
 
 # --- starting ------------------------------------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def _slot_given_back_on_cancel(store, guild_id, workflow_id, brain_run=None, saved=()):
+    """A start that is cancelled (an admin stops the brain call, or a
+    shutdown) frees the server's slot, which would otherwise stay taken until
+    its claim ran out. An admin's stop also marks a record already being saved
+    (`saved`) cancelled; a shutdown leaves it live, so that the next start
+    says it was interrupted."""
+    try:
+        yield
+    except asyncio.CancelledError:
+        try:
+            await store.release(guild_id, workflow_id)
+        except Exception as e:
+            logger.warning(f"Workflow: could not give back a slot: {e}")
+        # After the release, so a second cancel here cannot keep the slot.
+        if saved and brain_run is not None and brain_run.stopped_by_admin:
+            try:
+                await store.save({**saved[0], "state": wp.CANCELLED})
+            except Exception as e:
+                logger.warning(f"Workflow: could not save its record: {e}")
+        raise
 
 
 async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str = "",
@@ -498,40 +526,56 @@ async def start_workflow(ctx: dict, request: str, *, trigger: str, reason: str =
                                        "now. Try again later. Say so.")
     store = _store()
     workflow_id = uuid.uuid4().hex[:10]
-    try:
-        claimed = await store.claim(guild_id, workflow_id, wp.max_per_guild())
-    except Exception as e:
-        logger.warning(f"Workflow: could not claim a slot: {e}")
-        return StartResult(False, text="The bot could not start a workflow right now. Say so.")
-    if not claimed:
-        return StartResult(False, text=await _busy_text(store, guild_id))
-    thread = None
-    try:
-        thread = await _open_thread(ctx, request, message)
-    except Exception as e:
-        logger.warning(f"Workflow: could not open a thread: {e}")
-    if thread is None:
-        await store.release(guild_id, workflow_id)
-        return StartResult(False, text="The bot could not open a thread for the workflow here "
-                                       "(it needs permission to create threads). Say so.")
-    record = {
-        "id": workflow_id, "guild_id": int(guild_id), "requester_id": int(requester),
-        "requester_name": ctx.get("requester_name") or "", "request": request,
-        "reason": " ".join(str(reason or "").split())[:500],
-        "draft": [" ".join(str(d).split())[:300] for d in (draft or [])][:wp.DEFAULT_MAX_STEPS],
-        "trigger": trigger,
-        "origin_channel_id": getattr(ctx.get("channel"), "id", None),
-        "inputs": _chat_files(ctx),
-        "thread_id": thread.id, "thread_url": thread.jump_url,
-        "state": wp.PLANNING, "plan": None, "steps": {}, "turns": 0,
-        "created_at": time.time(), "instance": instance(),
-    }
-    try:
-        await store.save(record)
-    except Exception as e:
-        logger.warning(f"Workflow: could not save its record: {e}")
-        await store.release(guild_id, workflow_id)
-        return StartResult(False, text="The bot could not start a workflow right now. Say so.")
+    saved = []  # the record, from when its first save begins
+    async with _slot_given_back_on_cancel(store, guild_id, workflow_id, ctx.get("brain_run"),
+                                          saved):
+        try:
+            claimed = await store.claim(guild_id, workflow_id, wp.max_per_guild())
+        except Exception as e:
+            logger.warning(f"Workflow: could not claim a slot: {e}")
+            return StartResult(False, text="The bot could not start a workflow right now. Say so.")
+        if not claimed:
+            return StartResult(False, text=await _busy_text(store, guild_id))
+        thread = None
+        try:
+            thread = await _open_thread(ctx, request, message)
+        except Exception as e:
+            logger.warning(f"Workflow: could not open a thread: {e}")
+        if thread is None:
+            await store.release(guild_id, workflow_id)
+            return StartResult(False, text="The bot could not open a thread for the workflow here "
+                                           "(it needs permission to create threads). Say so.")
+        record = {
+            "id": workflow_id, "guild_id": int(guild_id), "requester_id": int(requester),
+            "requester_name": ctx.get("requester_name") or "", "request": request,
+            "reason": " ".join(str(reason or "").split())[:500],
+            "draft": [" ".join(str(d).split())[:300] for d in (draft or [])][:wp.DEFAULT_MAX_STEPS],
+            "trigger": trigger,
+            "origin_channel_id": getattr(ctx.get("channel"), "id", None),
+            "inputs": _chat_files(ctx),
+            "thread_id": thread.id, "thread_url": thread.jump_url,
+            "state": wp.PLANNING, "plan": None, "steps": {}, "turns": 0,
+            "created_at": time.time(), "instance": instance(),
+        }
+        saved.append(record)
+        try:
+            await store.save(record)
+        except Exception as e:
+            logger.warning(f"Workflow: could not save its record: {e}")
+            await store.release(guild_id, workflow_id)
+            return StartResult(False, text="The bot could not start a workflow right now. Say so.")
+        # An admin's stop of the brain call that asked, accepted while the
+        # steps above ran, may not have reached this task yet. No await from
+        # here to _RUNNING, so a stop sees either no workflow or a started one.
+        brain_run = ctx.get("brain_run")
+        if brain_run is not None and brain_run.stopped_by_admin:
+            record["state"] = wp.CANCELLED
+            try:
+                await store.save(record)
+            except Exception as e:
+                logger.warning(f"Workflow: could not save its record: {e}")
+            await store.release(guild_id, workflow_id)
+            return StartResult(False, text=brain_runs.STOPPED_LINE)
     wf = Workflow(record=record, ctx=_run_context(ctx, record, thread), thread=thread,
                   origin_channel=ctx.get("channel"),
                   settings=runtime_settings.env(guild_id))

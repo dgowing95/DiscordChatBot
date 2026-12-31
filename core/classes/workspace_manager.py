@@ -489,12 +489,18 @@ class Workspaces:
                         raise WorkspaceUnavailable(str(e)) from e
                     raise
                 self._live[guild] = workspace
-                self.lifecycle.started(guild, self._clock())
+                self.lifecycle.started(guild, self._clock(), dirty=kind == "resumed")
                 self._gauge()
-                await self._notify()
+                workspace.restore_failed_untold = restore_failed
+                try:
+                    await self._notify()
+                except asyncio.CancelledError:
+                    # Already counted as held, and no caller has a lease to
+                    # give back.
+                    await self._release(guild, changed=False)
+                    raise
                 metrics.observe_workspace_start(kind, self._clock() - started)
                 logger.info(f"Workspace: guild {guild} ready ({kind})")
-                workspace.restore_failed_untold = restore_failed
                 return Lease(workspace, kind)
             if decision.action == wl.EVICT:
                 logger.info(f"Workspace: stopping guild {decision.victim}'s idle workspace "

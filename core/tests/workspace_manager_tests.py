@@ -22,6 +22,7 @@ from agents.sandbox.snapshot import NoopSnapshot
 from docker.errors import NotFound
 
 from classes import runtime_settings
+from classes import workspace_lifecycle as wl
 from classes import workspace_manager as wm
 from classes.workspace_manager import Workspaces, WorkspaceUnavailable
 from classes.workspace_snapshot_store import SnapshotTooLargeError
@@ -1081,3 +1082,120 @@ async def test_status_does_not_look_at_another_bots_recorded_container(caplog):
         status = await later.status("1")
     assert status["waiting"] is False
     assert "not that server's workspace" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_just_after_a_start_leaves_nothing_held():
+    """An admin can cancel a call while it waits for its workspace
+    (classes/brain_runs.py), so also between the start and the lease."""
+    env = Env()
+    manager = env.manager()
+    real, calls = manager._notify, []
+
+    async def notify():
+        calls.append(1)
+        if len(calls) == 1:
+            raise asyncio.CancelledError
+        await real()
+
+    manager._notify = notify
+    with pytest.raises(asyncio.CancelledError):
+        await _use(manager)
+    assert manager.lifecycle.state("1").refcount == 0
+    # A new container nothing ran in: there is nothing to save.
+    assert not manager.lifecycle.state("1").dirty
+
+
+async def _cancel_when(env_manager, guild, ready):
+    task = asyncio.create_task(_use(env_manager, guild))
+    async with asyncio.timeout(5):
+        while not ready():
+            await asyncio.sleep(0.001)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def _settled(manager, *guilds):
+    for guild in guilds:
+        state = manager.lifecycle.state(guild)
+        assert state.refcount == 0 and state.phase not in (wl.STARTING, wl.STOPPING), (guild, state)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_container_starts_leaves_the_server_usable():
+    env = Env()
+    manager = env.manager()
+    real, hung = env.client.create, []
+
+    async def create(**kwargs):
+        if not hung:
+            hung.append(1)
+            await asyncio.sleep(30)
+        return await real(**kwargs)
+
+    env.client.create = create
+    await _cancel_when(manager, "1", lambda: hung)
+    _settled(manager, "1")
+    await asyncio.wait_for(_use(manager), 5)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_waiting_for_a_warm_place_leaves_nothing_held():
+    env = Env(WORKSPACE_MAX_WARM="1")
+    manager = env.manager()
+    async with manager.acquire("1"):
+        task = asyncio.create_task(_use(manager, "2"))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        _settled(manager, "2")
+    await asyncio.wait_for(_use(manager, "2"), 5)
+
+
+async def _prewarm_then_idle_stop(env, manager, guild):
+    manager.prewarm(guild)
+    await asyncio.gather(*list(manager._prewarm_tasks))
+    env.clock.now += 1000
+    await manager.tick()
+    assert not manager.lifecycle.is_warm(guild)
+
+
+@pytest.mark.asyncio
+async def test_a_killed_cores_unsaved_files_survive_a_pre_warm_and_idle_stop():
+    env = Env()
+    cid = (await _use(env.manager(), "1")).session.state.container_id
+    assert not env.store.data   # core is killed before any save
+    later = env.manager()
+    await _prewarm_then_idle_stop(env, later, "1")
+    assert env.client.resumed == [cid]
+    assert env.store.data[wl.snapshot_id("1")] == f"tar-of-{cid}".encode()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_it_stops_another_servers_workspace():
+    env = Env(WORKSPACE_MAX_WARM="1")
+    manager = env.manager()
+    cid = (await _use(manager, "1")).session.state.container_id   # idle and not saved yet
+    real, hung = FakeSession.persist_workspace, []
+
+    async def persist(session):
+        if not hung:
+            hung.append(1)
+            await asyncio.sleep(30)
+        return await real(session)
+
+    FakeSession.persist_workspace = persist
+    try:
+        await _cancel_when(manager, "2", lambda: hung)
+    finally:
+        FakeSession.persist_workspace = real
+    _settled(manager, "1", "2")
+    # Server 1's files are not lost: a pre-warm resumes the container and runs
+    # nothing, and the idle stop still saves it before removing it.
+    assert cid in env.daemon.containers and not env.store.data
+    await _prewarm_then_idle_stop(env, manager, "1")
+    assert env.store.data[wl.snapshot_id("1")] == f"tar-of-{cid}".encode()
+    await asyncio.wait_for(_use(manager, "2"), 5)
+    await asyncio.wait_for(_use(manager, "1"), 5)

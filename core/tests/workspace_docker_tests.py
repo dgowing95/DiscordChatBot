@@ -98,6 +98,24 @@ async def test_a_restarted_core_re_attaches_to_the_same_container(real):
     assert real.record()["container_id"] == cid
 
 
+@pytest.mark.asyncio
+async def test_a_resumed_workspace_is_saved_before_an_idle_stop_removes_it(real):
+    """Files a core left unsaved when it restarted must survive the next
+    core's idle stop, also when nothing ran in the workspace in between (a
+    pre-warm only). Without the save the container was removed and they were
+    gone."""
+    cid = await _first_process(real)
+    manager = real.manager()
+    async with manager.acquire(GUILD, prewarm=True) as lease:
+        assert lease.kind == "resumed" and lease.session.state.container_id == cid
+    assert await manager.stop(GUILD)        # what the idle timer does
+    assert real.containers() == set()
+
+    async with real.manager().acquire(GUILD) as lease:
+        assert lease.kind == "snapshot"
+        assert await _run(lease.session, "cat /workspace/shared/note.txt") == "before"
+
+
 def _posix(path):
     """The SDK takes only POSIX paths in a manifest. On Windows that means no
     drive letter, so the temp folder must be on the current drive."""

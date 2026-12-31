@@ -12,7 +12,7 @@ import re
 import pytest
 
 import settings_script
-from classes import config_manager, settings_registry as registry
+from classes import admin_protocol, config_manager, settings_registry as registry
 
 from dashboard import chat_store
 
@@ -111,6 +111,69 @@ def test_the_list_before_the_bot_reported(client, redis):
 
 def test_an_empty_list(client, redis):
     assert "No server yet" in client.get("/servers").text
+
+
+# --- running work on the list --------------------------------------------------------------
+CORE = "dcb:admin:v1:test:core"
+RUNS = "dcb:admin:v1:test:runs"
+
+
+def report(redis):
+    run(redis.set(CORE, json.dumps({"version": "v3.12"})))
+
+
+def put_run(redis, run_id, guild_id=GUILD, field=None, **changes):
+    values = {"id": run_id, "kind": "workflow" if len(run_id) == 10 else "chat", "guild": guild_id,
+              "channel": "323456789012345678", "user": "", "request": "draw a chart",
+              "started": redis.clock() - 30, "state": "running", **changes}
+    run(redis.hset(RUNS, field or run_id, admin_protocol.run_entry(**values)))
+
+
+def rows(client):
+    """Server id -> the counts part of its row."""
+    reply = client.get("/servers")
+    assert reply.status_code == 200, reply.text
+    return dict(re.findall(r'<a href="/servers/(\d+)">.*?<span class="server-counts muted">(.*?)</li>',
+                           reply.text, re.DOTALL))
+
+
+def test_the_list_counts_the_running_work(client, started):
+    guild(started, OTHER, "Quiet Server")
+    report(started)
+    put_run(started, "a" * 32)
+    put_run(started, "b" * 10, state="planning")
+    put_run(started, "c" * 10, state="done")                      # ended: not running
+    put_run(started, "d" * 32, field="e" * 32)                    # not core's field
+    put_run(started, "f" * 32, guild_id="444444444444444444")     # not a listed server
+    found = rows(client)
+    assert set(found) == {GUILD, OTHER}
+    assert '<span><a href="/running">2 running</a></span>' in found[GUILD]
+    assert "running" not in found[OTHER]
+
+
+@pytest.mark.parametrize("core", [None, "not json", "[1]"])
+def test_the_list_shows_no_old_work(client, started, core):
+    if core is not None:
+        run(started.set(CORE, core))
+    put_run(started, "a" * 32)
+    assert "running" not in rows(client)[GUILD]
+
+
+def test_the_list_draws_when_the_running_work_cannot_be_read(client, started):
+    report(started)
+    run(started.rpush(RUNS, "x"))
+    assert "running" not in rows(client)[GUILD]
+
+
+def test_hostile_running_entries_on_the_list(client, started):
+    report(started)
+    hostile = "<script>x</script>"
+    put_run(started, "a" * 32, request=hostile, status=hostile)
+    put_run(started, "b" * 32, guild_id=hostile)
+    run(started.hset(RUNS, hostile, hostile))
+    run(started.hset(RUNS, "c" * 32, "[" * 100000))
+    assert ">1 running</a>" in rows(client)[GUILD]
+    assert "<script>x" not in client.get("/servers").text
 
 
 @pytest.mark.parametrize("entry", [

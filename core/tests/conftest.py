@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from classes import llm_lanes, runtime_settings
+from classes import brain_runs, llm_lanes, runtime_settings
 
 
 @pytest.fixture(autouse=True)
@@ -13,6 +13,14 @@ def _no_lanes_between_tests():
     llm_lanes.reset()
     yield
     llm_lanes.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_brain_runs_between_tests():
+    """The registry of brain calls, and its listeners, are process-wide."""
+    brain_runs.reset()
+    yield
+    brain_runs.reset()
 
 
 @pytest.fixture(autouse=True)

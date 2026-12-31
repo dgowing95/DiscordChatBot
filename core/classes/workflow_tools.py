@@ -23,6 +23,8 @@ from typing import TypedDict
 
 from agents import RunContextWrapper, function_tool
 
+from classes import brain_runs
+
 logger = logging.getLogger(__name__)
 
 RECORDED = "Recorded."
@@ -177,10 +179,19 @@ async def start_workflow(wrapper: RunContextWrapper[dict], request: str, reason:
     from classes import workflows
 
     ctx = _ctx(wrapper)
+    run = ctx.get("brain_run")
+    # The SDK can still start a tool after an admin's stop was accepted: the
+    # run's cancel only reaches it at its first await.
+    if run is not None and run.stopped_by_admin:
+        return brain_runs.STOPPED_LINE
     result = await workflows.start_workflow(ctx, request, trigger=workflows.TRIGGER_BRAIN,
                                             reason=reason, draft=draft_steps)
+    if run is not None and run.stopped_by_admin and not result.ok:
+        return brain_runs.STOPPED_LINE   # as above: the call reports the stop
     if result.ok:
         ctx["brain_workflow"] = {"thread_url": result.thread_url}
+        if run is not None:
+            run.handed_over = True
         ctx["brain_report_args"] = {"status": "done", "facts": [f"Started a workflow: {request}"]}
     else:
         ctx["brain_workflow"] = {"thread_url": ""}

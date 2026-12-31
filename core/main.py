@@ -20,7 +20,8 @@ from classes.image_generation import (
 )
 from classes import attachment_cache, blocklist, brain_inbox, help_catalog, thread_inbox, settings_check, whats_new
 from classes import runtime_settings, settings_registry, settings_sync
-from classes import admin_commands, admin_protocol, admin_status, workspace_lifecycle
+from classes import admin_commands, admin_protocol, admin_status, brain_runs, workspace_lifecycle
+from classes import workflow_policy, workflows
 from classes import card, card_kit as K, tool_cards
 from classes import feature_commands, feature_requests
 from classes.command_sync import CommandGroup, CommandSync
@@ -119,11 +120,16 @@ class Bot(discord.Client):
             queue=_queue_status, brain=_brain_status, guild_count=lambda: len(self.guilds))
         commands = admin_commands.CommandReader(redis, instance)
         commands.register("user.lookup", lookup_user)
+        commands.register("brain.cancel", cancel_brain_call)
+        commands.register("workflow.cancel", cancel_workflow)
+        self.admin_runs = runs = admin_status.RunPublisher(redis, instance, workflows=workflows.running)
+        brain_runs.on_change(runs.changed)
         status = self.admin_status
         loop = asyncio.get_running_loop()
         # Not in background_tasks either, for the same reason as above.
         self.admin_tasks = [loop.create_task(status.run_forever()),
-                            loop.create_task(commands.run_forever())]
+                            loop.create_task(commands.run_forever()),
+                            loop.create_task(runs.run_forever())]
 
     async def close(self):
         # super().close() always runs: if our own shutdown raised, the gateway
@@ -144,6 +150,8 @@ class Bot(discord.Client):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if getattr(self, "admin_runs", None) is not None:
+            await self.admin_runs.clear()
         while not message_queue.empty():
             item = message_queue.get_nowait()
             if isinstance(item, WorkflowDone):
@@ -289,6 +297,33 @@ async def lookup_user(args: dict, by: str) -> str:
     name = user.global_name or user.name
     await client.admin_status.set_user(args["user_id"], name)
     return admin_protocol.result(True, name, {"id": args["user_id"], "name": name})
+
+
+_CANCELLED = {
+    brain_runs.STOPPED: "Stopped",
+    brain_runs.ALREADY_POSTING: "It is already posting its files, so it was left to finish",
+    brain_runs.FINISHED: "It had already finished",
+    brain_runs.HANDED_OVER: ("It had already handed the job to a workflow, which has its own "
+                             "row to cancel"),
+}
+
+
+def _cancel_result(outcome: str) -> str:
+    return admin_protocol.result(True, _CANCELLED[outcome], {"outcome": outcome})
+
+
+async def cancel_brain_call(args: dict, by: str) -> str:
+    """The dashboard's `brain.cancel`. It only asks: the call ends itself."""
+    return _cancel_result(brain_runs.cancel(args["run"]))
+
+
+async def cancel_workflow(args: dict, by: str) -> str:
+    """The dashboard's `workflow.cancel`, for a workflow of this process."""
+    wf = workflows.get(args["run"])
+    if wf is None or wf.state in workflow_policy.END_STATES:
+        return _cancel_result(brain_runs.FINISHED)
+    workflows.request_cancel(wf, "an admin stopped it")
+    return _cancel_result(brain_runs.STOPPED)
 
 
 async def refresh_slot_context_forever():

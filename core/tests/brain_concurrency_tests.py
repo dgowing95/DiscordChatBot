@@ -120,7 +120,8 @@ async def test_a_changed_brain_max_concurrent_applies_to_the_next_call(monkeypat
         assert (await brain.run_brain({"voice": False}, "b")).status == brain_result.FAILED
         monkeypatch.setenv("BRAIN_MAX_CONCURRENT", "2")
         second = asyncio.create_task(brain.run_brain({"voice": False}, "c"))
-        await asyncio.sleep(0)
+        for _ in range(5):   # the slot is taken in a task of its own (brain_runs)
+            await asyncio.sleep(0)
         assert brain._brain_slots().in_use == 2
         release.set()
         assert [r.status for r in await asyncio.gather(first, second)] == [brain_result.DONE] * 2
