@@ -72,7 +72,7 @@ GONE = "That entry is no longer there. Nothing was done."
 UNREADABLE = "This entry could not be read, so nothing was changed."
 NO_LIMITS = "This server's limits cannot be read just now, so nothing was resumed."
 UNKNOWN = "The change could not be confirmed. Look at the entry to see what it is now."
-NOT_READ = "The settings could not be read, so it is not known whether this runs"
+NOT_READ = "not read"     # a marker, never shown: the templates word it
 
 # Why the bot suspended an entry (automation_runner), and whether Resume helps.
 # None for the advice: only a member can help (_take_over).
