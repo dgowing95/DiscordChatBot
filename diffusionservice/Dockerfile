@@ -11,5 +11,9 @@ ADD . /app
 
 # Model cache: k8s/compose mounts the diffusers volume here (HF_HOME).
 ENV HF_HOME=/models
+# By default transformers 5.27 downloads compiled kernels from the Hub and runs
+# them when a model loads. Off: nothing but the model itself is fetched, and a
+# cached model starts without the Hub.
+ENV USE_HUB_KERNELS=NO
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
