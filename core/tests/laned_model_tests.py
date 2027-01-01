@@ -290,14 +290,18 @@ async def test_a_call_that_used_the_output_cap_it_was_given_is_not_asked_again()
     assert len(inner.calls) == 1
 
 
+def _rejection():
+    import httpx2
+    return httpx2.Response(400, request=httpx2.Request("POST", "https://remote.example/v1"))
+
+
 @pytest.mark.asyncio
 async def test_a_model_that_rejects_max_tokens_is_asked_without_it_from_then_on():
     from agents import ModelSettings
     from openai import BadRequestError
     rejected = BadRequestError(
         "Unsupported parameter: 'max_tokens' is not supported with this model.",
-        response=SimpleNamespace(status_code=400, request=SimpleNamespace(), headers={}),
-        body=None)
+        response=_rejection(), body=None)
     inner = ScriptedModel([ModelStep(error=rejected),
                            ModelStep(output=[assistant_message("one", item_id="m1")]),
                            ModelStep(output=[assistant_message("two", item_id="m2")])])
@@ -314,7 +318,7 @@ async def test_a_model_that_rejects_max_tokens_is_asked_without_it_from_then_on(
 async def test_a_failed_retry_without_max_tokens_keeps_sending_it():
     from agents import ModelSettings
     from openai import BadRequestError
-    response = SimpleNamespace(status_code=400, request=SimpleNamespace(), headers={})
+    response = _rejection()
     rejected = BadRequestError("max_tokens is too large", response=response, body=None)
     other = BadRequestError("bad messages", response=response, body=None)
     inner = ScriptedModel([ModelStep(error=rejected), ModelStep(error=other)])

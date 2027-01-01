@@ -1075,7 +1075,8 @@ class _RealDaemon:
 
     def __init__(self):
         box = SimpleNamespace(id="real1", start=lambda: None, reload=lambda: None,
-                              attrs={"Config": {"Labels": _OURS}, "Mounts": []})
+                              attrs={"Config": {"Labels": _OURS}, "Mounts": [],
+                                     "HostConfig": {"Privileged": False, "CapAdd": None}})
         self.containers = SimpleNamespace(create=lambda **kw: box, get=lambda cid: box)
         self.images = SimpleNamespace(get=lambda name: True)
 
