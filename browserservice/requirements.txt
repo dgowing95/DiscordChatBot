@@ -2,4 +2,4 @@
 # Chromium build this playwright version expects, so the two never drift.
 fastapi==0.168.1
 uvicorn[standard]==0.58.0
-playwright==1.64.1
+playwright==1.66.0
