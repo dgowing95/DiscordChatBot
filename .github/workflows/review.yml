@@ -53,7 +53,7 @@ jobs:
           # Pin the installed CLI as well as the action commit. The action otherwise installs
           # `latest`, which can change review behaviour without a repository diff.
           # Dependabot bumps the action commit above but never this string: keep the two in step.
-          ocr_version: 1.13.3
+          ocr_version: 1.14.14
           # The action's default extra_body is {"thinking": {"type": "disabled"}}.
           # Some of the upstreams OpenCode Go balances models across
           # reject that field with a 400 (seen with glm-5.3-flash: unknown field / Z.ai 1210).
