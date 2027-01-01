@@ -7,7 +7,11 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY requirements.txt .
 # --only-shell: the headless shell is all a renderer needs, and much smaller
 # than full Chromium. --with-deps installs the system libraries it links.
-RUN pip --no-cache-dir install -r requirements.txt \
+# libatomic1: playwright's own Node needs it from 1.66 on, before it can
+# install anything itself, and the slim image has none.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && pip --no-cache-dir install -r requirements.txt \
     && playwright install --with-deps --only-shell chromium \
     && rm -rf /var/lib/apt/lists/*
 
