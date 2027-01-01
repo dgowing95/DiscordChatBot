@@ -12,8 +12,7 @@ uvicorn[standard]==0.58.0
 diffusers==0.43.0
 transformers==5.27.1
 # Encodes prompts past CLIP's 77-token window (see _build_compel in main.py).
-# Compel 2.4 supports Transformers 5 and preserves chunked long prompts. It
-# brings the Jupyter/notebook stack transitively; that trade-off is deliberate.
+# Compel supports Transformers 5 from 2.4 on and preserves chunked long prompts.
 compel==2.6.0
 accelerate==1.16.0
 # 4-bit (NF4) weights for FLUX.2 [klein] (IMAGE_QUANTIZE=nf4), which is what
